@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { BARN, BRUSH_SPOT as BRUSH, COW_RADIUS, EDGE, FENCE, SPAWN, gates, travel } from "./world.mjs";
 import { type Seg, spawnBison, stepBison } from "./bison.ts";
 
 // The server decides what each action is worth and how often it can pay out,
@@ -9,6 +10,7 @@ import { type Seg, spawnBison, stepBison } from "./bison.ts";
 // cow is and where her hay is, so a claim only pays if she could have done it.
 const RULES = {
   hay: { pts: 2, cooldownMs: 1200 }, // eating a bale takes 1.3s
+  forage: { pts: 0, cooldownMs: 1200 }, // price comes from the patch below
   brush: { pts: 5, cooldownMs: 19_000 }, // the sim pays once per 20s
   herd: { pts: 10, cooldownMs: 59_000 }, // the sim pays once a minute
   moo: { pts: 2, cooldownMs: 400 }, // per cow in the chorus; moos are 500ms apart
@@ -20,12 +22,19 @@ const LIVE_MS = 45_000;
 const ONLINE_MS = 10_000; // a cow in the pasture reports where she is every second
 const BOARD_SIZE = 200;
 
-// the pasture, same layout as the sim
-const LIMIT = 45 - 0.8; // the fence, less the cow's radius
-const SPAWN = { x: 0, z: 14 };
-const BARN = { x: -18, z: -30, w: 14, d: 11 };
-const BRUSH = { x: BARN.x - 3, z: BARN.z + BARN.d / 2 + 7 };
 const BALES = 12;
+// Slots after the original dozen are forage patches. Only the server chooses their
+// locations and prices. A patch grows back near the gate to its biome.
+const PATCHES = [
+  { zone: "woods", name: "blackberries", pts: 3 },
+  { zone: "salt", name: "salt lick", pts: 4 },
+  { zone: "ridge", name: "snowberries", pts: 5 },
+  { zone: "bog", name: "honeycaps", pts: 6 },
+];
+function patchSpot(index: number) {
+  const gate = gates.find(g => g.zone === PATCHES[index].zone)!;
+  return { x: gate.x * 1.4 + Math.random() * 12 - 6, z: gate.z * 1.4 + Math.random() * 12 - 6 };
+}
 const BALE_RESPAWN_MS = 20_000;
 // a trot is 7 m/s, and bumping into cows or the barn can push a cow a bit further
 const MAX_SPEED = 7 * 1.3;
@@ -75,6 +84,12 @@ function db(): DatabaseSync {
     create index if not exists moos_room_at on moos (room, at);
     create table if not exists bison (room text primary key, seg text not null);
   `);
+  // Sessions already in flight when the world expands also get the four new slots.
+  const backfill = d.prepare("insert or ignore into bales select id, ?, ?, ?, 0 from sessions");
+  PATCHES.forEach((_, index) => {
+    const spot = patchSpot(index);
+    backfill.run(BALES + index, spot.x, spot.z);
+  });
   g.whimFarmDb = d;
   return d;
 }
@@ -112,19 +127,24 @@ const inBarn = (x: number, z: number, pad: number) =>
 
 function baleSpot() {
   for (;;) {
-    const x = (Math.random() * 2 - 1) * (45 - 4);
-    const z = (Math.random() * 2 - 1) * (45 - 4);
+    const x = (Math.random() * 2 - 1) * (FENCE - 4);
+    const z = (Math.random() * 2 - 1) * (FENCE - 4);
     if (!inBarn(x, z, 3) && Math.hypot(x - BRUSH.x, z - BRUSH.z) > 4 && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 6) return { x, z };
   }
 }
 
-function balesOf(session: string, now: number) {
-  const rows = db().prepare("select x, z, ready_at from bales where session = ? order by i").all(session) as {
+function foodOf(session: string, now: number) {
+  const rows = db().prepare("select i, x, z, ready_at from bales where session = ? order by i").all(session) as {
+    i: number;
     x: number;
     z: number;
     ready_at: number;
   }[];
-  return rows.map((b) => ({ x: b.x, z: b.z, in: Math.max(0, b.ready_at - now) }));
+  const spot = (b: typeof rows[number]) => ({ x: b.x, z: b.z, in: Math.max(0, b.ready_at - now) });
+  return {
+    bales: rows.filter(b => b.i < BALES).map(spot),
+    forage: rows.filter(b => b.i >= BALES).map(b => ({ ...PATCHES[b.i - BALES], ...spot(b) })),
+  };
 }
 
 export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
@@ -138,12 +158,12 @@ export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   d.prepare("insert into sessions values (?, ?, ?, ?, ?)").run(id, room, name, now, now);
   d.prepare("insert into cows values (?, ?, ?, ?, 0, 0)").run(id, SPAWN.x, SPAWN.z, now);
   const bale = d.prepare("insert into bales values (?, ?, ?, ?, 0)");
-  for (let i = 0; i < BALES; i++) {
-    const s = baleSpot();
+  for (let i = 0; i < BALES + PATCHES.length; i++) {
+    const s = i < BALES ? baleSpot() : patchSpot(i - BALES);
     bale.run(id, i, s.x, s.z);
   }
   d.prepare("insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
-  return { session: id, name, room, key, pts: ptsOf(room, name), ...SPAWN, bales: balesOf(id, now), now, bison: bisonOf(room, now) };
+  return { session: id, name, room, key, pts: ptsOf(room, name), ...SPAWN, ...foodOf(id, now), now, bison: bisonOf(room, now) };
 }
 
 type Cow = { session: string; room: string; name: string; x: number; z: number; at: number; seq: number; seen: number };
@@ -185,20 +205,21 @@ function walk(cow: Cow, xIn: unknown, zIn: unknown, now: number) {
   let x = Number(xIn);
   let z = Number(zIn);
   if (!Number.isFinite(x) || !Number.isFinite(z)) throw new Refusal(400, "position required");
-  let clamped = Math.abs(x) > LIMIT || Math.abs(z) > LIMIT;
-  x = Math.max(-LIMIT, Math.min(LIMIT, x));
-  z = Math.max(-LIMIT, Math.min(LIMIT, z));
+  const limit = EDGE - COW_RADIUS;
+  let clamped = Math.abs(x) > limit || Math.abs(z) > limit;
+  x = Math.max(-limit, Math.min(limit, x));
+  z = Math.max(-limit, Math.min(limit, z));
   const from = Math.min(now, Math.max(cow.at, now - SAVED_WALK_MS));
   const reach = (MAX_SPEED * (now - from)) / 1000;
-  let dist = Math.hypot(x - cow.x, z - cow.z);
+  const dist = Math.hypot(x - cow.x, z - cow.z);
   if (dist > reach) {
     clamped = true;
     x = cow.x + ((x - cow.x) * reach) / dist;
     z = cow.z + ((z - cow.z) * reach) / dist;
-    dist = reach;
   }
-  Object.assign(cow, { x, z, at: from + (dist / MAX_SPEED) * 1000 });
-  return clamped;
+  const walked = travel(cow.x, cow.z, x, z);
+  Object.assign(cow, { x: walked.x, z: walked.z, at: from + (walked.distance / MAX_SPEED) * 1000 });
+  return clamped || Math.hypot(x - cow.x, z - cow.z) > 1e-8;
 }
 
 function save(cow: Cow) {
@@ -212,7 +233,7 @@ export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown) {
   const now = Date.now();
   const clamped = takeSeq(cow, seq) ? walk(cow, x, z, now) : false;
   save(cow);
-  return { x: cow.x, z: cow.z, clamped, bales: balesOf(cow.session, now), now, bison: bisonOf(cow.room, now) };
+  return { x: cow.x, z: cow.z, clamped, ...foodOf(cow.session, now), now, bison: bisonOf(cow.room, now) };
 }
 
 function liveCows(room: string) {
@@ -255,7 +276,7 @@ function chorusSize(room: string, now: number) {
   return Math.min(names.size, MAX_CHORUS);
 }
 
-export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknown, z: unknown, baleIn?: unknown) {
+export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknown, z: unknown, item?: unknown) {
   if (typeof kindIn !== "string" || !Object.hasOwn(RULES, kindIn)) throw new Refusal(400, "unknown action");
   const kind = kindIn as Kind;
   const cow = cowOf(sessionId);
@@ -271,14 +292,23 @@ export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unkn
   if (last && now - last.at < RULES[kind].cooldownMs) throw new Refusal(429, "too soon");
 
   let pts: number = RULES[kind].pts;
-  if (kind === "hay") {
-    const i = Number(baleIn);
+  const edible = kind === "hay" || kind === "forage";
+  if (edible) {
+    let i = Number(item);
+    if (kind === "forage") {
+      const patch = PATCHES.findIndex(p => p.zone === item);
+      if (patch < 0) throw new Refusal(409, "unknown forage");
+      i = BALES + patch;
+      pts = PATCHES[patch].pts;
+    } else if (!Number.isInteger(i) || i < 0 || i >= BALES) {
+      throw new Refusal(409, "no hay there");
+    }
     const bale = d.prepare("select x, z, ready_at from bales where session = ? and i = ?").get(cow.session, i) as
       | { x: number; z: number; ready_at: number }
       | undefined;
-    if (!bale || bale.ready_at > now + 1500) throw new Refusal(409, "no hay there");
-    if (Math.hypot(bale.x - cow.x, bale.z - cow.z) > EAT_RANGE) throw new Refusal(409, "too far from the hay");
-    const s = baleSpot();
+    if (!bale || bale.ready_at > now + 1500) throw new Refusal(409, "no food there");
+    if (Math.hypot(bale.x - cow.x, bale.z - cow.z) > EAT_RANGE) throw new Refusal(409, "too far from the food");
+    const s = kind === "hay" ? baleSpot() : patchSpot(i - BALES);
     d.prepare("update bales set x = ?, z = ?, ready_at = ? where session = ? and i = ?").run(
       s.x,
       s.z,
@@ -311,7 +341,7 @@ export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unkn
   d.prepare(
     "insert into scores values (?, ?, ?) on conflict do update set pts = pts + excluded.pts",
   ).run(room, name, pts);
-  return { awarded: pts, pts: ptsOf(room, name), bales: kind === "hay" ? balesOf(cow.session, now) : undefined };
+  return { awarded: pts, pts: ptsOf(room, name), ...(edible ? foodOf(cow.session, now) : {}) };
 }
 
 export function board(roomIn: unknown, sessionId?: unknown) {
@@ -324,7 +354,7 @@ export function board(roomIn: unknown, sessionId?: unknown) {
 }
 
 // BISON1: no points either way, she just makes the pasture livelier. see lib/bison.ts
-const WORLD = { limit: LIMIT, barn: BARN, brush: BRUSH, spawn: SPAWN };
+const WORLD = { limit: FENCE - COW_RADIUS, barn: BARN, brush: BRUSH, spawn: SPAWN };
 function bisonOf(room: string, now: number): Seg {
   const d = db();
   const row = d.prepare("select seg from bison where room = ?").get(room) as { seg: string } | undefined;

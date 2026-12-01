@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
+import { travel } from "../lib/world.mjs";
 
 process.env.WHIM_FARM_DB = join(mkdtempSync(join(tmpdir(), "whim-farm-")), "test.db");
 const { POST: session } = await import("../app/api/session/route.ts");
@@ -34,6 +35,7 @@ async function cow(name: string, room: string, key = "", { speed = 5, lag = fals
     x: s.x as number,
     z: s.z as number,
     bales: s.bales as Bale[],
+    forage: s.forage as (Bale & { zone: string })[],
     async walkTo(x: number, z: number) {
       const held: object[] = [];
       for (;;) {
@@ -52,7 +54,14 @@ async function cow(name: string, room: string, key = "", { speed = 5, lag = fals
       return post(points, { session: c.session, seq: ++c.seq, kind, x: c.x, z: c.z, ...extra });
     },
     async eatNearest() {
-      const i = c.bales.findIndex((b) => b.in === 0);
+      // Resume from the farm's actual position after any clamped or refused claims.
+      const position = (await post(move, { session: c.session, seq: ++c.seq, x: c.x, z: c.z })).body;
+      c.x = position.x; c.z = position.z;
+      const distance = (b: Bale) => {
+        const path = travel(c.x, c.z, b.x + 1.6, b.z);
+        return b.in === 0 && Math.hypot(path.x - b.x - 1.6, path.z - b.z) < .01 ? path.distance : Infinity;
+      };
+      const i = c.bales.reduce((best, b, index) => distance(b) < distance(c.bales[best]) ? index : best, 0);
       await c.walkTo(c.bales[i].x + 1.6, c.bales[i].z);
       tick(1300);
       return { bale: i, ...(await c.act("hay", { bale: i })) };
@@ -85,7 +94,7 @@ test("honest cows score for hay, the brush, a herd and a moo chorus", async () =
 });
 
 test("cheats are refused and score nothing", async () => {
-  const cheat = await cow("cheat", "test-c");
+  const cheat = await cow("cheat", "test-c", "", { speed: 7 }); // reach even the furthest regrowing bale within 20s
   const pal = await cow("pal", "test-c");
   const replay = { session: cheat.session, seq: ++cheat.seq, kind: "moo", x: cheat.x, z: cheat.z };
   await post(points, replay);
@@ -206,4 +215,56 @@ test("BISON1 never picks a cow standing at the brush", async () => {
     const b = (await post(move, { session: safe.session, seq: ++safe.seq, x: safe.x, z: safe.z })).body.bison;
     assert.notEqual(b.mode, "snort");
   }
+});
+
+test("a cow can trot through the east gate, but stops at the edge of the Salt Flats", async () => {
+  const c = await cow("rambler", "world-edge");
+  await c.walkTo(40, 0);
+  tick(5000);
+  const across = await post(move, { session: c.session, seq: ++c.seq, x: 84, z: 0 });
+  assert.deepEqual([across.body.x, across.body.z, across.body.clamped], [84, 0, false]);
+  tick(5000);
+  const edge = await post(move, { session: c.session, seq: ++c.seq, x: 999, z: 0 });
+  assert.deepEqual([edge.body.x, edge.body.z, edge.body.clamped], [89.2, 0, true]);
+});
+
+test("each biome pays its own price for reachable forage and refuses distant, repeated or early claims", async () => {
+  for (const [zone, pts, gateX, gateZ] of [
+    ["woods", 3, -50, 0], ["salt", 4, 50, 0], ["ridge", 5, 0, -50], ["bog", 6, 0, 50],
+  ] as const) {
+    const c = await cow("grazer-" + zone, "world-" + zone);
+    const patch = c.forage.find(p => p.zone === zone)!;
+    assert.equal((await c.act("forage", { zone, x: patch.x, z: patch.z })).status, 409);
+    await c.walkTo(0, 0);
+    await c.walkTo(gateX, gateZ);
+    await c.walkTo(patch.x, patch.z);
+    assert.equal((await c.act("hay", { bale: 12 })).status, 409);
+    const eaten = await c.act("forage", { zone, pts: 999 });
+    assert.equal(eaten.body.awarded, pts);
+    assert.equal((await post(points, { session: c.session, seq: c.seq, kind: "forage", zone, x: c.x, z: c.z })).status, 409);
+    assert.equal((await c.act("forage", { zone })).status, 429);
+    const again = await cow("grazer-" + zone, "world-" + zone, c.key);
+    assert.equal((await again.act("forage", { zone })).status, 429);
+    const regrowing = eaten.body.forage.find((p: { zone: string }) => p.zone === zone);
+    await c.walkTo(regrowing.x, regrowing.z);
+    tick(1500);
+    assert.equal((await c.act("forage", { zone })).status, 409);
+    assert.deepEqual(await boardOf("world-" + zone), [{ name: "grazer-" + zone, pts }]);
+    tick(20_000);
+    assert.equal((await c.act("forage", { zone })).body.awarded, pts);
+  }
+});
+
+test("a saved-up diagonal trot cannot cut through a fence or the barn", async () => {
+  const c = await cow("sidestep", "world-walls");
+  await c.walkTo(34, 17);
+  tick(5000);
+  const fence = await post(move, { session: c.session, seq: ++c.seq, x: 68, z: 8 });
+  assert.deepEqual([fence.body.x, fence.body.clamped], [44.2, true]);
+  assert.ok(Math.abs(fence.body.z - 8) < 1e-8);
+  const pal = await cow("barnwalker", "world-walls");
+  await pal.walkTo(-18, -19);
+  tick(5000);
+  const barn = await post(move, { session: pal.session, seq: ++pal.seq, x: -18, z: -40 });
+  assert.deepEqual([barn.body.x, barn.body.z, barn.body.clamped], [-18, -23.7, true]);
 });
