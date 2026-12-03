@@ -64,7 +64,7 @@
   @media (max-width: 560px) { .toast { font-size: 1.1rem; white-space: normal; width: max-content; max-width: 88vw; text-align: center; } }
 </style>
 <script type="importmap">
-{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js" } }
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
 </script>
 </head>
 <body>
@@ -110,7 +110,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { BARN, BRUSH_SPOT, COW_RADIUS, EDGE, FENCE, SPAWN, fences, travel, zoneAt } from './world.mjs';
-import { addBiomes, createForage, drawTerrain, foodColor, makeSeaCow, seaCowAt } from './biomes.mjs';
+import { addBiomes, createForage, drawTerrain, foodColor, makeSeaCow } from './biomes.mjs';
 
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('is-touch');
@@ -435,7 +435,7 @@ const BRUSH = { ...BRUSH_SPOT, r: 0.55, postX: BRUSH_SPOT.x - 1.5, postR: 0.15, 
 }
 
 addBiomes(scene, label);
-const seaCow = makeSeaCow(); scene.add(seaCow);
+const seaCow = makeSeaCow(!flat); scene.add(seaCow);
 
 // clouds
 const clouds = [];
@@ -1235,8 +1235,7 @@ function frame() {
   }
 
   for (const c of clouds) { c.position.x += dt * 1.2; if (c.position.x > 200) c.position.x = -200; }
-  const sc = seaCowAt(performance.now() / 1000);
-  seaCow.position.set(sc.x, Math.sin(t * .6) * .06, sc.z); seaCow.rotation.y = sc.yaw; seaCow.userData.fluke.rotation.x = Math.sin(t * .8) * .2;
+  seaCow.userData.update(performance.now() / 1000, t);
 
   renderer.render(scene, camera);
   nextFrame();
