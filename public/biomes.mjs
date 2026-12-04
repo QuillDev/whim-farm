@@ -16,6 +16,13 @@ export function seaCowAt(t) {
   const a = t / 40;
   return { x: SEA_COW.x + Math.cos(a) * 6, z: SEA_COW.z + Math.sin(a) * 6, yaw: -a };
 }
+// her body is a capsule along her length (head at +z in her frame), so cows bump off her instead of through her
+export function pushOffSeaCow(p, r, t) {
+  const s = seaCowAt(t), ax = Math.sin(s.yaw), az = Math.cos(s.yaw);
+  const along = Math.max(-2.6, Math.min(3.1, (p.x - s.x) * ax + (p.z - s.z) * az));
+  const dx = p.x - s.x - ax * along, dz = p.z - s.z - az * along, d = Math.hypot(dx, dz), min = r + 1.6;
+  if (d < min && d > 0.0001) { p.x += dx / d * (min - d); p.z += dz / d * (min - d); }
+}
 const kelp = Array.from({ length: 22 }, (_, i) => {
   // a fringe near the shore, clear of her swim ring (6 m out, she is 3 m wide)
   const a = i * 2.4, d = 9.6 + (i % 3) * 1.3;

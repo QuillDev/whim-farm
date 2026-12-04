@@ -110,7 +110,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { BARN, BRUSH_SPOT, COW_RADIUS, EDGE, FENCE, SPAWN, fences, travel, zoneAt } from './world.mjs';
-import { addBiomes, createForage, drawTerrain, foodColor, makeSeaCow } from './biomes.mjs';
+import { addBiomes, createForage, drawTerrain, foodColor, makeSeaCow, pushOffSeaCow } from './biomes.mjs';
 
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('is-touch');
@@ -1029,6 +1029,7 @@ function collide(p, r) {
     const dx = p.x - b.position.x, dz = p.z - b.position.z, d = Math.hypot(dx, dz), min = r + 0.75 * b.scale.x;
     if (d < min && d > 0.0001) { p.x += dx / d * (min - d); p.z += dz / d * (min - d); }
   }
+  pushOffSeaCow(p, r, performance.now() / 1000);
 }
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
