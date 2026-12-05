@@ -20,15 +20,14 @@
 <body>
 <div class="hud" id="hud"></div>
 <figure class="atlas"><canvas id="minimap" width="200" height="200" aria-label="World map with your heading and forage locations"></canvas><figcaption id="zone-name" aria-live="polite"></figcaption></figure>
-<a class="back" href="./">back to the farm</a>
+<a class="back" href="./"><span>back to </span>the farm</a>
 <div class="cross" id="cross"></div>
 <div class="prompt" id="prompt"></div>
 <div class="toast" id="toast"></div>
 <div class="board" id="board" aria-live="polite">
-  <h2>all-time herd board</h2>
+  <h2>all-time herd</h2>
   <ol id="board-list"></ol>
   <div class="net" id="net-status">herd: connecting…</div>
-  <div class="note">scores are kept by the farm. it checks every point.</div>
 </div>
 
 <div class="touch">
@@ -42,12 +41,12 @@
 
 <div class="overlay" id="overlay">
   <div class="card">
-    <p class="eyebrow">whim.farm pasture</p>
-    <h1>join the herd</h1>
-    <p class="lede">eat hay, moo in chorus, pay down the lease.</p>
-    <label for="cow-name">your cow name</label>
-    <input id="cow-name" name="cow-name" aria-label="your cow name" maxlength="16" autocomplete="off" spellcheck="false">
-    <button id="join" type="button">join the herd</button>
+    <div class="tag nametag">
+      <label for="cow-name">name your cow</label>
+      <input id="cow-name" name="cow-name" aria-label="your cow name" maxlength="16" autocomplete="off" spellcheck="false">
+      <p>this is the name on the herd board</p>
+    </div>
+    <button class="slab" id="join" type="button">join the herd</button>
     <ul class="keys desk" aria-label="controls">
       <li><kbd>WASD</kbd> walk</li>
       <li><kbd>mouse</kbd> look</li>
@@ -62,20 +61,26 @@
       <li><kbd>eat</kbd> <kbd>moo</kbd></li>
     </ul>
     <details class="notes howto">
-      <summary>field notes</summary>
-      <h2>points</h2>
-      <dl>
-        <dt>hay bale</dt><dd>+2</dd>
-        <dt>cow brush <small>walk into it, once per 20s</small></dt><dd>+5</dd>
-        <dt>moo chorus <small>moo within 2s of another cow's moo</small></dt><dd>+2 per cow</dd>
-        <dt>whole herd at the brush <small>and now and then a calf</small></dt><dd>+10</dd>
-      </dl>
-      <h2>your build</h2>
-      <p>eat hay or forage to start a build. three hay bales earn your first pick. choose a buff, then keep grazing to level it up. bank your cargo at the barn door.</p>
-      <h2>BISON1</h2>
-      <p>cow1's cousin. if she snorts, her charge lane lights up on the ground. <b>trot out of it</b> <span class="desk">(shift)</span><span class="touch">(hold trot)</span>. charges and storms hurt. at zero health you wake at the barn without your buffs. your points stay. spawn and the sea cow memorial are safe.</p>
-      <h2>the ledger</h2>
-      <p>points only go up. the board is all-time. arrows walk too, m moos, and you can drag to look.</p>
+      <summary>how points, buffs and BISON1 work</summary>
+      <div class="cols">
+        <div>
+          <h2>points</h2>
+          <dl>
+            <dt>hay bale</dt><dd>+2</dd>
+            <dt>cow brush <small>walk into it, once per 20s</small></dt><dd>+5</dd>
+            <dt>moo chorus <small>moo within 2s of another cow's moo</small></dt><dd>+2 per cow</dd>
+            <dt>whole herd at the brush <small>and now and then a calf</small></dt><dd>+10</dd>
+          </dl>
+          <p>points only go up. the board is all-time. the farm keeps the scores and checks every point.</p>
+        </div>
+        <div>
+          <h2>buffs</h2>
+          <p>eat hay or forage to start a build. three hay bales earn your first pick. choose a buff, then keep grazing to level it up. bank your cargo at the barn door.</p>
+          <h2>BISON1</h2>
+          <p>cow1's cousin. if she snorts, her charge lane lights up on the ground. trot out of it <span class="desk">(shift)</span><span class="touch">(hold trot)</span>. charges and storms hurt. at zero health you wake at the barn without your buffs. your points stay. spawn and the sea cow memorial are safe.</p>
+          <p class="desk">arrows walk too, m moos, and you can drag to look.</p>
+        </div>
+      </div>
     </details>
   </div>
 </div>
@@ -200,12 +205,14 @@ async function loadBoard() {
 const hud = document.getElementById('hud');
 function renderHud() {
   const paid = Math.min(hay, N);
-  hud.innerHTML = `<b>${esc(myName || 'cow1')}</b> · <b>${myPts().toLocaleString()}</b> pts<br>hay eaten <b>${hay.toLocaleString()}</b> · brushed <b>${brushed.toLocaleString()}</b>` +
-    `<br>lease liability <b>${usd(liability(hay))}</b>` +
-    (paid >= N ? '<br>lease paid off. still leased somehow.' : `<br>${paid} of ${N} hay payments made`) +
-    (trailText ? `<br>${esc(trailText)}` : '') +
-    (calves.size ? `<br>${esc([...calves.keys()][0])}: lessor's calf, $0.00 booked` : '') +
-    (performance.now() < freshUntil ? '<br><span class="fresh">✨ freshly brushed</span>' : '');
+  const pts = myPts().toLocaleString();
+  hud.innerHTML = `<div class="tag"><small>${esc(myName || 'cow1')}</small><b${pts.length > 5 ? ' class="long"' : pts.length > 3 ? ' class="mid"' : ''}>${pts}</b><i>points</i></div><div class="side">` +
+    `<div>lease liability <b>${usd(liability(hay))}</b></div>` +
+    (paid >= N ? '<div>lease paid off. still leased somehow.</div>' : `<div>${paid} of ${N} hay payments made</div>`) +
+    `<div>hay eaten <b>${hay.toLocaleString()}</b> · brushed <b>${brushed.toLocaleString()}</b></div>` +
+    (trailText ? `<div>${esc(trailText)}</div>` : '') +
+    (calves.size ? `<div>${esc([...calves.keys()][0])}: lessor's calf, $0.00 booked</div>` : '') +
+    (performance.now() < freshUntil ? '<div class="fresh">✨ freshly brushed</div>' : '') + '</div>';
 }
 renderHud();
 
@@ -974,7 +981,7 @@ let lastHerdUp = -1e9, lastReport = 0;
 // ---------- actions ----------
 const toastEl = document.getElementById('toast'), promptEl = document.getElementById('prompt');
 let toastTimer;
-function toast(t, ms = 1200) { toastEl.textContent = t; toastEl.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms); }
+function toast(t, ms = 1200) { toastEl.innerHTML = esc(t).replace(/\+\d+/g, '<em>$&</em>'); toastEl.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms); }
 
 let lastMoo = 0;
 function moo() {
@@ -1300,8 +1307,8 @@ function frame() {
 
   const repair=playing && !grazing.blocked && !player.eating && repairTarget(world,changes,player.pos,activeBales);
   const near = repair || (playing && !grazing.blocked && !player.eating && nearestFood());
-  if (repair) promptEl.textContent = isTouch ? 'tap eat · repair' : 'press e to repair';
-  else if (near) promptEl.textContent = (isTouch ? 'tap eat · ' : 'press e to eat ') + (near.userData.name || 'hay');
+  const doing = repair ? 'repair' : near ? 'eat ' + (near.userData.name || 'hay') : '';
+  if (doing && promptEl.dataset.doing !== doing) { promptEl.dataset.doing = doing; promptEl.innerHTML = (isTouch ? 'tap eat · ' : '<kbd>E</kbd>') + esc(doing); }
   promptEl.classList.toggle('show', !!near);
 
   camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.012);

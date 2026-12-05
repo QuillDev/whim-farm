@@ -10,62 +10,45 @@
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; }
-  body { font-family: var(--body); color: var(--ink); min-height: 100vh; -webkit-font-smoothing: antialiased;
-    background: linear-gradient(#cfe4e0 0, #f6ecd0 230px, var(--paper) 420px) no-repeat var(--paper); }
-  main { max-width: 600px; margin: 0 auto; padding: 18px 20px 56px; }
-  .head { text-align: center; }
-  h1 { font: 700 clamp(2.3rem, 8vw, 3.4rem)/1 var(--display); letter-spacing: -.03em; margin: 8px 0 10px; }
-  .head p.sub { margin: 0 auto; max-width: 36ch; color: var(--ink-soft); line-height: 1.45; }
-  .meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 18px 0 20px; font-size: .84rem; font-weight: 700; }
-  .meta > * { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); }
-  #herd-status::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: rgb(59 42 32 / .3); }
-  #herd-status.live::before { background: #3f9a48; box-shadow: 0 0 0 0 rgb(63 154 72 / .6); animation: pulse 2s infinite; }
-  #herd-status.down::before { background: var(--barn); }
-  @keyframes pulse { 70%, 100% { box-shadow: 0 0 0 7px rgb(63 154 72 / 0); } }
-  #room { color: var(--ink-soft); font-weight: 600; }
-  #room b { color: var(--ink); }
-  .sheet { background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; padding: 6px 8px; box-shadow: 0 1px 0 #fff inset, 0 18px 40px -22px rgb(59 42 32 / .45); }
-  #board-text { margin: 0; padding: 0; list-style: none; counter-reset: rank; font-variant-numeric: tabular-nums; }
-  #board-text li { counter-increment: rank; display: grid; grid-template-columns: 2.4rem 1fr auto; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 9px; font-size: 1.02rem; white-space: pre; }
-  #board-text li + li { border-radius: 0; box-shadow: 0 -1px 0 var(--line); }
-  #board-text li:nth-child(2) { box-shadow: none; }
-  #board-text li::before { content: counter(rank); display: grid; place-items: center; width: 1.9rem; height: 1.9rem; border-radius: 50%; font-size: .85rem; font-weight: 700; color: var(--ink-soft); }
-  #board-text li span { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-  #board-text li b { font-weight: 700; }
-  #board-text li:nth-child(-n+3)::before { color: var(--ink); border: 1.5px solid var(--ink); }
-  #board-text li:nth-child(1)::before { background: var(--hay); }
-  #board-text li:nth-child(2)::before { background: #dcd6c8; }
-  #board-text li:nth-child(3)::before { background: #dba678; }
-  #board-text li:first-child { background: rgb(236 189 79 / .22); padding-block: 14px; }
-  #board-text li:first-child span { font: 700 1.35rem var(--display); letter-spacing: -.01em; }
-  #board-text li:first-child b { font: 700 1.35rem var(--display); color: var(--barn); }
-  #board-text li.empty { display: block; padding: 28px 12px; text-align: center; color: var(--ink-soft); background: none; white-space: normal; }
+  body { font-family: var(--body); font-weight: 500; color: var(--ink); background: var(--paper); min-height: 100vh; -webkit-font-smoothing: antialiased; }
+  main { max-width: 680px; margin: 0 auto; padding: 26px 20px 70px; }
+  h1 { margin: 0 0 10px; font: 800 clamp(44px, 9vw, 68px)/.95 var(--display); }
+  .sub { margin: 0 0 6px; font-size: 17px; line-height: 1.45; }
+  .meta { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0 0 26px; font-size: 16px; font-weight: 700; }
+  #herd-status::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: rgb(29 26 22 / .3); }
+  #herd-status.live::before { background: var(--online); box-shadow: 0 0 0 2px var(--ink); }
+  #herd-status.down::before { background: var(--hurt); box-shadow: 0 0 0 2px var(--ink); }
+  #room { font-weight: 500; }
+  #board-text { margin: 0; padding: 0; list-style: none; counter-reset: rank; border-bottom: 2px solid var(--ink); font-variant-numeric: tabular-nums; }
+  #board-text li { counter-increment: rank; display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 10px; padding: 9px 12px; border-top: 2px solid var(--ink); font-size: 19px; white-space: pre; }
+  #board-text li::before { content: counter(rank); font: 800 24px var(--display); }
+  #board-text li span { overflow: hidden; text-overflow: ellipsis; }
+  #board-text li b { font: 800 26px var(--display); }
+  #board-text li:first-child:not(.empty) { background: var(--tag); padding-block: 14px; font-size: 24px; font-weight: 700; }
+  #board-text li:first-child:not(.empty)::before, #board-text li:first-child:not(.empty) b { font-size: 40px; }
+  #board-text li.empty { display: block; padding: 28px 12px; white-space: normal; }
   #board-text li.empty::before { display: none; }
-  .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; margin-top: 22px; }
-  #last-updated { font-size: .8rem; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
-  @media (max-width: 560px) { .foot { justify-content: center; text-align: center; } }
-  @media (prefers-reduced-motion: reduce) { #herd-status.live::before { animation: none; } }
+  .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-top: 26px; }
+  #last-updated { font-size: 14px; font-variant-numeric: tabular-nums; }
+  .foot .slab { padding: 12px 22px; font-size: 22px; }
 </style>
 </head>
 <body>
-<header class="mast">
+<header class="top">
   <a class="mark" href="./">whim.farm</a>
   <nav><a href="./">the farm</a><a href="sim.html" id="play-nav">be cow1</a></nav>
 </header>
 <main>
-  <div class="head">
-    <p class="eyebrow">the ledger</p>
-    <h1>all-time herd board</h1>
-    <p class="sub">kept by the farm, which checks every point. points only go up.</p>
-    <div class="meta">
-      <span id="herd-status">herd: connecting…</span>
-      <span id="room" hidden></span>
-    </div>
+  <h1>all-time herd board</h1>
+  <p class="sub">kept by the farm, which checks every point. points only go up.</p>
+  <div class="meta">
+    <span id="herd-status">herd: connecting…</span>
+    <span id="room" hidden></span>
   </div>
-  <div class="sheet"><ol id="board-text"><li class="empty">loading…</li></ol></div>
+  <ol id="board-text"><li class="empty">loading…</li></ol>
   <div class="foot">
     <div id="last-updated">last updated: never</div>
-    <a class="btn barn" href="sim.html" id="play">join the herd</a>
+    <a class="slab dark" href="sim.html" id="play">join the herd</a>
   </div>
 </main>
 <script type="module">
