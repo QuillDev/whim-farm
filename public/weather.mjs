@@ -33,7 +33,7 @@ export function weatherScene(scene, gradient, w, flat) {
       gradient.top.value.set(haze ? e.tint : '#5fa8f0');
       gradient.bottom.value.set(blowing ? e.tint : '#bfe3ff');
       scene.fog.color.set(blowing ? e.tint : '#bfe3ff');
-      scene.fog.far = Math.min(range*.78, sand ? 20 : blowing ? 58 : Infinity); scene.fog.near = blowing ? 3 : scene.fog.far*.42;
+      scene.fog.far = Math.min(range * 1.05, sand ? 20 : blowing ? 58 : Infinity); scene.fog.near = blowing ? 3 : scene.fog.far * .58;
       if(e) motes.material.color.set(e.tint);
     }
     motes.visible = !flat && e?.stage === 'active' && Math.hypot(x-e.x,z-e.z)<range+e.radius;

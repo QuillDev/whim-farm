@@ -58,9 +58,21 @@ export function trailWalk(world) {
   };
 }
 
-// All the cow's blocks share one indexed geometry and one unlit vertex-color material.
-let geometry, material;
-export function guideMesh(THREE) {
+// Sculpted Jersey trail guide cow with bandana (or fallback geometry if GLB hasn't loaded).
+let geometry, material, guideMat;
+export function guideMesh(THREE, art) {
+  if (art?.models?.guide) {
+    guideMat ||= new THREE.MeshLambertMaterial({ vertexColors: true, map: art.tex?.cowFur || null });
+    const g = new THREE.Group();
+    art.models.guide.traverse(o => {
+      if (!o.isMesh) return;
+      const m = new THREE.Mesh(o.geometry, guideMat);
+      m.position.copy(o.position); m.rotation.copy(o.rotation); m.scale.copy(o.scale);
+      g.add(m);
+    });
+    g.rotation.y = Math.PI; // face along road nicely
+    return g;
+  }
   if (!geometry) {
     const cube = new THREE.BoxGeometry(1, 1, 1), vertices = [], colors = [], indices = [];
     const p = cube.attributes.position, n = cube.attributes.normal;
