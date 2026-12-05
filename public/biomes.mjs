@@ -5,7 +5,7 @@ import { scorched } from './chunk-changes.mjs';
 import { drawGuide, guideMesh, guideName } from './trail-guide.mjs';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BIOMES, CELL, CHUNK, N, WATER, heightY } from './world.mjs';
-import { terrainMaterial, waterMaterial } from './gpu.mjs';
+import { instancedLambert, terrainMaterial, waterMaterial } from './gpu.mjs';
 
 const styles = {
   meadow: { food: '#d44b82' },
@@ -126,10 +126,18 @@ function makeGrassTuftGeo() {
   return geo;
 }
 
-// Sample terrain height continuously across chunk boundaries (for exact seamless normals).
-function sampleWorldY(world, ch, gx, gz) {
+// Cache the 3x3 chunk neighbourhood once so every border vertex/pixel reads O(1).
+function neighborsOf(world, ch) {
+  const nb = new Array(9);
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+    nb[(dz + 1) * 3 + (dx + 1)] = dx === 0 && dz === 0 ? ch : world.chunk(ch.cx + dx, ch.cz + dz);
+  }
+  return nb;
+}
+
+function sampleNbY(nb, cx, cz, gx, gz) {
   const ncx = Math.floor(gx / N), ncz = Math.floor(gz / N);
-  const c = (ncx === ch.cx && ncz === ch.cz) ? ch : world.chunk(ncx, ncz);
+  const c = nb[(ncz - cz + 1) * 3 + (ncx - cx + 1)];
   const la = gx - ncx * N, lb = gz - ncz * N;
   return heightY(c.heights[lb * (N + 1) + la], gx * CELL, gz * CELL);
 }
@@ -145,22 +153,11 @@ const TINT_BY_BIOME = [
   [255, 242, 208], // 6 coast: warm golden beach sand
 ];
 
-function buildChunkTextures(ch, changes, closed, world) {
+function fillChunkTextures(ch, nb, changes, closed, cData, sData) {
   const S = N + 2;
-  const cData = new Uint8Array(S * S * 4);
-  const sData = new Uint8Array(S * S * 4);
   const baseCellX = ch.cx * N, baseCellZ = ch.cz * N;
   const x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
-
-  // Cache the 3x3 chunk neighbourhood once so every border pixel reads O(1)
-  const nb = [];
-  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-    nb.push(dx === 0 && dz === 0 ? ch : world.chunk(ch.cx + dx, ch.cz + dz));
-  }
-  const chunkAt = (gx, gz) => {
-    const dx = Math.floor(gx / N) - ch.cx, dz = Math.floor(gz / N) - ch.cz;
-    return nb[(dz + 1) * 3 + (dx + 1)];
-  };
+  const hasClosed = closed.size > 0;
 
   const burns = changes.burns.length
     ? changes.burns.filter(b =>
@@ -171,17 +168,16 @@ function buildChunkTextures(ch, changes, closed, world) {
   for (let py = 0; py < S; py++) {
     const gz = baseCellZ + py - 1;
     const wz = (gz + 0.5) * CELL;
-    // DataTexture has flipY=false by default: row 0 is v=0 (south/bottom = +Z), row S-1 is v=1 (north/top = -Z).
-    // Wait: we set flipY = true below so py=0 corresponds to v=1 (-Z), matching pushVertex uv = 1 - (1+b)/S!
+    const dz = Math.floor(gz / N) - ch.cz;
+    const rowOff = (dz + 1) * 3;
     for (let px = 0; px < S; px++) {
       const gx = baseCellX + px - 1;
       const wx = (gx + 0.5) * CELL;
-      const c = chunkAt(gx, gz);
+      const c = nb[rowOff + (Math.floor(gx / N) - ch.cx) + 1];
       const lx = gx - c.cx * N, lz = gz - c.cz * N, ci = lz * N + lx;
       const e = c.ch[ci], bIdx = c.biome[ci];
       const isPool = c.pool[ci], isWalk = c.walk[ci];
-      const cellKey = `${gx}:${gz}`;
-      const isRoad = c.road[ci] && !(e < 0 && closed.has(cellKey));
+      const isRoad = c.road[ci] && !(hasClosed && e < 0 && closed.has(`${gx}:${gz}`));
 
       let r, g, b, roadA = 0;
       let wForest = 0, wSand = 0, wRock = 0, wBog = 0;
@@ -217,80 +213,99 @@ function buildChunkTextures(ch, changes, closed, world) {
       sData[p] = wForest; sData[p + 1] = wSand; sData[p + 2] = wRock; sData[p + 3] = wBog;
     }
   }
+}
 
+function makeTerrainSlot(art) {
+  const S = N + 2;
+  const cData = new Uint8Array(S * S * 4);
+  const sData = new Uint8Array(S * S * 4);
   // Raw DataTextures never premultiply alpha, so RGBA can carry both RGB tint and A road/bog weights cleanly!
   const colorMap = new THREE.DataTexture(cData, S, S, THREE.RGBAFormat);
   colorMap.flipY = true;
   colorMap.minFilter = colorMap.magFilter = THREE.LinearFilter;
   colorMap.generateMipmaps = false;
-  colorMap.needsUpdate = true;
 
   const splatMap = new THREE.DataTexture(sData, S, S, THREE.RGBAFormat);
   splatMap.flipY = true;
   splatMap.minFilter = splatMap.magFilter = THREE.LinearFilter;
   splatMap.generateMipmaps = false;
-  splatMap.needsUpdate = true;
 
-  return { colorMap, splatMap };
-}
-
-function groundMesh(ch, stride, changes, closed, world, art) {
-  const n = N / stride, x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
-  const xyz = [], norms = [], uv = [], indices = [];
-  const S = N + 2;
-
-  function pushVertex(i, j, drop = 0) {
-    const a = i * stride, b = j * stride;
-    const gx = ch.cx * N + a, gz = ch.cz * N + b;
-    const y = heightY(ch.heights[b * (N + 1) + a], x0 + a * CELL, z0 + b * CELL) - drop;
-    // Exact continuous world-space central-difference normal (identical on both sides of any chunk border!)
-    const hL = sampleWorldY(world, ch, gx - 1, gz), hR = sampleWorldY(world, ch, gx + 1, gz);
-    const hD = sampleWorldY(world, ch, gx, gz - 1), hU = sampleWorldY(world, ch, gx, gz + 1);
-    const nx = hL - hR, ny = 2 * CELL, nz = hD - hU;
-    const inv = 1 / Math.hypot(nx, ny, nz);
-    xyz.push(a * CELL, y, b * CELL);
-    norms.push(nx * inv, ny * inv, nz * inv);
-    // Inset UV onto [1/(N+2), (N+1)/(N+2)] so border vertices sample the exact 50/50 seam between chunks
-    uv.push((1 + a) / S, 1 - (1 + b) / S);
-    return xyz.length / 3 - 1;
-  }
-
-  // Main top terrain grid
-  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
-    const v = pushVertex(i, j);
-    if (i < n && j < n) indices.push(v, v + n + 1, v + 1, v + 1, v + n + 1, v + n + 2);
-  }
-  // Skirts close T-junctions against coarser neighbour chunks using DUPLICATED vertices
-  // with the top terrain's own smooth normal (never sharing/bending top surface normals!).
-  for (const edge of [i => [n - i, 0], i => [0, i], i => [i, n], i => [n, n - i]]) {
-    let lastTop, lastBot;
-    for (let i = 0; i <= n; i++) {
-      const [a, b] = edge(i);
-      const top = pushVertex(a, b, 0);
-      const bot = pushVertex(a, b, 4);
-      if (i) indices.push(lastTop, bot, lastBot, lastTop, top, bot);
-      lastTop = top; lastBot = bot;
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setIndex(indices);
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(xyz, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norms, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  geo.computeBoundingSphere();
-
-  const { colorMap, splatMap } = buildChunkTextures(ch, changes, closed, world);
   const useNode = art?.tex?.grass && art?.tex?.road && art?.tex?.forest && art?.tex?.sand && art?.tex?.rock && art?.tex?.bog;
   const mat = useNode
     ? terrainMaterial(art.tex, colorMap, splatMap)
     : new THREE.MeshLambertMaterial({ map: colorMap });
 
-  const obj = new THREE.Mesh(geo, mat);
-  obj.position.set(x0, 0, z0);
-  obj.userData.rank = 0;
-  obj.userData.disposeTextures = () => { colorMap.dispose(); splatMap.dispose(); };
-  return obj;
+  return { mat, colorMap, splatMap, cData, sData };
+}
+
+function groundGeometry(ch, stride, nb) {
+  const n = N / stride, x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
+  const S = N + 2, row = n + 1;
+  const topVerts = row * row;
+  const totalVerts = topVerts + 8 * row;
+  const xyz = new Float32Array(totalVerts * 3);
+  const norms = new Float32Array(totalVerts * 3);
+  const uv = new Float32Array(totalVerts * 2);
+  const indices = new Uint16Array((n * n + 4 * n) * 6);
+  const baseGx = ch.cx * N, baseGz = ch.cz * N;
+  let vi = 0, ii = 0;
+
+  // Main top terrain grid
+  for (let j = 0; j <= n; j++) {
+    const b = j * stride, gz = baseGz + b, vCoord = 1 - (1 + b) / S;
+    const bz = b * CELL, wz = z0 + bz, hRow = b * (N + 1);
+    for (let i = 0; i <= n; i++) {
+      const a = i * stride, gx = baseGx + a, ax = a * CELL;
+      const y = heightY(ch.heights[hRow + a], x0 + ax, wz);
+      // Exact continuous world-space central-difference normal (identical on both sides of any chunk border!)
+      const hL = sampleNbY(nb, ch.cx, ch.cz, gx - 1, gz), hR = sampleNbY(nb, ch.cx, ch.cz, gx + 1, gz);
+      const hD = sampleNbY(nb, ch.cx, ch.cz, gx, gz - 1), hU = sampleNbY(nb, ch.cx, ch.cz, gx, gz + 1);
+      const nx = hL - hR, ny = 2 * CELL, nz = hD - hU;
+      const inv = 1 / Math.hypot(nx, ny, nz);
+      const v3 = vi * 3, v2 = vi * 2;
+      xyz[v3] = ax; xyz[v3 + 1] = y; xyz[v3 + 2] = bz;
+      norms[v3] = nx * inv; norms[v3 + 1] = ny * inv; norms[v3 + 2] = nz * inv;
+      // Inset UV onto [1/(N+2), (N+1)/(N+2)] so border vertices sample the exact 50/50 seam between chunks
+      uv[v2] = (1 + a) / S; uv[v2 + 1] = vCoord;
+      if (i < n && j < n) {
+        indices[ii++] = vi; indices[ii++] = vi + row; indices[ii++] = vi + 1;
+        indices[ii++] = vi + 1; indices[ii++] = vi + row; indices[ii++] = vi + row + 1;
+      }
+      vi++;
+    }
+  }
+  // Skirts close T-junctions against coarser neighbour chunks using DUPLICATED vertices
+  // with the top terrain's own smooth normal (never sharing/bending top surface normals!).
+  for (const edge of [i => [n - i, 0], i => [0, i], i => [i, n], i => [n, n - i]]) {
+    let lastTop = 0, lastBot = 0;
+    for (let i = 0; i <= n; i++) {
+      const [ei, ej] = edge(i);
+      const src = ej * row + ei, s3 = src * 3, s2 = src * 2;
+      const top = vi++, t3 = top * 3, t2 = top * 2;
+      xyz[t3] = xyz[s3]; xyz[t3 + 1] = xyz[s3 + 1]; xyz[t3 + 2] = xyz[s3 + 2];
+      norms[t3] = norms[s3]; norms[t3 + 1] = norms[s3 + 1]; norms[t3 + 2] = norms[s3 + 2];
+      uv[t2] = uv[s2]; uv[t2 + 1] = uv[s2 + 1];
+
+      const bot = vi++, b3 = bot * 3, b2 = bot * 2;
+      xyz[b3] = xyz[s3]; xyz[b3 + 1] = xyz[s3 + 1] - 4; xyz[b3 + 2] = xyz[s3 + 2];
+      norms[b3] = norms[s3]; norms[b3 + 1] = norms[s3 + 1]; norms[b3 + 2] = norms[s3 + 2];
+      uv[b2] = uv[s2]; uv[b2 + 1] = uv[s2 + 1];
+
+      if (i) {
+        indices[ii++] = lastTop; indices[ii++] = bot; indices[ii++] = lastBot;
+        indices[ii++] = lastTop; indices[ii++] = top; indices[ii++] = bot;
+      }
+      lastTop = top; lastBot = bot;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(norms, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 const waterTime = uniform(0);
@@ -300,7 +315,7 @@ export function tickWater(t) { waterTime.value = t; }
 // live for the session; eviction releases only each batch's instance buffers.
 export function addBiomes(scene, label, world, art) {
   const live = new Map(), prototypes = {};
-  const shade = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const shade = instancedLambert({ vertexColors: true });
 
   for (const id of ['woods', 'salt', 'ridge', 'bog']) {
     const glbMesh = art?.models?.landmarks?.getObjectByName(id);
@@ -314,49 +329,84 @@ export function addBiomes(scene, label, world, art) {
   }
 
   const plank = new THREE.BoxGeometry(CELL + .02, .22, CELL + .02);
-  const wood = art?.tex?.woodFence
-    ? new THREE.MeshLambertMaterial({ map: art.tex.woodFence, color: '#e6d4bc' })
-    : new THREE.MeshLambertMaterial({ color: '#8a5a35' });
+  const woodOpts = art?.tex?.woodFence ? { map: art.tex.woodFence, color: '#e6d4bc' } : { color: '#8a5a35' };
+  const wood = new THREE.MeshLambertMaterial(woodOpts);
+  const deckWood = instancedLambert(woodOpts);
+  const signPillarGeo = new THREE.CylinderGeometry(.14, .18, 2.0, 7);
+  const signBoardGeo = new THREE.BoxGeometry(1.1, .52, .12);
   const tuft = makeGrassTuftGeo();
-  const green = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const green = instancedLambert({ vertexColors: true, side: THREE.DoubleSide });
   const ocean = new THREE.PlaneGeometry(CHUNK, CHUNK);
   const blue = art?.tex?.water
     ? waterMaterial(art.tex.water, waterTime)
     : new THREE.MeshLambertMaterial({ color: WATER.ground });
-  const dummy = new THREE.Object3D();
+  const terrainPool = [];
+
+  function batch(geo, mat, spots, rank, parent, dispose) {
+    if (!spots.length) return;
+    if (!geo.boundingSphere) geo.computeBoundingSphere();
+    const bs = geo.boundingSphere, cx = bs.center.x, cy = bs.center.y, cz = bs.center.z, br = bs.radius;
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = geo.index;
+    for (const [k, a] of Object.entries(geo.attributes)) g.setAttribute(k, a);
+    const n = spots.length, tr = new Float32Array(n * 4), rot = new Float32Array(n * 2);
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const [x, y, z, size, angle] = spots[i];
+      const c = Math.cos(angle), s = Math.sin(angle);
+      tr[i * 4] = x; tr[i * 4 + 1] = y; tr[i * 4 + 2] = z; tr[i * 4 + 3] = size;
+      rot[i * 2] = c; rot[i * 2 + 1] = s;
+      const sx = x + (cx * c + cz * s) * size, sy = y + cy * size, sz = z + (cz * c - cx * s) * size;
+      const r = br * size;
+      if (sx - r < minX) minX = sx - r;
+      if (sy - r < minY) minY = sy - r;
+      if (sz - r < minZ) minZ = sz - r;
+      if (sx + r > maxX) maxX = sx + r;
+      if (sy + r > maxY) maxY = sy + r;
+      if (sz + r > maxZ) maxZ = sz + r;
+    }
+    g.setAttribute('iTransform', new THREE.InstancedBufferAttribute(tr, 4));
+    g.setAttribute('iRot', new THREE.InstancedBufferAttribute(rot, 2));
+    g.instanceCount = n;
+    const mx = (minX + maxX) * 0.5, my = (minY + maxY) * 0.5, mz = (minZ + maxZ) * 0.5;
+    g.boundingSphere = new THREE.Sphere(
+      new THREE.Vector3(mx, my, mz),
+      Math.hypot(maxX - mx, maxY - my, maxZ - mz),
+    );
+    const m = new THREE.Mesh(g, mat);
+    m.userData.rank = rank; m.userData.grass = geo === tuft;
+    parent.add(m); dispose.push(() => g.dispose());
+  }
 
   function build(ch, lod, changes, closed, version) {
     const group = new THREE.Group();
-    const ground = groundMesh(ch, 1 << lod, changes, closed, world, art);
     const dispose = [];
+    const nb = neighborsOf(world, ch);
+    const slot = terrainPool.pop() || makeTerrainSlot(art);
+    fillChunkTextures(ch, nb, changes, closed, slot.cData, slot.sData);
+    slot.colorMap.needsUpdate = true;
+    slot.splatMap.needsUpdate = true;
+
+    const x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
+    const ground = new THREE.Mesh(groundGeometry(ch, 1 << lod, nb), slot.mat);
+    ground.position.set(x0, 0, z0);
+    ground.userData.rank = 0;
     group.add(ground);
-    dispose.push(() => { ground.geometry.dispose(); ground.userData.disposeTextures?.(); ground.material.dispose(); });
+    dispose.push(() => {
+      ground.geometry.dispose();
+      if (terrainPool.length < 48) terrainPool.push(slot);
+      else { slot.colorMap.dispose(); slot.splatMap.dispose(); slot.mat.dispose(); }
+    });
 
-    function batch(geo, mat, spots, rank) {
-      if (!spots.length) return;
-      const m = new THREE.InstancedMesh(geo, mat, spots.length);
-      spots.forEach(([x, y, z, size, angle], i) => {
-        dummy.position.set(x, y, z); dummy.scale.setScalar(size); dummy.rotation.y = angle; dummy.updateMatrix();
-        m.setMatrixAt(i, dummy.matrix);
-      });
-      m.computeBoundingSphere(); m.userData.rank = rank; m.userData.grass = geo === tuft;
-      group.add(m); dispose.push(() => m.dispose());
-    }
-
-    const deck = [], grass = new Map(), x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
+    const deck = [], hasClosed = closed.size > 0;
     for (let i = 0; i < N * N; i++) {
-      const x = x0 + (i % N + .5) * CELL, z = z0 + (Math.floor(i / N) + .5) * CELL;
-      if (ch.road[i] && ch.ch[i] < 0 && !closed.has(world.cellOf(x, z))) deck.push([x, .15, z, 1, 0]);
-      // Lush grass tufts on pasture, meadow, and woodland floor (never on snow, salt, or sand)
-      const bIdx = ch.biome[i];
-      if (lod === 0 && ch.walk[i] && !ch.road[i] && bIdx <= 2 && hash(x, z) < .24 && !scorched(changes, x, z)) {
-        const tile = `${Math.floor(x / 16)}:${Math.floor(z / 16)}`;
-        if (!grass.has(tile)) grass.set(tile, []);
-        grass.get(tile).push([x, world.groundY(x, z) - .02, z, .72 + hash(z, x) * .68, hash(x * 3, z * 7) * Math.PI * 2]);
+      if (ch.road[i] && ch.ch[i] < 0) {
+        const x = x0 + (i % N + .5) * CELL, z = z0 + (Math.floor(i / N) + .5) * CELL;
+        if (!hasClosed || !closed.has(world.cellOf(x, z))) deck.push([x, .15, z, 1, 0]);
       }
     }
-    batch(plank, wood, deck, 1);
-    for (const tile of grass.values()) batch(tuft, green, tile, 5);
+    batch(plank, deckWood, deck, 1, group, dispose);
     if (ch.ch.some(h => h < 0) || ch.pool.some(Boolean)) {
       const sea = new THREE.Mesh(ocean, blue);
       sea.rotation.x = -Math.PI / 2;
@@ -366,35 +416,83 @@ export function addBiomes(scene, label, world, art) {
     }
     // trees and rocks stand as far as the ground does, so they fade in with the fog instead of popping
     for (const id of Object.keys(prototypes)) {
-      batch(prototypes[id], shade, ch.objects.filter(s => s.zone === id).map(p => [p.x, world.groundY(p.x, p.z) - .06, p.z, p.size, p.x]), 2);
+      batch(prototypes[id], shade, ch.objects.filter(s => s.zone === id).map(p => [p.x, world.groundY(p.x, p.z) - .06, p.z, p.size, p.x]), 2, group, dispose);
     }
-    for (const s of ch.sites) {
-      if (s.memorial || lod > 1 || (s.guide && lod !== 0)) continue;
-      const y = world.groundY(s.x, s.z);
-      let post;
-      if (s.guide) {
-        post = guideMesh(THREE, art);
-        post.position.set(s.x, y, s.z);
-      } else {
-        // Charming wooden trail signpost instead of a plain grey block
-        post = new THREE.Group();
-        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(.14, .18, 2.0, 7), wood);
-        pillar.position.y = 1.0;
-        const board = new THREE.Mesh(new THREE.BoxGeometry(1.1, .52, .12), wood);
-        board.position.set(0, 1.72, 0);
-        post.add(pillar, board);
-        post.position.set(s.x, y, s.z);
-        dispose.push(() => { pillar.geometry.dispose(); board.geometry.dispose(); });
+
+    let grassGroup = null;
+    const siteGroups = new Map();
+    function syncLod(level) {
+      if (level === 0) {
+        if (!grassGroup) {
+          grassGroup = new THREE.Group();
+          const tiles = Array.from({ length: 16 }, () => []);
+          for (let i = 0; i < N * N; i++) {
+            const bIdx = ch.biome[i];
+            if (!ch.walk[i] || ch.road[i] || bIdx > 2) continue;
+            const lx = i % N, lz = Math.floor(i / N);
+            const x = x0 + (lx + .5) * CELL, z = z0 + (lz + .5) * CELL;
+            if (hash(x, z) < .24 && !scorched(changes, x, z)) {
+              tiles[(lz >> 3) * 4 + (lx >> 3)].push([x, world.groundY(x, z) - .02, z, .72 + hash(z, x) * .68, hash(x * 3, z * 7) * Math.PI * 2]);
+            }
+          }
+          for (const tile of tiles) batch(tuft, green, tile, 5, grassGroup, dispose);
+          group.add(grassGroup);
+        }
+        grassGroup.visible = true;
+      } else if (grassGroup) {
+        grassGroup.visible = false;
       }
-      group.add(post);
-      const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: label(s.guide ? guideName(s) : s.name, BIOMES.find(b => b.id === s.biome).ground) }));
-      sign.position.set(s.x, y + (s.guide ? 2.7 : 3.0), s.z);
-      sign.scale.set(4.6, 1.65, 1);
-      group.add(sign);
-      dispose.push(() => { sign.material.map.dispose(); sign.material.dispose(); });
+
+      for (const s of ch.sites) {
+        if (s.memorial) continue;
+        const show = s.guide ? level === 0 : level <= 1;
+        let sg = siteGroups.get(s);
+        if (show && !sg) {
+          sg = new THREE.Group();
+          const y = world.groundY(s.x, s.z);
+          let post;
+          if (s.guide) {
+            post = guideMesh(THREE, art);
+            post.position.set(s.x, y, s.z);
+          } else {
+            // Charming wooden trail signpost instead of a plain grey block
+            post = new THREE.Group();
+            const pillar = new THREE.Mesh(signPillarGeo, wood);
+            pillar.position.y = 1.0;
+            const board = new THREE.Mesh(signBoardGeo, wood);
+            board.position.set(0, 1.72, 0);
+            post.add(pillar, board);
+            post.position.set(s.x, y, s.z);
+          }
+          sg.add(post);
+          const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: label(s.guide ? guideName(s) : s.name, BIOMES.find(b => b.id === s.biome).ground) }));
+          sign.position.set(s.x, y + (s.guide ? 2.7 : 3.0), s.z);
+          sign.scale.set(4.6, 1.65, 1);
+          sg.add(sign);
+          dispose.push(() => { sign.material.map.dispose(); sign.material.dispose(); });
+          group.add(sg);
+          siteGroups.set(s, sg);
+        }
+        if (sg) sg.visible = show;
+      }
     }
+
+    syncLod(lod);
     scene.add(group);
-    return { lod, version, remove() { scene.remove(group); dispose.forEach(fn => fn()); } };
+    const entry = {
+      lod,
+      version,
+      setLod(nextLod) {
+        if (entry.lod === nextLod) return;
+        entry.lod = nextLod;
+        const nextGeo = groundGeometry(ch, 1 << nextLod, neighborsOf(world, ch));
+        ground.geometry.dispose();
+        ground.geometry = nextGeo;
+        syncLod(nextLod);
+      },
+      remove() { scene.remove(group); dispose.forEach(fn => fn()); },
+    };
+    return entry;
   }
 
   // Refined Steller's sea cow stone memorial plaque
@@ -436,11 +534,20 @@ export function addBiomes(scene, label, world, art) {
     }
     for (const [id, c] of live) if (!want.has(id)) { c.remove(); live.delete(id); }
     queue.sort((a, b) => a.d - b.d);
-    for (const { cx, cz, id, level } of queue.slice(0, 3)) {
-      live.get(id)?.remove();
-      live.set(id, build(world.chunk(cx, cz), level, changes, closed, version));
+    const budgetEnd = performance.now() + 4;
+    let built = 0;
+    for (const { cx, cz, id, level } of queue) {
+      const cur = live.get(id);
+      if (cur && cur.version === version) {
+        cur.setLod(level);
+      } else {
+        cur?.remove();
+        live.set(id, build(world.chunk(cx, cz), level, changes, closed, version));
+      }
+      built++;
+      if (built >= 3 || performance.now() >= budgetEnd) break;
     }
-    if (queue.length <= 3) previous = key;
+    if (built >= queue.length) previous = key;
     return live.size;
   };
 }
@@ -458,15 +565,25 @@ export function makeSeaCow(load, world, art) {
   pool.add(water);
   const stalk = new THREE.MeshLambertMaterial({ color: '#566d2d', flatShading: true });
   const blade = new THREE.MeshLambertMaterial({ color: '#799337', flatShading: true, side: THREE.DoubleSide });
+  const kelpMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
+  const kelpGeos = new Map();
   for (const k of kelpOf(world)) {
-    const f = new THREE.Group(); f.position.set(k.x, -1.2, k.z); f.userData.phase = k.phase;
-    const s = new THREE.Mesh(new THREE.CylinderGeometry(.06, .1, k.h + 1.2, 5), stalk); s.position.y = (k.h + 1.2) / 2; f.add(s);
-    for (let i = 0; i < 3; i++) {
-      const b = new THREE.Mesh(new THREE.PlaneGeometry(.35, 1.1), blade);
-      b.position.set(0, k.h + .6 - i * .5, 0); b.rotation.set(.5, i * 2.1, .4); f.add(b);
+    let geo = kelpGeos.get(k.h);
+    if (!geo) {
+      const s = new THREE.Mesh(new THREE.CylinderGeometry(.06, .1, k.h + 1.2, 5), stalk); s.position.y = (k.h + 1.2) / 2;
+      const parts = [s];
+      for (let i = 0; i < 3; i++) {
+        const b = new THREE.Mesh(new THREE.PlaneGeometry(.35, 1.1), blade);
+        b.position.set(0, k.h + .6 - i * .5, 0); b.rotation.set(.5, i * 2.1, .4); parts.push(b);
+      }
+      geo = combineParts(parts);
+      parts.forEach(p => p.geometry.dispose());
+      kelpGeos.set(k.h, geo);
     }
+    const f = new THREE.Mesh(geo, kelpMat); f.position.set(k.x, -1.2, k.z); f.userData.phase = k.phase;
     fronds.push(f); pool.add(f);
   }
+  stalk.dispose(); blade.dispose();
   const ringMat = () => new THREE.MeshBasicMaterial({ color: '#eef8fc', transparent: true, opacity: 0, depthWrite: false });
   for (let i = 0; i < 4; i++) {
     const r = new THREE.Mesh(new THREE.RingGeometry(.9, 1.05, 40), ringMat());

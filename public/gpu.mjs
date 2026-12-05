@@ -9,15 +9,18 @@ import {
 } from 'three/webgpu';
 import {
   add,
+  attribute,
   clamp,
   cos,
   float,
   mix,
   mul,
+  normalLocal,
   positionLocal,
   sin,
   sub,
   texture,
+  transformNormalToView,
   uniform,
   uv,
   vec2,
@@ -102,5 +105,22 @@ export function waterMaterial(waterTex, timeUniform) {
   const c1 = texture(waterTex, uv1).rgb;
   const c2 = texture(waterTex, uv2).rgb;
   mat.colorNode = mul(mix(c1, c2, 0.45), vec3(0.95, 1.0, 1.03));
+  return mat;
+}
+
+// Vertex-attribute instanced Lambert material shared across all chunks.
+// Avoids Three.js r184's InstancedMesh UBO path, which generates a unique
+// NodeBuffer_<id> uniform block per mesh and forces shader compile+link per chunk.
+export function instancedLambert(params) {
+  const mat = new MeshLambertNodeMaterial(params);
+  const tr = attribute('iTransform', 'vec4');
+  const cs = attribute('iRot', 'vec2');
+  const rotY = v => vec3(
+    add(mul(v.x, cs.x), mul(v.z, cs.y)),
+    v.y,
+    sub(mul(v.z, cs.x), mul(v.x, cs.y)),
+  );
+  mat.positionNode = add(mul(rotY(positionLocal), tr.w), tr.xyz);
+  mat.normalNode = transformNormalToView(rotY(normalLocal));
   return mat;
 }

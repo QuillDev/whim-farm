@@ -90,6 +90,7 @@
 
 <script type="module">
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createRenderer, skyGradient } from './gpu.mjs';
 import { loadArtAssets } from './assets.mjs';
 import { BARN, BRUSH_SPOT, COW_RADIUS, FENCE, SPAWN, fences, worldFor } from './world.mjs';
@@ -508,13 +509,14 @@ const clouds = [];
   }
   puffGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
   const cm = new THREE.MeshBasicMaterial({ vertexColors: true, fog: true });
+  const puffs = [[-6, 0, 0, 4.4, 2.5, 3.6], [-2, 1.3, 0.8, 5.2, 3.3, 4.2], [2.8, 0.9, -0.6, 4.8, 2.9, 3.9], [6.6, -0.2, 0.4, 3.6, 2.1, 3.1], [0, -0.4, 2.2, 4.0, 2.2, 3.0]];
+  const puffGeos = puffs.map(([px, py, pz, sx, sy, sz]) => {
+    const g = puffGeo.clone(); g.scale(sx, sy, sz); g.translate(px, py, pz); return g;
+  });
+  const cloudGeo = mergeGeometries(puffGeos);
+  puffGeos.forEach(g => g.dispose()); puffGeo.dispose();
   for (let i = 0; i < 14; i++) {
-    const c = new THREE.Group();
-    const puffs = [[-6, 0, 0, 4.4, 2.5, 3.6], [-2, 1.3, 0.8, 5.2, 3.3, 4.2], [2.8, 0.9, -0.6, 4.8, 2.9, 3.9], [6.6, -0.2, 0.4, 3.6, 2.1, 3.1], [0, -0.4, 2.2, 4.0, 2.2, 3.0]];
-    for (const [px, py, pz, sx, sy, sz] of puffs) {
-      const s = new THREE.Mesh(puffGeo, cm);
-      s.position.set(px, py, pz); s.scale.set(sx, sy, sz); c.add(s);
-    }
+    const c = new THREE.Mesh(cloudGeo, cm);
     const sc = 0.8 + Math.random() * 0.65;
     c.scale.setScalar(sc);
     c.position.set((Math.random() * 2 - 1) * 180, 48 + Math.random() * 24, (Math.random() * 2 - 1) * 180);
@@ -1248,7 +1250,8 @@ function drawBudgeted() {
     for(let j=0;j<(Array.isArray(o.material)?geo.groups.length:1);j++) {
       const group=Array.isArray(o.material)?geo.groups[j]:null, m=mats[group?.materialIndex??0]; if(!m?.visible) continue;
       const passes=m.transparent && m.side===THREE.DoubleSide && !m.forceSinglePass ? 2:1;
-      n+=passes; cost+=passes*(o.isSprite?2:(group?.count??geo.index?.count??geo.attributes.position.count)/3)*(o.isInstancedMesh?o.count:1);
+      const instances=o.isInstancedMesh?o.count:geo.isInstancedBufferGeometry?geo.instanceCount:1;
+      n+=passes; cost+=passes*(o.isSprite?2:(group?.count??geo.index?.count??geo.attributes.position.count)/3)*instances;
     }
     const rank=o===sky || o.parent===snout ? -1 : (o.userData.rank??2);
     visibleDraws.push({o,rank,d,n,cost});
