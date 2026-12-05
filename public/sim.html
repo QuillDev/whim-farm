@@ -157,7 +157,7 @@ async function startSession() {
 }
 // A move, bite or pick may all carry a newer copy of the same personal build.
 async function report(path, body) {
-  const token = session, n = ++seq, x = +player.pos.x.toFixed(2), z = +player.pos.z.toFixed(2);
+  const token = session, n = ++seq, x = player.pos.x, z = player.pos.z;
   let d;
   try { d = await api(path, { session:token, seq:n, life, x, z, ...body }); }
   catch (e) {
