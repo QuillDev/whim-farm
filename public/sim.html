@@ -110,13 +110,16 @@
 <script type="module">
 import * as THREE from 'three';
 import { BARN, BRUSH_SPOT, COW_RADIUS, EDGE, FENCE, SPAWN, fences, worldFor } from './world.mjs';
+import { stormAt, pace } from './storms.mjs';
+import { weatherScene, paintWeather } from './weather.mjs';
 import { calfAt } from './calves.mjs';
 import { addBiomes, createForage, drawTerrain, foodColor, makeSeaCow, pushOffSeaCow } from './biomes.mjs';
 
 const ROOM = new URLSearchParams(location.search).get('room') || 'pasture';
 // every cow in a room, and the farm, build the same world from the room's name
 const world = worldFor(ROOM);
-const travel = (...a) => world.travel(...a);
+let storm = null, stormScale = 1, sand = false;
+const travel = (x,z,nx,nz) => world.travel(x,z,nx,nz,COW_RADIUS,0,storm?.stage === 'active' ? storm.bridge : undefined);
 
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('is-touch');
@@ -155,7 +158,7 @@ async function startSession() {
   const s = await api('session', { name: myName, room: ROOM, key: localStorage.getItem(KEY_PREFIX + myName) || '' });
   localStorage.setItem(KEY_PREFIX + myName, s.key);
   session = s.session; seq = latestMove = 0; board[myName] = { pts: s.pts };
-  player.pos.set(s.x, 0, s.z); syncFood(s); syncBison(s.bison, s.now); syncCalves(s.calves);
+  player.pos.set(s.x, 0, s.z); stormScale = s.stormScale || 1; syncFood(s); syncBison(s.bison, s.now); syncCalves(s.calves);
 }
 // every request says where this cow is and carries the next number, so the server can check it
 const report = (path, body) => api(path, { session, seq: ++seq, x: +player.pos.x.toFixed(2), z: +player.pos.z.toFixed(2), ...body });
@@ -283,6 +286,7 @@ function makeMapRenderer() {
     const X = x => ox + x * k, Y = z => oy + z * k;
     g.fillStyle = '#3f86a8'; g.fillRect(0, 0, W, H);
     drawTerrain(g, X, Y, k, fences, true, world);
+    paintWeather(g,X,Y,k,world,storm);
     for (const patch of forage.values()) if (patch.visible) {
       dot(X(patch.position.x), Y(patch.position.z), 1.1 * k, foodColor(patch.userData.zone), '#fff1cb');
       tag(X(patch.position.x), Y(patch.position.z) - k, patch.userData.name, '#fff1cb');
@@ -304,6 +308,7 @@ function makeMapRenderer() {
       g.beginPath(); g.moveTo(X(c.x0) + nx, Y(c.z0) + ny); g.lineTo(ex + nx, ey + ny); g.lineTo(ex + c.dx * w, ey + c.dz * w); g.lineTo(ex - nx, ey - ny); g.lineTo(X(c.x0) - nx, Y(c.z0) - ny); g.closePath();
       g.fillStyle = '#ff5a36'; g.fill(); g.globalAlpha = 1; g.lineWidth = 2; g.strokeStyle = '#b3261e'; g.stroke();
     }
+    if (sand) { g.fillStyle = '#dcc59bd9'; g.fillRect(0,0,W,H); }
     // you: a pink arrow pointing where you face
     const px = X(player.pos.x), py = Y(player.pos.z), a = player.yaw, s = Math.max(10, 1.5 * k);
     g.beginPath();
@@ -340,6 +345,7 @@ const sky = scene.add(new THREE.Mesh(
   })
 )).children.at(-1);
 
+const updateWeather = weatherScene(scene,sky,world,flat);
 scene.add(new THREE.HemisphereLight('#dff1ff', '#5d8a3c', 1.1));
 const sun = new THREE.DirectionalLight('#fff4dc', 2.2);
 sun.position.set(40, 60, 25);
@@ -590,7 +596,8 @@ function placeBale(b, spot) {
 const forage = new Map();
 function syncFood(data) {
   syncBales(data.bales);
-  for (const spot of data.forage || []) {
+  for (const [id,p] of forage) if (id.startsWith('storm-')) p.visible = false;
+  for (const spot of [...(data.forage || []), ...(data.reward ? [data.reward] : [])]) {
     let patch = forage.get(spot.zone);
     if (!patch) {
       patch = createForage(spot, label); forage.set(spot.zone, patch); scene.add(patch);
@@ -1002,7 +1009,6 @@ let currentZone;
 function drawMinimap() {
   const zone = world.biomeAt(player.pos.x, player.pos.z);
   if (zone !== currentZone) {
-    zoneName.textContent = zone.name;
     if (playing) toast(zone.name, 1500);
     currentZone = zone;
   }
@@ -1016,6 +1022,8 @@ function drawMinimap() {
     g.fillStyle = foodColor(item.userData.zone); g.fill(); g.strokeStyle = '#fffdf7'; g.lineWidth = 2; g.stroke();
   }
   for (const c of calves.values()) { g.beginPath(); g.arc(axis(c.position.x), axis(c.position.z), 2.5, 0, Math.PI * 2); g.fillStyle = '#fbfbf7'; g.fill(); g.strokeStyle = '#2b2a28'; g.lineWidth = 1; g.stroke(); }
+  paintWeather(g,axis,axis,k,world,storm);
+  if (sand) { g.fillStyle = '#d7bb8ee8'; g.fillRect(0,0,size,size); }
   g.save(); g.translate(axis(player.pos.x), axis(player.pos.z)); g.rotate(-player.yaw);
   g.beginPath(); g.moveTo(0, -9); g.lineTo(6, 6); g.lineTo(0, 3); g.lineTo(-6, 6); g.closePath();
   g.fillStyle = '#ffd6de'; g.fill(); g.strokeStyle = '#2b2a28'; g.stroke(); g.restore();
@@ -1045,6 +1053,11 @@ function collide(p, r) {
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
 
+  storm = stormAt(world, serverNow(), stormScale);
+  const weatherLabel = storm ? ' · ' + storm.kind + (storm.stage === 'active' ? '' : ' ' + storm.stage) : '';
+  const caption = world.biomeAt(player.pos.x,player.pos.z).name + weatherLabel;
+  if (zoneName.textContent !== caption) zoneName.textContent = caption;
+  sand = updateWeather(storm,player.pos.x,player.pos.z,serverNow()/1000);
   const frameX = player.pos.x, frameZ = player.pos.z;
   // walk
   let mx = 0, mz = 0;
@@ -1058,7 +1071,7 @@ function frame() {
   }
   const mag = Math.min(1, Math.hypot(mx, mz));
   if (mag > 0.05) {
-    const speed = (keys.has('ShiftLeft') || keys.has('ShiftRight') || trotHeld ? 7 : 3.6) * mag;
+    const speed = (keys.has('ShiftLeft') || keys.has('ShiftRight') || trotHeld ? 7 : 3.6) * mag * pace(world,storm,frameX,frameZ);
     fwd.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
     right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
     if (flat) { step.set(mx, 0, -mz).normalize().multiplyScalar(speed * dt); player.yaw = Math.atan2(-step.x, -step.z); }
@@ -1136,7 +1149,7 @@ function frame() {
     const pdx = c.position.x - player.pos.x, pdz = c.position.z - player.pos.z, pd = Math.hypot(pdx, pdz);
     if (pd < 1.6 && pd > 0.001) { c.position.x += pdx / pd * (1.6 - pd); c.position.z += pdz / pd * (1.6 - pd); }
     u.head.position.y = 1.55;
-    c.position.y = Math.abs(Math.sin(t * 6 + u.phase)) * 0.04;
+    c.position.y = Math.abs(Math.sin(t * (storm?.stage === 'warning' ? 13 : 6) + u.phase)) * (storm?.stage === 'warning' ? .18 : .04);
   }
 
   // calves: every page works out the same spot from the farm's clock and where the farm last saw her dam
@@ -1289,7 +1302,7 @@ function nextFrame() {
 }
 document.addEventListener('visibilitychange', () => { frameGen++; frameQueued = false; nextFrame(); });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.cow1 = { player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow, world }; // handy for poking at from the console
+window.cow1 = { player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow, world, get storm() { return storm; } }; // handy for poking at from the console
 frame();
 </script>
 </body>

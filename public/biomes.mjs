@@ -11,7 +11,7 @@ const styles = {
   coast: { food: '#7a9a3a' },
   find:  { food: '#5a3b26' },
 };
-export const foodColor = zone => styles[zone].food;
+export const foodColor = zone => zone.startsWith('storm-') ? '#ffe270' : styles[zone].food;
 
 // Steller's sea cow (described 1741, gone by 1768) swims a slow ring in her kelp pool
 export function seaCowAt(t, world) {

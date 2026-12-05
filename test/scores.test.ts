@@ -389,3 +389,54 @@ test("a calf keeps by her dam while she's online, the same spot for every cow, a
       if (!mom) assert.ok(Math.hypot(p.x - alone.x, p.z - alone.z) < 8);
     }
 });
+
+test("the room gets one warning, disaster and harvest in order, outside home and the memorial", async () => {
+  const room = "test-storm-trail", w = worldFor(room);
+  const c = await cow("weather scout", room);
+  const { stormAt, inStorm } = await import("../public/storms.mjs");
+  const kinds = new Set(), warnings: number[] = [];
+  let previous: string | null = null;
+  for (let n = 0; n < 360; n++) {
+    tick(30_000);
+    const e = stormAt(w, Date.now()), stage = e?.stage ?? null;
+    if (stage === previous) continue;
+    if (previous !== null || warnings.length) assert.equal(stage, previous === 'warning' ? 'active' : previous === 'active' ? 'aftermath' : previous === 'aftermath' ? null : 'warning');
+    previous = stage;
+    const { body } = await post(move, { session: c.session, seq: ++c.seq, ...SPAWN });
+    assert.deepEqual(body.storm, e ? { kind: e.kind, stage, slot: e.slot, x: e.x, z: e.z } : null);
+    if (!e) continue;
+    assert.ok(inStorm(w, e, e.x, e.z));
+    for (const p of [SPAWN, BRUSH, BARN, w.seaCow, w.seaCow.plaque]) assert.equal(inStorm(w, e, p.x, p.z), false);
+    kinds.add(e.kind);
+    if (stage === 'warning') warnings.push(e.start);
+    if (stage === 'active' && e.kind === 'flood') {
+      assert.ok(e.bridge.size);
+      for (const p of [BRUSH, ...w.sites]) assert.ok(w.routeAvoiding(SPAWN.x, SPAWN.z, p.x, p.z, e.bridge));
+      const i = [...e.bridge].find(i => [-1,1,-200,200].some(d => w.reach[i+d] && !e.bridge.has(i+d)))!;
+      const d = [-1,1,-200,200].find(d => w.reach[i+d] && !e.bridge.has(i+d))!;
+      const bank = w.centre(i+d), deck = w.centre(i);
+      const cross = w.travel(bank.x,bank.z,deck.x,deck.z,.8,10,e.bridge);
+      assert.ok(!e.bridge.has(w.cellOf(cross.x,cross.z)), 'flooded deck is shut');
+    }
+  }
+  for (let i = 1; i < warnings.length; i++) assert.ok(warnings[i]-warnings[i-1] >= 1_200_000 && warnings[i]-warnings[i-1] <= 1_800_000);
+  assert.equal(kinds.size, 5);
+});
+
+test("aftermath food pays the cow that walks there, once, and never a cow at spawn", async () => {
+  const room = "test-storm-trail", scout = await cow("gatherer",room), home = await cow("homebody",room);
+  const {stormAt} = await import('../lib/storms.mjs');
+  let e = stormAt(scout.world, Date.now());
+  while (e?.stage !== 'warning') { tick(1000); e = stormAt(scout.world, Date.now()); }
+  const zone = 'storm-' + e.biome;
+  assert.equal((await home.act('forage',{zone})).status,409);
+  await scout.travelTo(e.x,e.z);
+  tick(Math.max(0,e.start+181000-Date.now()));
+  const nearby = await scout.act('forage',{zone});
+  assert.equal(nearby.status,200); assert.equal(nearby.body.pts,12);
+  assert.equal((await home.act('forage',{zone,x:e.x,z:e.z})).status,409);
+  tick(2000); assert.equal((await scout.act('forage',{zone})).status,409);
+  const scores = await boardOf(room);
+  assert.equal(scores.find((c: {name:string}) => c.name==='gatherer').pts,12);
+  assert.equal(scores.find((c: {name:string}) => c.name==='homebody').pts,0);
+});
