@@ -1250,8 +1250,9 @@ function drawBudgeted() {
     for(let j=0;j<(Array.isArray(o.material)?geo.groups.length:1);j++) {
       const group=Array.isArray(o.material)?geo.groups[j]:null, m=mats[group?.materialIndex??0]; if(!m?.visible) continue;
       const passes=m.transparent && m.side===THREE.DoubleSide && !m.forceSinglePass ? 2:1;
+      const count=group?.count??Math.min(geo.drawRange.count,geo.index?.count??geo.attributes.position.count);
       const instances=o.isInstancedMesh?o.count:geo.isInstancedBufferGeometry?geo.instanceCount:1;
-      n+=passes; cost+=passes*(o.isSprite?2:(group?.count??geo.index?.count??geo.attributes.position.count)/3)*instances;
+      n+=passes; cost+=passes*(o.isSprite?2:count/3)*instances;
     }
     const rank=o===sky || o.parent===snout ? -1 : (o.userData.rank??2);
     visibleDraws.push({o,rank,d,n,cost});

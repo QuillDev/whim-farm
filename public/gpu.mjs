@@ -119,44 +119,58 @@ export function terrainMaterial(tex, colorMap, splatMap) {
 }
 
 // Animated sunlit painterly water surface, seamless across 64m chunks.
-export function waterMaterial(waterTex, timeUniform) {
-  const mat = new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.92 });
-  mat.customProgramCacheKey = () => 'whim-water-v1';
+export function waterMaterial(waterTex, timeUniform, instanced = false) {
+  const mat = new THREE.MeshLambertMaterial(waterTex ? { transparent: true, opacity: 0.92 } : { color: '#4589a8' });
+  mat.customProgramCacheKey = () => `whim-water-${instanced ? 1 : 0}-${waterTex ? 1 : 0}`;
   mat.onBeforeCompile = shader => {
-    shader.uniforms.uWaterTex = { value: waterTex };
-    shader.uniforms.uTime = timeUniform;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>
-        varying vec2 vWaterUv;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        vWaterUv = position.xy * 0.125;`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>
-        uniform sampler2D uWaterTex;
-        uniform float uTime;
-        varying vec2 vWaterUv;`)
-      .replace('#include <map_fragment>', `
-        vec2 uv1 = vWaterUv + vec2(uTime * 0.018, uTime * 0.012);
-        vec2 uv2 = vWaterUv * 0.75 + vec2(uTime * -0.014, uTime * 0.016);
-        vec3 c1 = texture2D(uWaterTex, uv1).rgb;
-        vec3 c2 = texture2D(uWaterTex, uv2).rgb;
-        diffuseColor.rgb *= mix(c1, c2, 0.45) * vec3(0.95, 1.0, 1.03);
-      `);
+    if (instanced) {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>
+          attribute vec3 iOffset;
+          varying vec2 vWaterUv;`)
+        .replace('#include <begin_vertex>', `
+          vec3 transformed = position + iOffset;
+          vWaterUv = vec2(position.x, -position.z) * 0.125;`);
+    } else if (waterTex) {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>
+          varying vec2 vWaterUv;`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          vWaterUv = position.xy * 0.125;`);
+    }
+    if (waterTex) {
+      shader.uniforms.uWaterTex = { value: waterTex };
+      shader.uniforms.uTime = timeUniform;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>
+          uniform sampler2D uWaterTex;
+          uniform float uTime;
+          varying vec2 vWaterUv;`)
+        .replace('#include <map_fragment>', `
+          vec2 uv1 = vWaterUv + vec2(uTime * 0.018, uTime * 0.012);
+          vec2 uv2 = vWaterUv * 0.75 + vec2(uTime * -0.014, uTime * 0.016);
+          vec3 c1 = texture2D(uWaterTex, uv1).rgb;
+          vec3 c2 = texture2D(uWaterTex, uv2).rgb;
+          diffuseColor.rgb *= mix(c1, c2, 0.45) * vec3(0.95, 1.0, 1.03);
+        `);
+    }
   };
   return mat;
 }
 
 // Vertex-attribute instanced Lambert material shared across all chunks.
 export function instancedLambert(params) {
-  const { keepFrontNormal, ...matParams } = params || {};
+  const { keepFrontNormal, grassCull, ...matParams } = params || {};
   const mat = new THREE.MeshLambertMaterial(matParams);
   mat.customProgramCacheKey = () =>
-    `whim-inst-${matParams.vertexColors ? 1 : 0}-${matParams.map ? 1 : 0}-${keepFrontNormal ? 1 : 0}`;
+    `whim-inst-${matParams.vertexColors ? 1 : 0}-${matParams.map ? 1 : 0}-${keepFrontNormal ? 1 : 0}-${grassCull ? 1 : 0}`;
   mat.onBeforeCompile = shader => {
+    if (grassCull) shader.uniforms.uGrassCull = grassCull;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute vec4 iTransform;
-        attribute vec2 iRot;`)
+        attribute vec2 iRot;
+        ${grassCull ? 'uniform vec3 uGrassCull;' : ''}`)
       .replace('#include <beginnormal_vertex>', `
         vec3 objectNormal = vec3(
           normal.x * iRot.x + normal.z * iRot.y,
@@ -169,6 +183,14 @@ export function instancedLambert(params) {
           position.y,
           position.z * iRot.x - position.x * iRot.y
         ) * iTransform.w + iTransform.xyz;`);
+    if (grassCull) {
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vec2 gDelta = iTransform.xz - uGrassCull.xy;
+        if (dot(gDelta, gDelta) > uGrassCull.z) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`
+      );
+    }
     if (keepFrontNormal) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <normal_fragment_begin>',

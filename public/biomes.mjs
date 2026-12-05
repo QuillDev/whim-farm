@@ -152,8 +152,14 @@ const TINT_BY_BIOME = [
   [255, 242, 208], // 6 coast: warm golden beach sand
 ];
 
-function fillChunkTextures(ch, nb, changes, closed, cData, sData) {
-  const S = N + 2;
+const ATLAS_SIDE = 12; // 144 chunk slots (408x408 RGBA = 665 KB)
+const SLOT_SIZE = N + 2;
+const ATLAS_DIM = ATLAS_SIDE * SLOT_SIZE;
+
+function fillChunkSlot(ch, nb, changes, closed, cAtlas, sAtlas, slotId) {
+  const S = SLOT_SIZE;
+  const sx = (slotId % ATLAS_SIDE) * S;
+  const sy = Math.floor(slotId / ATLAS_SIDE) * S;
   const baseCellX = ch.cx * N, baseCellZ = ch.cz * N;
   const x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
   const hasClosed = closed.size > 0;
@@ -169,6 +175,7 @@ function fillChunkTextures(ch, nb, changes, closed, cData, sData) {
     const wz = (gz + 0.5) * CELL;
     const dz = Math.floor(gz / N) - ch.cz;
     const rowOff = (dz + 1) * 3;
+    const atlasRow = (sy + py) * ATLAS_DIM + sx;
     for (let px = 0; px < S; px++) {
       const gx = baseCellX + px - 1;
       const wx = (gx + 0.5) * CELL;
@@ -207,39 +214,19 @@ function fillChunkTextures(ch, nb, changes, closed, cData, sData) {
           r = r * (1 - a) + 74 * a; g = g * (1 - a) + 60 * a; b = b * (1 - a) + 56 * a;
         }
       }
-      const p = (py * S + px) * 4;
-      cData[p] = Math.min(255, Math.max(0, r)); cData[p + 1] = Math.min(255, Math.max(0, g)); cData[p + 2] = Math.min(255, Math.max(0, b)); cData[p + 3] = roadA;
-      sData[p] = wForest; sData[p + 1] = wSand; sData[p + 2] = wRock; sData[p + 3] = wBog;
+      const p = (atlasRow + px) * 4;
+      cAtlas[p] = Math.min(255, Math.max(0, r)); cAtlas[p + 1] = Math.min(255, Math.max(0, g)); cAtlas[p + 2] = Math.min(255, Math.max(0, b)); cAtlas[p + 3] = roadA;
+      sAtlas[p] = wForest; sAtlas[p + 1] = wSand; sAtlas[p + 2] = wRock; sAtlas[p + 3] = wBog;
     }
   }
 }
 
-function makeTerrainSlot(art) {
-  const S = N + 2;
-  const cData = new Uint8Array(S * S * 4);
-  const sData = new Uint8Array(S * S * 4);
-  // Raw DataTextures never premultiply alpha, so RGBA can carry both RGB tint and A road/bog weights cleanly!
-  const colorMap = new THREE.DataTexture(cData, S, S, THREE.RGBAFormat);
-  colorMap.flipY = true;
-  colorMap.minFilter = colorMap.magFilter = THREE.LinearFilter;
-  colorMap.generateMipmaps = false;
-
-  const splatMap = new THREE.DataTexture(sData, S, S, THREE.RGBAFormat);
-  splatMap.flipY = true;
-  splatMap.minFilter = splatMap.magFilter = THREE.LinearFilter;
-  splatMap.generateMipmaps = false;
-
-  const useNode = art?.tex?.grass && art?.tex?.road && art?.tex?.forest && art?.tex?.sand && art?.tex?.rock && art?.tex?.bog;
-  const mat = useNode
-    ? terrainMaterial(art.tex, colorMap, splatMap)
-    : new THREE.MeshLambertMaterial({ map: colorMap });
-
-  return { mat, colorMap, splatMap, cData, sData };
-}
-
-function groundGeometry(ch, stride, nb) {
+function groundData(ch, stride, nb, slotId) {
   const n = N / stride, x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
-  const S = N + 2, row = n + 1;
+  const S = SLOT_SIZE, row = n + 1;
+  const sx = (slotId % ATLAS_SIDE) * S;
+  const sy = Math.floor(slotId / ATLAS_SIDE) * S;
+  const invAtlas = 1 / ATLAS_DIM;
   const topVerts = row * row;
   const totalVerts = topVerts + 8 * row;
   const xyz = new Float32Array(totalVerts * 3);
@@ -247,15 +234,17 @@ function groundGeometry(ch, stride, nb) {
   const uv = new Float32Array(totalVerts * 2);
   const indices = new Uint16Array((n * n + 4 * n) * 6);
   const baseGx = ch.cx * N, baseGz = ch.cz * N;
-  let vi = 0, ii = 0;
+  let vi = 0, ii = 0, minY = Infinity, maxY = -Infinity;
 
   // Main top terrain grid
   for (let j = 0; j <= n; j++) {
-    const b = j * stride, gz = baseGz + b, vCoord = 1 - (1 + b) / S;
+    const b = j * stride, gz = baseGz + b, vCoord = (sy + 1 + b) * invAtlas;
     const bz = b * CELL, wz = z0 + bz, hRow = b * (N + 1);
     for (let i = 0; i <= n; i++) {
       const a = i * stride, gx = baseGx + a, ax = a * CELL;
       const y = heightY(ch.heights[hRow + a], x0 + ax, wz);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
       // Exact continuous world-space central-difference normal (identical on both sides of any chunk border!)
       const hL = sampleNbY(nb, ch.cx, ch.cz, gx - 1, gz), hR = sampleNbY(nb, ch.cx, ch.cz, gx + 1, gz);
       const hD = sampleNbY(nb, ch.cx, ch.cz, gx, gz - 1), hU = sampleNbY(nb, ch.cx, ch.cz, gx, gz + 1);
@@ -264,8 +253,8 @@ function groundGeometry(ch, stride, nb) {
       const v3 = vi * 3, v2 = vi * 2;
       xyz[v3] = ax; xyz[v3 + 1] = y; xyz[v3 + 2] = bz;
       norms[v3] = nx * inv; norms[v3 + 1] = ny * inv; norms[v3 + 2] = nz * inv;
-      // Inset UV onto [1/(N+2), (N+1)/(N+2)] so border vertices sample the exact 50/50 seam between chunks
-      uv[v2] = (1 + a) / S; uv[v2 + 1] = vCoord;
+      // Inset UV onto [1, N+1] inside the chunk's atlas slot so border vertices sample the exact 50/50 seam
+      uv[v2] = (sx + 1 + a) * invAtlas; uv[v2 + 1] = vCoord;
       if (i < n && j < n) {
         indices[ii++] = vi; indices[ii++] = vi + row; indices[ii++] = vi + 1;
         indices[ii++] = vi + 1; indices[ii++] = vi + row; indices[ii++] = vi + row + 1;
@@ -297,21 +286,92 @@ function groundGeometry(ch, stride, nb) {
       lastTop = top; lastBot = bot;
     }
   }
+  return { xyz, norms, uv, indices, verts: totalVerts, minY: minY - 4, maxY };
+}
 
-  const geo = new THREE.BufferGeometry();
-  geo.setIndex(new THREE.BufferAttribute(indices, 1));
-  geo.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(norms, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  geo.computeBoundingSphere();
-  return geo;
+function packSpots(spots) {
+  const n = spots.length;
+  if (!n) return null;
+  const tr = new Float32Array(n * 4), rot = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const [x, y, z, size, angle] = spots[i];
+    tr[i * 4] = x; tr[i * 4 + 1] = y; tr[i * 4 + 2] = z; tr[i * 4 + 3] = size;
+    rot[i * 2] = Math.cos(angle); rot[i * 2 + 1] = Math.sin(angle);
+  }
+  return { n, tr, rot };
+}
+
+function makeInstancedPool(protoGeo, mat, rank, scene, initCap = 128) {
+  if (!protoGeo.boundingSphere) protoGeo.computeBoundingSphere();
+  const bs = protoGeo.boundingSphere;
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.index = protoGeo.index;
+  for (const [k, a] of Object.entries(protoGeo.attributes)) geo.setAttribute(k, a);
+  let cap = initCap;
+  let trArr = new Float32Array(cap * 4), rotArr = new Float32Array(cap * 2);
+  let trAttr = new THREE.InstancedBufferAttribute(trArr, 4);
+  let rotAttr = new THREE.InstancedBufferAttribute(rotArr, 2);
+  geo.setAttribute('iTransform', trAttr);
+  geo.setAttribute('iRot', rotAttr);
+  geo.instanceCount = 0;
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+  const meshObj = new THREE.Mesh(geo, mat);
+  meshObj.visible = false;
+  meshObj.matrixAutoUpdate = false;
+  meshObj.updateMatrix();
+  meshObj.userData.rank = rank;
+  scene.add(meshObj);
+  return {
+    mesh: meshObj,
+    dirty: false,
+    rebuild(chunks, getter) {
+      let total = 0;
+      for (const c of chunks) { const p = getter(c); if (p) total += p.n; }
+      if (!total) { geo.instanceCount = 0; meshObj.visible = false; this.dirty = false; return; }
+      if (total > cap) {
+        while (cap < total) cap *= 2;
+        trArr = new Float32Array(cap * 4); rotArr = new Float32Array(cap * 2);
+        trAttr = new THREE.InstancedBufferAttribute(trArr, 4);
+        rotAttr = new THREE.InstancedBufferAttribute(rotArr, 2);
+        geo.setAttribute('iTransform', trAttr);
+        geo.setAttribute('iRot', rotAttr);
+      }
+      let off = 0;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      const br = bs.radius, bcy = bs.center.y;
+      for (const c of chunks) {
+        const p = getter(c);
+        if (!p) continue;
+        trArr.set(p.tr, off * 4);
+        rotArr.set(p.rot, off * 2);
+        const ptr = p.tr;
+        for (let i = 0; i < p.n; i++) {
+          const x = ptr[i * 4], y = ptr[i * 4 + 1], z = ptr[i * 4 + 2], s = ptr[i * 4 + 3];
+          const r = br * s, sy = y + bcy * s;
+          if (x - r < minX) minX = x - r; if (x + r > maxX) maxX = x + r;
+          if (sy - r < minY) minY = sy - r; if (sy + r > maxY) maxY = sy + r;
+          if (z - r < minZ) minZ = z - r; if (z + r > maxZ) maxZ = z + r;
+        }
+        off += p.n;
+      }
+      geo.instanceCount = total;
+      trAttr.needsUpdate = true;
+      rotAttr.needsUpdate = true;
+      const mx = (minX + maxX) * 0.5, my = (minY + maxY) * 0.5, mz = (minZ + maxZ) * 0.5;
+      geo.boundingSphere.center.set(mx, my, mz);
+      geo.boundingSphere.radius = Math.hypot(maxX - mx, maxY - my, maxZ - mz);
+      meshObj.visible = true;
+      this.dirty = false;
+    },
+  };
 }
 
 const waterTime = { value: 0 };
 export function tickWater(t) { waterTime.value = t; }
 
-// Chunk geometries and label textures are owned by their chunk. The instanced prototypes
-// live for the session; eviction releases only each batch's instance buffers.
+// All terrain chunks share one 2D atlas and one merged BufferGeometry; chunk landmarks,
+// bridge planks, water planes, and grass tufts each render in a single global instanced draw call.
 export function addBiomes(scene, label, world, art) {
   const live = new Map(), prototypes = {};
   const shade = instancedLambert({ vertexColors: true });
@@ -327,119 +387,254 @@ export function addBiomes(scene, label, world, art) {
     }
   }
 
+  // Single 2D atlas holding color+road and biome splat weights for up to 144 live chunks.
+  const colorAtlasData = new Uint8Array(ATLAS_DIM * ATLAS_DIM * 4);
+  const splatAtlasData = new Uint8Array(ATLAS_DIM * ATLAS_DIM * 4);
+  const colorAtlas = new THREE.DataTexture(colorAtlasData, ATLAS_DIM, ATLAS_DIM, THREE.RGBAFormat);
+  colorAtlas.flipY = false;
+  colorAtlas.minFilter = colorAtlas.magFilter = THREE.LinearFilter;
+  colorAtlas.generateMipmaps = false;
+  const splatAtlas = new THREE.DataTexture(splatAtlasData, ATLAS_DIM, ATLAS_DIM, THREE.RGBAFormat);
+  splatAtlas.flipY = false;
+  splatAtlas.minFilter = splatAtlas.magFilter = THREE.LinearFilter;
+  splatAtlas.generateMipmaps = false;
+  const freeSlots = Array.from({ length: ATLAS_SIDE * ATLAS_SIDE }, (_, i) => ATLAS_SIDE * ATLAS_SIDE - 1 - i);
+  const useNodeTerrain = art?.tex?.grass && art?.tex?.road && art?.tex?.forest && art?.tex?.sand && art?.tex?.rock && art?.tex?.bog;
+  const terrainMat = useNodeTerrain
+    ? terrainMaterial(art.tex, colorAtlas, splatAtlas)
+    : new THREE.MeshLambertMaterial({ map: colorAtlas });
+
+  // Single merged terrain mesh for all loaded chunks, rebased on a 256m grid for float32 precision.
+  let tVertCap = 16384, tIdxCap = 98304;
+  let tPos = new Float32Array(tVertCap * 3), tNorm = new Float32Array(tVertCap * 3), tUv = new Float32Array(tVertCap * 2);
+  let tIdx = new Uint32Array(tIdxCap);
+  let tPosAttr = new THREE.BufferAttribute(tPos, 3);
+  let tNormAttr = new THREE.BufferAttribute(tNorm, 3);
+  let tUvAttr = new THREE.BufferAttribute(tUv, 2);
+  let tIdxAttr = new THREE.BufferAttribute(tIdx, 1);
+  const terrainGeo = new THREE.BufferGeometry();
+  terrainGeo.setAttribute('position', tPosAttr);
+  terrainGeo.setAttribute('normal', tNormAttr);
+  terrainGeo.setAttribute('uv', tUvAttr);
+  terrainGeo.setIndex(tIdxAttr);
+  terrainGeo.setDrawRange(0, 0);
+  terrainGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+  const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+  terrainMesh.visible = false;
+  terrainMesh.matrixAutoUpdate = false;
+  terrainMesh.userData.rank = 0;
+  scene.add(terrainMesh);
+  let terrainOriginX = 0, terrainOriginZ = 0, terrainDirty = false, atlasDirty = false;
+
+  function rebuildTerrain() {
+    let totalV = 0, totalI = 0;
+    for (const c of live.values()) { totalV += c.ground.verts; totalI += c.ground.indices.length; }
+    if (!totalI) { terrainGeo.setDrawRange(0, 0); terrainMesh.visible = false; terrainDirty = false; return; }
+    if (totalV > tVertCap) {
+      while (tVertCap < totalV) tVertCap *= 2;
+      tPos = new Float32Array(tVertCap * 3); tNorm = new Float32Array(tVertCap * 3); tUv = new Float32Array(tVertCap * 2);
+      tPosAttr = new THREE.BufferAttribute(tPos, 3);
+      tNormAttr = new THREE.BufferAttribute(tNorm, 3);
+      tUvAttr = new THREE.BufferAttribute(tUv, 2);
+      terrainGeo.setAttribute('position', tPosAttr);
+      terrainGeo.setAttribute('normal', tNormAttr);
+      terrainGeo.setAttribute('uv', tUvAttr);
+    }
+    if (totalI > tIdxCap) {
+      while (tIdxCap < totalI) tIdxCap *= 2;
+      tIdx = new Uint32Array(tIdxCap);
+      tIdxAttr = new THREE.BufferAttribute(tIdx, 1);
+      terrainGeo.setIndex(tIdxAttr);
+    }
+    let vOff = 0, iOff = 0;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const c of live.values()) {
+      const gd = c.ground, dx = c.x0 - terrainOriginX, dz = c.z0 - terrainOriginZ;
+      const srcPos = gd.xyz, nVerts = gd.verts;
+      for (let i = 0, dst = vOff * 3; i < nVerts * 3; i += 3, dst += 3) {
+        tPos[dst] = srcPos[i] + dx;
+        tPos[dst + 1] = srcPos[i + 1];
+        tPos[dst + 2] = srcPos[i + 2] + dz;
+      }
+      tNorm.set(gd.norms, vOff * 3);
+      tUv.set(gd.uv, vOff * 2);
+      const srcIdx = gd.indices, nIdx = srcIdx.length;
+      for (let i = 0; i < nIdx; i++) tIdx[iOff + i] = srcIdx[i] + vOff;
+      if (dx < minX) minX = dx; if (dx + CHUNK > maxX) maxX = dx + CHUNK;
+      if (gd.minY < minY) minY = gd.minY; if (gd.maxY > maxY) maxY = gd.maxY;
+      if (dz < minZ) minZ = dz; if (dz + CHUNK > maxZ) maxZ = dz + CHUNK;
+      vOff += nVerts; iOff += nIdx;
+    }
+    tPosAttr.needsUpdate = true;
+    tNormAttr.needsUpdate = true;
+    tUvAttr.needsUpdate = true;
+    tIdxAttr.needsUpdate = true;
+    terrainGeo.setDrawRange(0, totalI);
+    const mx = (minX + maxX) * 0.5, my = (minY + maxY) * 0.5, mz = (minZ + maxZ) * 0.5;
+    terrainGeo.boundingSphere.center.set(mx, my, mz);
+    terrainGeo.boundingSphere.radius = Math.hypot(maxX - mx, maxY - my, maxZ - mz);
+    terrainMesh.position.set(terrainOriginX, 0, terrainOriginZ);
+    terrainMesh.updateMatrix();
+    terrainMesh.visible = true;
+    terrainDirty = false;
+  }
+
+  // Global instanced pools for landmarks, bridge planks, grass tufts, and chunk water planes.
+  const landmarkIds = Object.keys(prototypes);
+  const landmarkPools = {};
+  for (const id of landmarkIds) landmarkPools[id] = makeInstancedPool(prototypes[id], shade, 2, scene, 128);
+
   const plank = new THREE.BoxGeometry(CELL + .02, .22, CELL + .02);
   const woodOpts = art?.tex?.woodFence ? { map: art.tex.woodFence, color: '#e6d4bc' } : { color: '#8a5a35' };
   const wood = new THREE.MeshLambertMaterial(woodOpts);
   const deckWood = instancedLambert(woodOpts);
-  const signPillarGeo = new THREE.CylinderGeometry(.14, .18, 2.0, 7);
-  const signBoardGeo = new THREE.BoxGeometry(1.1, .52, .12);
-  const tuft = makeGrassTuftGeo();
-  const green = instancedLambert({ vertexColors: true, side: THREE.DoubleSide, keepFrontNormal: true });
-  const ocean = new THREE.PlaneGeometry(CHUNK, CHUNK);
-  const blue = art?.tex?.water
-    ? waterMaterial(art.tex.water, waterTime)
-    : new THREE.MeshLambertMaterial({ color: WATER.ground });
-  const terrainPool = [];
+  const plankPool = makeInstancedPool(plank, deckWood, 1, scene, 64);
 
-  function batch(geo, mat, spots, rank, parent, dispose) {
-    if (!spots.length) return;
-    if (!geo.boundingSphere) geo.computeBoundingSphere();
-    const bs = geo.boundingSphere, cx = bs.center.x, cy = bs.center.y, cz = bs.center.z, br = bs.radius;
-    const g = new THREE.InstancedBufferGeometry();
-    g.index = geo.index;
-    for (const [k, a] of Object.entries(geo.attributes)) g.setAttribute(k, a);
-    const n = spots.length, tr = new Float32Array(n * 4), rot = new Float32Array(n * 2);
-    let minX = Infinity, minY = Infinity, minZ = Infinity;
-    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-    for (let i = 0; i < n; i++) {
-      const [x, y, z, size, angle] = spots[i];
-      const c = Math.cos(angle), s = Math.sin(angle);
-      tr[i * 4] = x; tr[i * 4 + 1] = y; tr[i * 4 + 2] = z; tr[i * 4 + 3] = size;
-      rot[i * 2] = c; rot[i * 2 + 1] = s;
-      const sx = x + (cx * c + cz * s) * size, sy = y + cy * size, sz = z + (cz * c - cx * s) * size;
-      const r = br * size;
-      if (sx - r < minX) minX = sx - r;
-      if (sy - r < minY) minY = sy - r;
-      if (sz - r < minZ) minZ = sz - r;
-      if (sx + r > maxX) maxX = sx + r;
-      if (sy + r > maxY) maxY = sy + r;
-      if (sz + r > maxZ) maxZ = sz + r;
+  const signPillar = new THREE.CylinderGeometry(.14, .18, 2.0, 7); signPillar.translate(0, 1.0, 0);
+  const signBoard = new THREE.BoxGeometry(1.1, .52, .12); signBoard.translate(0, 1.72, 0);
+  const signPostGeo = mergeGeometries([signPillar, signBoard]);
+  signPillar.dispose(); signBoard.dispose();
+
+  const grassCull = { value: new THREE.Vector3(0, 0, 400) };
+  const tuft = makeGrassTuftGeo();
+  const green = instancedLambert({ vertexColors: true, side: THREE.DoubleSide, keepFrontNormal: true, grassCull });
+  const grassPool = makeInstancedPool(tuft, green, 5, scene, 512);
+
+  // Single instanced draw call for all chunk water planes.
+  const oceanProto = new THREE.PlaneGeometry(CHUNK, CHUNK);
+  oceanProto.rotateX(-Math.PI / 2);
+  const oceanGeo = new THREE.InstancedBufferGeometry();
+  oceanGeo.index = oceanProto.index;
+  for (const [k, a] of Object.entries(oceanProto.attributes)) oceanGeo.setAttribute(k, a);
+  let wCap = 64, wArr = new Float32Array(wCap * 3);
+  let wAttr = new THREE.InstancedBufferAttribute(wArr, 3);
+  oceanGeo.setAttribute('iOffset', wAttr);
+  oceanGeo.instanceCount = 0;
+  oceanGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+  const oceanMat = waterMaterial(art?.tex?.water, waterTime, true);
+  const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
+  oceanMesh.visible = false;
+  oceanMesh.matrixAutoUpdate = false;
+  oceanMesh.updateMatrix();
+  oceanMesh.userData.rank = 0;
+  scene.add(oceanMesh);
+  let waterDirty = false;
+
+  function rebuildWater() {
+    let count = 0;
+    for (const c of live.values()) if (c.hasWater) count++;
+    if (!count) { oceanGeo.instanceCount = 0; oceanMesh.visible = false; waterDirty = false; return; }
+    if (count > wCap) {
+      while (wCap < count) wCap *= 2;
+      wArr = new Float32Array(wCap * 3);
+      wAttr = new THREE.InstancedBufferAttribute(wArr, 3);
+      oceanGeo.setAttribute('iOffset', wAttr);
     }
-    g.setAttribute('iTransform', new THREE.InstancedBufferAttribute(tr, 4));
-    g.setAttribute('iRot', new THREE.InstancedBufferAttribute(rot, 2));
-    g.instanceCount = n;
-    const mx = (minX + maxX) * 0.5, my = (minY + maxY) * 0.5, mz = (minZ + maxZ) * 0.5;
-    g.boundingSphere = new THREE.Sphere(
-      new THREE.Vector3(mx, my, mz),
-      Math.hypot(maxX - mx, maxY - my, maxZ - mz),
-    );
-    const m = new THREE.Mesh(g, mat);
-    m.userData.rank = rank; m.userData.grass = geo === tuft;
-    parent.add(m); dispose.push(() => g.dispose());
+    let idx = 0;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const c of live.values()) {
+      if (!c.hasWater) continue;
+      const wx = c.x0 + CHUNK / 2, wz = c.z0 + CHUNK / 2;
+      wArr[idx * 3] = wx; wArr[idx * 3 + 1] = -0.10; wArr[idx * 3 + 2] = wz;
+      if (c.x0 < minX) minX = c.x0; if (c.x0 + CHUNK > maxX) maxX = c.x0 + CHUNK;
+      if (c.z0 < minZ) minZ = c.z0; if (c.z0 + CHUNK > maxZ) maxZ = c.z0 + CHUNK;
+      idx++;
+    }
+    oceanGeo.instanceCount = count;
+    wAttr.needsUpdate = true;
+    const mx = (minX + maxX) * 0.5, mz = (minZ + maxZ) * 0.5;
+    oceanGeo.boundingSphere.center.set(mx, -0.10, mz);
+    oceanGeo.boundingSphere.radius = Math.hypot(maxX - mx, 1, maxZ - mz);
+    oceanMesh.visible = true;
+    waterDirty = false;
   }
 
   function build(ch, lod, changes, closed, version) {
     const group = new THREE.Group();
     const dispose = [];
     const nb = neighborsOf(world, ch);
-    const slot = terrainPool.pop() || makeTerrainSlot(art);
-    fillChunkTextures(ch, nb, changes, closed, slot.cData, slot.sData);
-    slot.colorMap.needsUpdate = true;
-    slot.splatMap.needsUpdate = true;
+    const slotId = freeSlots.pop();
+    fillChunkSlot(ch, nb, changes, closed, colorAtlasData, splatAtlasData, slotId);
+    atlasDirty = true;
 
     const x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
-    const ground = new THREE.Mesh(groundGeometry(ch, 1 << lod, nb), slot.mat);
-    ground.position.set(x0, 0, z0);
-    ground.userData.rank = 0;
-    group.add(ground);
-    dispose.push(() => {
-      ground.geometry.dispose();
-      if (terrainPool.length < 48) terrainPool.push(slot);
-      else { slot.colorMap.dispose(); slot.splatMap.dispose(); slot.mat.dispose(); }
-    });
+    const ground = groundData(ch, 1 << lod, nb, slotId);
+    terrainDirty = true;
 
-    const deck = [], hasClosed = closed.size > 0;
+    const deckSpots = [], hasClosed = closed.size > 0;
     for (let i = 0; i < N * N; i++) {
       if (ch.road[i] && ch.ch[i] < 0) {
         const x = x0 + (i % N + .5) * CELL, z = z0 + (Math.floor(i / N) + .5) * CELL;
-        if (!hasClosed || !closed.has(world.cellOf(x, z))) deck.push([x, .15, z, 1, 0]);
+        if (!hasClosed || !closed.has(world.cellOf(x, z))) deckSpots.push([x, .15, z, 1, 0]);
       }
     }
-    batch(plank, deckWood, deck, 1, group, dispose);
-    if (ch.ch.some(h => h < 0) || ch.pool.some(Boolean)) {
-      const sea = new THREE.Mesh(ocean, blue);
-      sea.rotation.x = -Math.PI / 2;
-      sea.position.set(x0 + CHUNK / 2, -.10, z0 + CHUNK / 2);
-      sea.userData.rank = 0;
-      group.add(sea);
-    }
+    const planks = packSpots(deckSpots);
+    if (planks) plankPool.dirty = true;
+
+    const hasWater = ch.ch.some(h => h < 0) || ch.pool.some(Boolean);
+    if (hasWater) waterDirty = true;
+
     // trees and rocks stand as far as the ground does, so they fade in with the fog instead of popping
-    for (const id of Object.keys(prototypes)) {
-      batch(prototypes[id], shade, ch.objects.filter(s => s.zone === id).map(p => [p.x, world.groundY(p.x, p.z) - .06, p.z, p.size, p.x]), 2, group, dispose);
+    const landmarks = {};
+    for (const id of landmarkIds) {
+      const spots = ch.objects.filter(s => s.zone === id).map(p => [p.x, world.groundY(p.x, p.z) - .06, p.z, p.size, p.x]);
+      const packed = packSpots(spots);
+      if (packed) { landmarks[id] = packed; landmarkPools[id].dirty = true; }
     }
 
-    let grassGroup = null;
+    let grassBuilt = false, grassData = null;
     const siteGroups = new Map();
+    const entry = {
+      lod,
+      version,
+      x0,
+      z0,
+      slotId,
+      ground,
+      planks,
+      hasWater,
+      landmarks,
+      grass: null,
+      setLod(nextLod) {
+        if (entry.lod === nextLod) return;
+        entry.lod = nextLod;
+        entry.ground = groundData(ch, 1 << nextLod, neighborsOf(world, ch), slotId);
+        terrainDirty = true;
+        syncLod(nextLod);
+      },
+      remove() {
+        scene.remove(group);
+        dispose.forEach(fn => fn());
+        freeSlots.push(slotId);
+        terrainDirty = true;
+        if (planks) plankPool.dirty = true;
+        if (hasWater) waterDirty = true;
+        for (const id of landmarkIds) if (landmarks[id]) landmarkPools[id].dirty = true;
+        if (entry.grass) grassPool.dirty = true;
+      },
+    };
+
     function syncLod(level) {
       if (level === 0) {
-        if (!grassGroup) {
-          grassGroup = new THREE.Group();
-          const tiles = Array.from({ length: 16 }, () => []);
+        if (!grassBuilt) {
+          grassBuilt = true;
+          const spots = [];
           for (let i = 0; i < N * N; i++) {
             const bIdx = ch.biome[i];
             if (!ch.walk[i] || ch.road[i] || bIdx > 2) continue;
             const lx = i % N, lz = Math.floor(i / N);
             const x = x0 + (lx + .5) * CELL, z = z0 + (lz + .5) * CELL;
             if (hash(x, z) < .24 && !scorched(changes, x, z)) {
-              tiles[(lz >> 3) * 4 + (lx >> 3)].push([x, world.groundY(x, z) - .02, z, .72 + hash(z, x) * .68, hash(x * 3, z * 7) * Math.PI * 2]);
+              spots.push([x, world.groundY(x, z) - .02, z, .72 + hash(z, x) * .68, hash(x * 3, z * 7) * Math.PI * 2]);
             }
           }
-          for (const tile of tiles) batch(tuft, green, tile, 5, grassGroup, dispose);
-          group.add(grassGroup);
+          grassData = packSpots(spots);
         }
-        grassGroup.visible = true;
-      } else if (grassGroup) {
-        grassGroup.visible = false;
+        if (entry.grass !== grassData) { entry.grass = grassData; if (grassData) grassPool.dirty = true; }
+      } else if (entry.grass) {
+        entry.grass = null;
+        grassPool.dirty = true;
       }
 
       for (const s of ch.sites) {
@@ -454,19 +649,17 @@ export function addBiomes(scene, label, world, art) {
             post = guideMesh(THREE, art);
             post.position.set(s.x, y, s.z);
           } else {
-            // Charming wooden trail signpost instead of a plain grey block
-            post = new THREE.Group();
-            const pillar = new THREE.Mesh(signPillarGeo, wood);
-            pillar.position.y = 1.0;
-            const board = new THREE.Mesh(signBoardGeo, wood);
-            board.position.set(0, 1.72, 0);
-            post.add(pillar, board);
+            post = new THREE.Mesh(signPostGeo, wood);
             post.position.set(s.x, y, s.z);
+            post.matrixAutoUpdate = false;
+            post.updateMatrix();
           }
           sg.add(post);
           const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: label(s.guide ? guideName(s) : s.name, BIOMES.find(b => b.id === s.biome).ground) }));
           sign.position.set(s.x, y + (s.guide ? 2.7 : 3.0), s.z);
           sign.scale.set(4.6, 1.65, 1);
+          sign.matrixAutoUpdate = false;
+          sign.updateMatrix();
           sg.add(sign);
           dispose.push(() => { sign.material.map.dispose(); sign.material.dispose(); });
           group.add(sg);
@@ -477,20 +670,7 @@ export function addBiomes(scene, label, world, art) {
     }
 
     syncLod(lod);
-    scene.add(group);
-    const entry = {
-      lod,
-      version,
-      setLod(nextLod) {
-        if (entry.lod === nextLod) return;
-        entry.lod = nextLod;
-        const nextGeo = groundGeometry(ch, 1 << nextLod, neighborsOf(world, ch));
-        ground.geometry.dispose();
-        ground.geometry = nextGeo;
-        syncLod(nextLod);
-      },
-      remove() { scene.remove(group); dispose.forEach(fn => fn()); },
-    };
+    if (ch.sites.length) scene.add(group);
     return entry;
   }
 
@@ -517,36 +697,54 @@ export function addBiomes(scene, label, world, art) {
 
   let previous = '';
   return (x, z, range, detail, changes, closed, version) => {
+    const gr = detail === 0 ? 9 : 20;
+    grassCull.value.set(x, z, gr * gr);
+    const ox = Math.round(x / 256) * 256, oz = Math.round(z / 256) * 256;
+    if (ox !== terrainOriginX || oz !== terrainOriginZ) {
+      terrainOriginX = ox; terrainOriginZ = oz; terrainDirty = true;
+    }
+
     const key = `${Math.floor(x / 8)}:${Math.floor(z / 8)}:${range}:${detail}:${version}`;
-    if (key === previous) return live.size;
-    previous = '';
-    const want = new Map(), queue = [];
-    for (let cz = Math.floor((z - range) / CHUNK); cz <= Math.floor((z + range) / CHUNK); cz++) {
-      for (let cx = Math.floor((x - range) / CHUNK); cx <= Math.floor((x + range) / CHUNK); cx++) {
-        const d = Math.hypot(Math.max(0, Math.abs(x - (cx + .5) * CHUNK) - CHUNK / 2), Math.max(0, Math.abs(z - (cz + .5) * CHUNK) - CHUNK / 2));
-        if (d > range) continue;
-        const lod = d < 18 ? 0 : d < 42 ? 1 : d < 80 ? 2 : 3;
-        const level = lod === 0 ? 0 : Math.min(3, lod + (detail === 0 ? 1 : 0)), id = `${cx}:${cz}`;
-        want.set(id, level);
-        if (live.get(id)?.lod !== level || live.get(id)?.version !== version) queue.push({ cx, cz, id, d, level });
+    if (key !== previous) {
+      previous = '';
+      const want = new Map(), queue = [];
+      for (let cz = Math.floor((z - range) / CHUNK); cz <= Math.floor((z + range) / CHUNK); cz++) {
+        for (let cx = Math.floor((x - range) / CHUNK); cx <= Math.floor((x + range) / CHUNK); cx++) {
+          const d = Math.hypot(Math.max(0, Math.abs(x - (cx + .5) * CHUNK) - CHUNK / 2), Math.max(0, Math.abs(z - (cz + .5) * CHUNK) - CHUNK / 2));
+          if (d > range) continue;
+          const lod = d < 18 ? 0 : d < 42 ? 1 : d < 80 ? 2 : 3;
+          const level = lod === 0 ? 0 : Math.min(3, lod + (detail === 0 ? 1 : 0)), id = `${cx}:${cz}`;
+          want.set(id, level);
+          if (live.get(id)?.lod !== level || live.get(id)?.version !== version) queue.push({ cx, cz, id, d, level });
+        }
       }
-    }
-    for (const [id, c] of live) if (!want.has(id)) { c.remove(); live.delete(id); }
-    queue.sort((a, b) => a.d - b.d);
-    const budgetEnd = performance.now() + 4;
-    let built = 0;
-    for (const { cx, cz, id, level } of queue) {
-      const cur = live.get(id);
-      if (cur && cur.version === version) {
-        cur.setLod(level);
-      } else {
-        cur?.remove();
-        live.set(id, build(world.chunk(cx, cz), level, changes, closed, version));
+      for (const [id, c] of live) if (!want.has(id)) { c.remove(); live.delete(id); }
+      queue.sort((a, b) => a.d - b.d);
+      const budgetEnd = performance.now() + 4;
+      let built = 0;
+      for (const { cx, cz, id, level } of queue) {
+        const cur = live.get(id);
+        if (cur && cur.version === version) {
+          cur.setLod(level);
+        } else {
+          cur?.remove();
+          live.set(id, build(world.chunk(cx, cz), level, changes, closed, version));
+        }
+        built++;
+        if (built >= 3 || performance.now() >= budgetEnd) break;
       }
-      built++;
-      if (built >= 3 || performance.now() >= budgetEnd) break;
+      if (built >= queue.length) previous = key;
     }
-    if (built >= queue.length) previous = key;
+
+    if (atlasDirty) { colorAtlas.needsUpdate = true; splatAtlas.needsUpdate = true; atlasDirty = false; }
+    if (terrainDirty) rebuildTerrain();
+    if (waterDirty) rebuildWater();
+    const chunks = live.values();
+    let arr = null;
+    const allChunks = () => arr || (arr = Array.from(chunks));
+    if (plankPool.dirty) plankPool.rebuild(allChunks(), c => c.planks);
+    if (grassPool.dirty) grassPool.rebuild(allChunks(), c => c.grass);
+    for (const id of landmarkIds) if (landmarkPools[id].dirty) landmarkPools[id].rebuild(allChunks(), c => c.landmarks[id]);
     return live.size;
   };
 }
