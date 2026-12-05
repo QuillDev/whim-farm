@@ -268,3 +268,38 @@ test("a saved-up diagonal trot cannot cut through a fence or the barn", async ()
   const barn = await post(move, { session: pal.session, seq: ++pal.seq, x: -18, z: -40 });
   assert.deepEqual([barn.body.x, barn.body.z, barn.body.clamped], [-18, -23.7, true]);
 });
+
+test("a herd-up at the brush has a calf every cow in the room sees, at most one per 10 minutes", async () => {
+  const daisy = await cow("calf-dam", "test-calf");
+  const bessie = await cow("calf-pal", "test-calf");
+  await daisy.walkTo(BRUSH.x, BRUSH.z + 2);
+  await bessie.walkTo(BRUSH.x + 2, BRUSH.z + 3);
+
+  const herd = (await daisy.act("herd")).body;
+  assert.deepEqual([herd.awarded, herd.calf.name, herd.calf.dam], [10, "CALF1", "calf-dam"]);
+  assert.equal(herd.pts, 10); // the calf goes to the lessor, not on the board
+
+  // a second herd-up a minute later scores, but no calf: too soon
+  const seen = (c: typeof daisy) => post(move, { session: c.session, seq: ++c.seq, x: c.x, z: c.z });
+  tick(60_000);
+  await seen(daisy);
+  const again = (await bessie.act("herd")).body;
+  assert.deepEqual([again.awarded, again.calf], [10, undefined]);
+
+  for (const c of [daisy, bessie])
+    assert.deepEqual((await seen(c)).body.calves.map((k: { name: string }) => k.name), ["CALF1"]);
+  assert.deepEqual((await post(session, { name: "calf-elsewhere", room: "test-other", key: "" })).body.calves, []);
+
+  for (let i = 0; i < 9; i++) tick(60_000), await seen(daisy), await seen(bessie);
+  const later = (await daisy.act("herd")).body;
+  assert.equal(later.calf.name, "CALF2");
+  assert.deepEqual((await seen(bessie)).body.calves.map((k: { name: string }) => k.name), ["CALF2", "CALF1"]);
+});
+
+test("a calf can't be claimed without a herd at the brush", async () => {
+  const lone = await cow("calf-lone", "test-calf-b");
+  await lone.walkTo(BRUSH.x, BRUSH.z + 2);
+  assert.equal((await lone.act("herd")).status, 409);
+  assert.equal((await lone.act("calf")).status, 400);
+  assert.deepEqual((await post(move, { session: lone.session, seq: ++lone.seq, x: lone.x, z: lone.z })).body.calves, []);
+});

@@ -44,6 +44,8 @@ const EAT_RANGE = 4; // the sim eats from 2.8m
 const BRUSH_RANGE = 4.5; // the sim brushes from 3.2m
 const HERD_RANGE = 8; // the sim wants everyone within 6m
 const SEQ_WINDOW = 31;
+const CALF_GAP_MS = 10 * 60_000; // a room gets at most one calf per 10 minutes
+const CALVES_SHOWN = 12;
 
 export class Refusal extends Error {
   status: number;
@@ -83,6 +85,9 @@ function db(): DatabaseSync {
     create table if not exists moos (room text not null, name text not null, at integer not null);
     create index if not exists moos_room_at on moos (room, at);
     create table if not exists bison (room text primary key, seg text not null);
+    create table if not exists calves (
+      room text not null, n integer not null, dam text not null, x real not null, z real not null, born integer not null,
+      primary key (room, n));
   `);
   // Sessions already in flight when the world expands also get the four new slots.
   const backfill = d.prepare("insert or ignore into bales select id, ?, ?, ?, 0 from sessions");
@@ -163,7 +168,7 @@ export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
     bale.run(id, i, s.x, s.z);
   }
   d.prepare("insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
-  return { session: id, name, room, key, pts: ptsOf(room, name), ...SPAWN, ...foodOf(id, now), now, bison: bisonOf(room, now) };
+  return { session: id, name, room, key, pts: ptsOf(room, name), ...SPAWN, ...foodOf(id, now), now, bison: bisonOf(room, now), calves: calvesOf(room) };
 }
 
 type Cow = { session: string; room: string; name: string; x: number; z: number; at: number; seq: number; seen: number };
@@ -233,7 +238,7 @@ export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown) {
   const now = Date.now();
   const clamped = takeSeq(cow, seq) ? walk(cow, x, z, now) : false;
   save(cow);
-  return { x: cow.x, z: cow.z, clamped, ...foodOf(cow.session, now), now, bison: bisonOf(cow.room, now) };
+  return { x: cow.x, z: cow.z, clamped, ...foodOf(cow.session, now), now, bison: bisonOf(cow.room, now), calves: calvesOf(cow.room) };
 }
 
 function liveCows(room: string) {
@@ -325,6 +330,8 @@ export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unkn
     if (herd.some((c) => Math.hypot(c.x - BRUSH.x, c.z - BRUSH.z) > HERD_RANGE))
       throw new Refusal(409, "not everyone is at the brush");
   }
+  let calf: ReturnType<typeof calve> = null;
+  if (kind === "herd") calf = calve(room, name, now);
   if (kind === "moo") {
     d.prepare("delete from moos where at < ?").run(now - 60_000);
     d.prepare("insert into moos values (?, ?, ?)").run(room, name, now);
@@ -341,7 +348,7 @@ export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unkn
   d.prepare(
     "insert into scores values (?, ?, ?) on conflict do update set pts = pts + excluded.pts",
   ).run(room, name, pts);
-  return { awarded: pts, pts: ptsOf(room, name), ...(edible ? foodOf(cow.session, now) : {}) };
+  return { awarded: pts, pts: ptsOf(room, name), ...(edible ? foodOf(cow.session, now) : {}), ...(calf ? { calf } : {}) };
 }
 
 export function board(roomIn: unknown, sessionId?: unknown) {
@@ -362,4 +369,28 @@ function bisonOf(room: string, now: number): Seg {
   const seg = stepBison(WORLD, before, now, cowsOnline(room, now));
   if (!row || seg !== before) d.prepare("insert into bison values (?, ?) on conflict do update set seg = excluded.seg").run(room, JSON.stringify(seg));
   return seg;
+}
+
+// a herd-up at the brush can end in a calf, at most one per room every 10 minutes.
+// the cow that called the herd is the dam. every dam here is leased, so the calf goes to the lessor.
+function calve(room: string, dam: string, now: number) {
+  const d = db();
+  const last = d.prepare("select max(n) as n, max(born) as born from calves where room = ?").get(room) as {
+    n: number | null;
+    born: number | null;
+  };
+  if (last.born !== null && now - last.born < CALF_GAP_MS) return null;
+  const n = (last.n ?? 0) + 1;
+  const a = Math.random() * Math.PI * 2;
+  const x = BRUSH.x + Math.cos(a) * 4;
+  const z = BRUSH.z + Math.abs(Math.sin(a)) * 4 + 1;
+  d.prepare("insert into calves values (?, ?, ?, ?, ?, ?)").run(room, n, dam, x, z, now);
+  return { name: "CALF" + n, dam, x, z, born: now };
+}
+
+function calvesOf(room: string) {
+  const rows = db()
+    .prepare("select n, dam, x, z, born from calves where room = ? order by n desc limit ?")
+    .all(room, CALVES_SHOWN) as { n: number; dam: string; x: number; z: number; born: number }[];
+  return rows.map((c) => ({ name: "CALF" + c.n, dam: c.dam, x: c.x, z: c.z, born: c.born }));
 }
