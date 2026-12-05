@@ -1,58 +1,53 @@
-import {
-  ACESFilmicToneMapping,
-  BackSide,
-  Color,
-  MeshBasicNodeMaterial,
-  MeshLambertNodeMaterial,
-  SRGBColorSpace,
-  WebGPURenderer,
-} from 'three/webgpu';
-import {
-  add,
-  attribute,
-  clamp,
-  cos,
-  float,
-  mix,
-  mul,
-  normalLocal,
-  positionLocal,
-  sin,
-  sub,
-  texture,
-  transformNormalToView,
-  uniform,
-  uv,
-  vec2,
-  vec3,
-} from 'three/tsl';
+import * as THREE from 'three';
 
 export async function createRenderer(makeMapRenderer) {
   try {
-    // Let Three try WebGPU, then WebGL2. Only attach the canvas after init.
-    const renderer = new WebGPURenderer({ antialias: true });
-    await renderer.init();
-    renderer.outputColorSpace = SRGBColorSpace;
-    renderer.toneMapping = ACESFilmicToneMapping;
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
+    if (!context) throw new Error('no webgl2');
+    const renderer = new THREE.WebGLRenderer({ canvas, context, antialias: true, powerPreference: 'high-performance' });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.02;
     renderer.info.autoReset = false; // reset at the game's render, including hidden-tab ticks
-    return { renderer, backend: renderer.backend.isWebGPUBackend ? 'webgpu' : 'webgl2' };
+    return { renderer, backend: 'webgl2' };
   } catch {
     return { renderer: makeMapRenderer(), backend: '2d' };
   }
 }
 
 export function skyGradient(bottomColor) {
-  const top = uniform(new Color('#4d94e6'));
-  const bottom = uniform(new Color(bottomColor));
-  const horizon = uniform(new Color('#fff3dc'));
-  const material = new MeshBasicNodeMaterial({ side: BackSide, fog: false, depthWrite: false });
-  const dir = positionLocal.normalize();
-  const h = dir.y.clamp(0.0, 1.0);
-  // Soft warm sunlit horizon glow blending smoothly into rich sky blue above
-  const baseSky = mix(bottom, top, h.pow(0.72).mul(1.25).clamp(0.0, 1.0));
-  const horizonGlow = float(1.0).sub(h.mul(5.5).clamp(0.0, 1.0)).pow(2.0).mul(0.32);
-  material.colorNode = mix(baseSky, horizon, horizonGlow);
+  const top = { value: new THREE.Color('#4d94e6') };
+  const bottom = { value: new THREE.Color(bottomColor) };
+  const horizon = { value: new THREE.Color('#fff3dc') };
+  const material = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    fog: false,
+    depthWrite: false,
+    uniforms: { uTop: top, uBottom: bottom, uHorizon: horizon },
+    vertexShader: `
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uTop;
+      uniform vec3 uBottom;
+      uniform vec3 uHorizon;
+      varying vec3 vLocalPos;
+      void main() {
+        vec3 dir = normalize(vLocalPos);
+        float h = clamp(dir.y, 0.0, 1.0);
+        vec3 baseSky = mix(uBottom, uTop, clamp(pow(h, 0.72) * 1.25, 0.0, 1.0));
+        float horizonGlow = pow(1.0 - clamp(h * 5.5, 0.0, 1.0), 2.0) * 0.32;
+        gl_FragColor = vec4(mix(baseSky, uHorizon, horizonGlow), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
   return { material, top, bottom };
 }
 
@@ -60,67 +55,118 @@ export function skyGradient(bottomColor) {
 // Uses chunk-local XZ divided by 8 (CHUNK=64 is an exact 8x multiple), so textures tile
 // continuously across every chunk border and never drift when scene.position origin-shifts.
 export function terrainMaterial(tex, colorMap, splatMap) {
-  const mat = new MeshLambertNodeMaterial();
-  const tileUv = positionLocal.xz.mul(0.125); // 8m per tile -> 8 exact repeats per 64m chunk
-  const cSample = texture(colorMap, uv());
-  const sSample = texture(splatMap, uv());
-
-  const wForest = sSample.r;
-  const wSand = sSample.g;
-  const wRock = sSample.b;
-  const wBog = sSample.a;
-  const wRoad = cSample.a;
-  const wGrass = clamp(sub(float(1.0), add(add(wForest, wSand), add(wRock, wBog))), 0.0, 1.0);
-
-  const gTex = texture(tex.grass, tileUv).rgb;
-  const fTex = texture(tex.forest, tileUv).rgb;
-  const sTex = texture(tex.sand, tileUv).rgb;
-  const rTex = texture(tex.rock, tileUv).rgb;
-  const bTex = texture(tex.bog, tileUv).rgb;
-  const roadTex = texture(tex.road, tileUv).rgb;
-
-  const ground = add(
-    add(mul(gTex, wGrass), mul(fTex, wForest)),
-    add(add(mul(sTex, wSand), mul(rTex, wRock)), mul(bTex, wBog)),
-  );
-  // Road blends cleanly over biome ground
-  const withRoad = mix(ground, roadTex, wRoad);
-
-  // Subtle 32m-periodic macro sunlight variation (exact half-chunk period = seamless across borders)
-  const k = float(Math.PI * 2 / 32);
-  const macro = add(float(0.96), mul(float(0.055), mul(sin(mul(positionLocal.x, k)), cos(mul(positionLocal.z, k)))));
-
-  // colorMap.rgb carries gentle biome hue modulation (e.g. meadow vs pasture, scorched ash, shallow riverbed)
-  mat.colorNode = mul(mul(withRoad, cSample.rgb), macro);
+  const mat = new THREE.MeshLambertMaterial();
+  mat.customProgramCacheKey = () => 'whim-terrain-v1';
+  mat.onBeforeCompile = shader => {
+    shader.uniforms.uColorMap = { value: colorMap };
+    shader.uniforms.uSplatMap = { value: splatMap };
+    shader.uniforms.uGrass = { value: tex.grass };
+    shader.uniforms.uForest = { value: tex.forest };
+    shader.uniforms.uSand = { value: tex.sand };
+    shader.uniforms.uRock = { value: tex.rock };
+    shader.uniforms.uBog = { value: tex.bog };
+    shader.uniforms.uRoad = { value: tex.road };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        varying vec2 vTerrainUv;
+        varying vec2 vTilePos;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vTerrainUv = uv;
+        vTilePos = position.xz;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform sampler2D uColorMap;
+        uniform sampler2D uSplatMap;
+        uniform sampler2D uGrass;
+        uniform sampler2D uForest;
+        uniform sampler2D uSand;
+        uniform sampler2D uRock;
+        uniform sampler2D uBog;
+        uniform sampler2D uRoad;
+        varying vec2 vTerrainUv;
+        varying vec2 vTilePos;`)
+      .replace('#include <map_fragment>', `
+        vec2 tileUv = vTilePos * 0.125;
+        vec4 cSample = texture2D(uColorMap, vTerrainUv);
+        vec4 sSample = texture2D(uSplatMap, vTerrainUv);
+        float wForest = sSample.r;
+        float wSand = sSample.g;
+        float wRock = sSample.b;
+        float wBog = sSample.a;
+        float wRoad = cSample.a;
+        float wGrass = clamp(1.0 - (wForest + wSand + wRock + wBog), 0.0, 1.0);
+        vec3 gTex = texture2D(uGrass, tileUv).rgb;
+        vec3 fTex = texture2D(uForest, tileUv).rgb;
+        vec3 sTex = texture2D(uSand, tileUv).rgb;
+        vec3 rTex = texture2D(uRock, tileUv).rgb;
+        vec3 bTex = texture2D(uBog, tileUv).rgb;
+        vec3 roadTex = texture2D(uRoad, tileUv).rgb;
+        vec3 ground = gTex * wGrass + fTex * wForest + sTex * wSand + rTex * wRock + bTex * wBog;
+        vec3 withRoad = mix(ground, roadTex, wRoad);
+        float macro = 0.96 + 0.055 * sin(vTilePos.x * 0.19634954) * cos(vTilePos.y * 0.19634954);
+        diffuseColor.rgb *= withRoad * cSample.rgb * macro;
+      `);
+  };
   return mat;
 }
 
 // Animated sunlit painterly water surface, seamless across 64m chunks.
 export function waterMaterial(waterTex, timeUniform) {
-  const mat = new MeshLambertNodeMaterial({ transparent: true, opacity: 0.92 });
-  // PlaneGeometry is rotated -PI/2 around X, so local XY maps to world X and -Z (64m -> 8 tiles).
-  const baseUv = positionLocal.xy.mul(0.125);
-  const uv1 = add(baseUv, vec2(mul(timeUniform, 0.018), mul(timeUniform, 0.012)));
-  const uv2 = add(mul(baseUv, 0.75), vec2(mul(timeUniform, -0.014), mul(timeUniform, 0.016)));
-  const c1 = texture(waterTex, uv1).rgb;
-  const c2 = texture(waterTex, uv2).rgb;
-  mat.colorNode = mul(mix(c1, c2, 0.45), vec3(0.95, 1.0, 1.03));
+  const mat = new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.92 });
+  mat.customProgramCacheKey = () => 'whim-water-v1';
+  mat.onBeforeCompile = shader => {
+    shader.uniforms.uWaterTex = { value: waterTex };
+    shader.uniforms.uTime = timeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        varying vec2 vWaterUv;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vWaterUv = position.xy * 0.125;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform sampler2D uWaterTex;
+        uniform float uTime;
+        varying vec2 vWaterUv;`)
+      .replace('#include <map_fragment>', `
+        vec2 uv1 = vWaterUv + vec2(uTime * 0.018, uTime * 0.012);
+        vec2 uv2 = vWaterUv * 0.75 + vec2(uTime * -0.014, uTime * 0.016);
+        vec3 c1 = texture2D(uWaterTex, uv1).rgb;
+        vec3 c2 = texture2D(uWaterTex, uv2).rgb;
+        diffuseColor.rgb *= mix(c1, c2, 0.45) * vec3(0.95, 1.0, 1.03);
+      `);
+  };
   return mat;
 }
 
 // Vertex-attribute instanced Lambert material shared across all chunks.
-// Avoids Three.js r184's InstancedMesh UBO path, which generates a unique
-// NodeBuffer_<id> uniform block per mesh and forces shader compile+link per chunk.
 export function instancedLambert(params) {
-  const mat = new MeshLambertNodeMaterial(params);
-  const tr = attribute('iTransform', 'vec4');
-  const cs = attribute('iRot', 'vec2');
-  const rotY = v => vec3(
-    add(mul(v.x, cs.x), mul(v.z, cs.y)),
-    v.y,
-    sub(mul(v.z, cs.x), mul(v.x, cs.y)),
-  );
-  mat.positionNode = add(mul(rotY(positionLocal), tr.w), tr.xyz);
-  mat.normalNode = transformNormalToView(rotY(normalLocal));
+  const { keepFrontNormal, ...matParams } = params || {};
+  const mat = new THREE.MeshLambertMaterial(matParams);
+  mat.customProgramCacheKey = () =>
+    `whim-inst-${matParams.vertexColors ? 1 : 0}-${matParams.map ? 1 : 0}-${keepFrontNormal ? 1 : 0}`;
+  mat.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute vec4 iTransform;
+        attribute vec2 iRot;`)
+      .replace('#include <beginnormal_vertex>', `
+        vec3 objectNormal = vec3(
+          normal.x * iRot.x + normal.z * iRot.y,
+          normal.y,
+          normal.z * iRot.x - normal.x * iRot.y
+        );`)
+      .replace('#include <begin_vertex>', `
+        vec3 transformed = vec3(
+          position.x * iRot.x + position.z * iRot.y,
+          position.y,
+          position.z * iRot.x - position.x * iRot.y
+        ) * iTransform.w + iTransform.xyz;`);
+    if (keepFrontNormal) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_begin>',
+        '#include <normal_fragment_begin>\nnormal = normalize( vNormal );'
+      );
+    }
+  };
   return mat;
 }

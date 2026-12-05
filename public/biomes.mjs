@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { uniform } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { scorched } from './chunk-changes.mjs';
 import { drawGuide, guideMesh, guideName } from './trail-guide.mjs';
@@ -308,7 +307,7 @@ function groundGeometry(ch, stride, nb) {
   return geo;
 }
 
-const waterTime = uniform(0);
+const waterTime = { value: 0 };
 export function tickWater(t) { waterTime.value = t; }
 
 // Chunk geometries and label textures are owned by their chunk. The instanced prototypes
@@ -335,7 +334,7 @@ export function addBiomes(scene, label, world, art) {
   const signPillarGeo = new THREE.CylinderGeometry(.14, .18, 2.0, 7);
   const signBoardGeo = new THREE.BoxGeometry(1.1, .52, .12);
   const tuft = makeGrassTuftGeo();
-  const green = instancedLambert({ vertexColors: true, side: THREE.DoubleSide });
+  const green = instancedLambert({ vertexColors: true, side: THREE.DoubleSide, keepFrontNormal: true });
   const ocean = new THREE.PlaneGeometry(CHUNK, CHUNK);
   const blue = art?.tex?.water
     ? waterMaterial(art.tex.water, waterTime)

@@ -10,9 +10,7 @@
 <link rel="stylesheet" href="sim-ui.css">
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.webgpu.min.js",
-  "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.webgpu.min.js",
-  "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.tsl.min.js",
+  "three": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.module.js",
   "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.184.0/examples/jsm/"
 } }
 </script>
@@ -396,7 +394,7 @@ const SKY = new THREE.Color('#bfe3ff');
 scene.fog = new THREE.Fog(SKY, 60, 190);
 
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, range);
-if (!flat) { camera.coordinateSystem = renderer.coordinateSystem; camera.updateProjectionMatrix(); }
+if (!flat && renderer.coordinateSystem) { camera.coordinateSystem = renderer.coordinateSystem; camera.updateProjectionMatrix(); }
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
@@ -1257,14 +1255,13 @@ function drawBudgeted() {
     visibleDraws.push({o,rank,d,n,cost});
   });
   visibleDraws.sort((a,b)=>a.rank-b.rank || a.d-b.d);
-  // Three converts the output to sRGB with one full-screen triangle.
-  let usedCalls=1,usedTriangles=1;
+  let usedCalls=0,usedTriangles=0;
   for(const {o,n,cost} of visibleDraws) {
     if(usedCalls+n>cap.calls || usedTriangles+cost>cap.triangles) skipped.push(o);
     else {usedCalls+=n;usedTriangles+=cost;}
   }
   for(const o of skipped)o.visible=false;
-  try {renderer.info.reset(); renderer.render(scene,camera); calls=renderer.info.render.drawCalls; triangles=renderer.info.render.triangles;}
+  try {renderer.info.reset(); renderer.render(scene,camera); calls=renderer.info.render.calls; triangles=renderer.info.render.triangles;}
   finally {for(const o of skipped)o.visible=true;}
 }
 function frame() {
