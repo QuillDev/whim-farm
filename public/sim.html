@@ -1409,7 +1409,8 @@ function nextFrame() {
 }
 document.addEventListener('visibilitychange', () => { frameGen++; frameQueued = false; nextFrame(); });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.cow1 = { get diagnostics(){return Object.freeze({backend,fps,calls,triangles,cap,detail,distance:range,chunks});}, trail, player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow, world, get storm() { return storm; } }; // handy for poking at from the console
+window.cow1 = { backend: flat ? 'map' : backend, get diagnostics(){return Object.freeze({backend,fps,calls,triangles,cap,detail,distance:range,chunks});}, trail, player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow, world, get storm() { return storm; } }; // handy for poking at from the console
+console.info('whim.farm renderer: ' + window.cow1.backend);
 frame();
 </script>
 </body>
