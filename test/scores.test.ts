@@ -9,6 +9,7 @@ import { BARN, CHUNK, FENCE, SPAWN, fences, worldFor } from "../lib/world.mjs";
 process.env.WHIM_FARM_DB = join(mkdtempSync(join(tmpdir(), "whim-farm-")), "test.db");
 const { POST: session } = await import("../app/api/session/route.ts");
 const { POST: move } = await import("../app/api/move/route.ts");
+const { POST: graze } = await import("../app/api/graze/route.ts");
 const { POST: points } = await import("../app/api/points/route.ts");
 const { GET: board } = await import("../app/api/board/route.ts");
 
@@ -32,7 +33,7 @@ async function cow(name: string, room: string, key = "", { speed = 5, lag = fals
   const c = {
     session: s.session as string,
     key: s.key as string,
-    seq: 0,
+    seq: 0, life: s.life as number,
     x: s.x as number,
     z: s.z as number,
     bales: s.bales as Bale[],
@@ -40,9 +41,9 @@ async function cow(name: string, room: string, key = "", { speed = 5, lag = fals
     world: worldFor(room),
     bridges: new Set<string>(),
     async report(x?: number, z?: number) {
-      const { status, body } = await post(move, { session: c.session, seq: ++c.seq, x: x ?? c.x, z: z ?? c.z });
+      const { status, body } = await post(move, { session: c.session, seq: ++c.seq, life: c.life, x: x ?? c.x, z: z ?? c.z });
       assert.equal(status, 200);
-      c.x = body.x; c.z = body.z; c.bales = body.bales; c.forage = body.forage;
+      c.life = body.life; c.x = body.x; c.z = body.z; c.bales = body.bales; c.forage = body.forage;
       c.bridges = new Set(body.changes.bridges.flatMap((b: { cells: string[] }) => b.cells));
       return body;
     },
@@ -73,12 +74,12 @@ async function cow(name: string, room: string, key = "", { speed = 5, lag = fals
       assert.fail(`did not arrive at ${x},${z}`);
     },
     act(kind: string, extra: object = {}) {
-      return post(points, { session: c.session, seq: ++c.seq, kind, x: c.x, z: c.z, ...extra });
+      return post(points, { session: c.session, seq: ++c.seq, life: c.life, kind, x: c.x, z: c.z, ...extra });
     },
     async eatNearest() {
       // Resume from the farm's actual position after any clamped or refused claims.
       await c.report();
-      const i = c.bales.reduce((best, b, j, all) => !b.in && Math.hypot(c.x-b.x,c.z-b.z) < Math.hypot(c.x-all[best].x,c.z-all[best].z) ? j : best, 0);
+      const i = c.bales.reduce((best, b, j, all) => !b.in && (all[best].in || Math.hypot(c.x-b.x,c.z-b.z) < Math.hypot(c.x-all[best].x,c.z-all[best].z)) ? j : best, 0);
       await c.travelTo(c.bales[i].x, c.bales[i].z);
       tick(1300);
       return { bale: i, ...(await c.act("hay", { bale: i })) };
@@ -423,6 +424,7 @@ test("a storm stays near the explorer who saw the warning, through restart, harv
   const reconnect = (await post(session, { name:"weather scout", key:scout.key, room })).body;
   assert.deepEqual(reconnect.stormAnchor,r.stormAnchor);
   assert.deepEqual(reconnect.storm,r.storm);
+  scout.session = reconnect.session; scout.seq = 0;
   const home = await cow("homebody", room), zone = "storm-" + e.biome;
   tick(e.start + 62000 - Date.now());
   assert.equal((await home.report()).storm.stage,"active");
@@ -472,4 +474,97 @@ test("a flood seen coming still washes out the bridge while the room sleeps, unt
   assert.equal(fixed.status,200); assert.equal(fixed.body.pts,0);
   assert.deepEqual((await visitor.report()).changes.bridges,[]);
   tick(5000); assert.equal((await again.report(deck.x,deck.z)).clamped,false);
+});
+
+test('three paid bales offer a buff, and only a return to the barn banks it', async (t) => {
+  let n = 924; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  const room = 'test-build', c = await cow('lunch break', room);
+  const action = (c: Awaited<ReturnType<typeof cow>>, action: string, extra = {}) =>
+    post(graze, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z, action, ...extra });
+  const first = await c.eatNearest();
+  assert.deepEqual([first.body.awarded, first.body.grazing.xp, first.body.grazing.offer], [2, 2, []]);
+  await c.eatNearest();
+  const third = (await c.eatNearest()).body, offer = third.grazing.offer;
+  assert.equal(third.pts, 6);
+  assert.equal(new Set(offer).size, 3);
+  const replacement = await cow('lunch break', room, c.key);
+  assert.equal((await action(c, 'pick', { id: offer[0], level: 1 })).status, 410);
+  for (const extra of [{ id: 'fake', level: 1 }, { id: offer[0], level: 2 }])
+    assert.equal((await action(replacement, 'pick', extra)).status, 409);
+  const picked = (await action(replacement, 'pick', { id: offer[0], level: 1 })).body;
+  assert.deepEqual([picked.grazing.level, picked.grazing.xp, picked.grazing.buffs], [2, 0, { [offer[0]]: 1 }]);
+  await replacement.travelTo(SPAWN.x, SPAWN.z);
+  assert.equal((await action(replacement, 'bank')).status, 409);
+  assert.deepEqual(await boardOf(room), [{ name: 'lunch break', pts: 6 }]);
+  await replacement.travelTo(BARN.x, BARN.z + BARN.d / 2 + 2);
+  const banked = (await action(replacement, 'bank')).body;
+  assert.deepEqual([banked.pts, banked.grazing], [12, null]);
+  assert.equal((await action(replacement, 'bank')).status, 409);
+  const next = (await replacement.eatNearest()).body;
+  assert.deepEqual([next.pts, next.grazing.level, next.grazing.xp, next.grazing.buffs], [14, 1, 2, {}]);
+});
+
+test('a charging bison takes two hearts, once, even before the first bite', async (t) => {
+  let n = 530; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  const c = await cow('brave', 'test-charge');
+  const report = async () => (await post(move, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z })).body;
+  let d = await report();
+  const home = bisonAt(d.bison, d.now); await c.travelTo(home.x, home.z); d = await report();
+  for (let i = 0; d.bison.mode !== 'snort' && i < 300; i++) {
+    const p = bisonAt(d.bison, Date.now()), dist = Math.hypot(p.x-d.x,p.z-d.z), step = Math.min(5, Math.max(0, dist-5));
+    tick(1000); c.x = d.x + (p.x-d.x)*step/(dist||1); c.z = d.z + (p.z-d.z)*step/(dist||1); d = await report();
+  }
+  assert.equal(d.bison.mode, 'snort');
+  c.x = d.x; c.z = d.z;
+  tick(Math.ceil(d.bison.charge.t1 - Date.now()) + 1); // both reports missed the charge itself
+  const hit = await report();
+  assert.deepEqual([hit.health, hit.cause, hit.grazing], [1, 'BISON1', null]);
+  assert.equal((await report()).health, 1);
+});
+
+test('active disasters take hearts on exposure; death returns only this cow to the barn and keeps paid points', async (t) => {
+  let n = 924; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  const room = 'test-hazard-hearts', c = await cow('storm rider', room), other = await cow('quiet cow', room);
+  const { stormAt } = await import('../lib/storms.mjs');
+  const report = async (c: Awaited<ReturnType<typeof cow>>, life: number) =>
+    (await post(move, { session: c.session, seq: ++c.seq, x: c.x, z: c.z, life })).body;
+  let life = 0;
+  const known = new Set<string>();
+  for (let i = 0; i < 8 && known.size < 5; i++) {
+    const bite = await c.eatNearest();
+    assert.equal(bite.body.awarded, 2);
+    let future = Date.now() + 300000, e = stormAt(c.world, future);
+    while (e?.stage !== 'warning') { future += 1000; e = stormAt(c.world, future); }
+    tick(future - Date.now());
+    const warning = await c.report();
+    e = stormAt(c.world, Date.now(), warning.stormScale, warning.stormAnchor)!;
+    assert.equal(e.stage, 'warning');
+    await c.travelTo(e.x, e.z);
+    tick(Math.max(0, Math.ceil(e.start + 60000 - Date.now()) + 1));
+    const entry = await report(c, life); // BISON1 may already have hit her on the trail
+    assert.equal(entry.life, life);
+    if (entry.health === 3) {
+      tick(6000);
+      const hurt = await report(c, life);
+      assert.deepEqual([hurt.health, hurt.cause], [entry.health-1, e.kind]);
+      assert.equal((await report(c, life)).health, hurt.health);
+    }
+    assert.equal((await report(other, 0)).health, 3);
+    tick(16000);
+    const dead = (await c.act('forage', { life, zone: 'storm-'+e.biome })).body;
+    assert.deepEqual([dead.health, dead.life, dead.grazing, dead.home, dead.deathCause, dead.pts, dead.awarded], [3, life+1, null, true, e.kind, bite.body.pts, 0]);
+    assert.deepEqual([dead.x, dead.z], [BARN.x, BARN.z + BARN.d/2 + 2]);
+    const stale = await report(c, life);
+    assert.deepEqual([stale.home, stale.x, stale.z, stale.pts], [true, dead.x, dead.z, dead.pts]);
+    c.life = life = dead.life; c.x = dead.x; c.z = dead.z;
+    known.add(e.kind);
+    tick(Math.max(0, e.start + 420001 - Date.now()));
+  }
+  assert.equal(known.size, 5);
+  const plaque = c.world.seaCow.plaque;
+  await c.travelTo(plaque.x, plaque.z);
+  const calm = await report(c, life);
+  assert.deepEqual([calm.health, calm.grazing], [3, null]);
+  assert.equal((await c.act('moo')).status, 409);
+  assert.deepEqual(await boardOf(room), [{ name: 'storm rider', pts: calm.pts }, { name: 'quiet cow', pts: 0 }]);
 });

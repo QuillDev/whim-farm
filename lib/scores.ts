@@ -2,7 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { pace, stormAt, stormClock } from "./storms.mjs";
+import { grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing } from './grazing-store.ts';
+import { bonus, pick, rangeBonus } from './grazing.mjs';
+import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
 import { initChunkChanges, localChanges, harvest, applyStormDamage, repairChange } from "./chunk-changes.ts";
 import { closedCells, scorched } from "../public/chunk-changes.mjs";
@@ -130,6 +132,7 @@ function db(): DatabaseSync {
   if ((d.prepare("pragma user_version").get() as { user_version: number }).user_version < 3) {
     d.exec("alter table cows add column chunk_world integer not null default 0; pragma user_version = 3");
   }
+  initGrazing(d);
   g.whimFarmDb = d;
   return d;
 }
@@ -216,7 +219,24 @@ function foodOf(now: number, room: string, position: Spot) {
   };
 }
 
+const DOOR = { x: BARN.x, z: BARN.z + BARN.d / 2 + 2 };
+const atDoor = (p: Spot) => Math.hypot(p.x - BARN.x, p.z - BARN.z - BARN.d / 2) <= 4;
+function memorial(room: string, p: Spot) {
+  const m = worldFor(room).seaCow;
+  return Math.hypot(p.x - m.x, p.z - m.z) <= m.r + 10;
+}
+
+// Domain refusals after checking the cow still consume the sequence and settle
+// any damage. Unexpected errors roll the whole request back, food and points too.
+function atomic<T>(fn: () => T) {
+  const d = db(); d.exec('begin immediate');
+  try { const value = fn(); d.exec('commit'); return value; }
+  catch (err) { d.exec(err instanceof Refusal ? 'commit' : 'rollback'); throw err; }
+}
 export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
+  return atomic(() => openSession(nameIn, roomIn, keyIn));
+}
+function openSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   const name = cleanName(nameIn);
   if (!name) throw new Refusal(400, "name required");
   const room = cleanRoom(roomIn);
@@ -225,9 +245,16 @@ export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   const now = Date.now();
   const d = db();
   d.prepare("insert into sessions values (?, ?, ?, ?, ?)").run(id, room, name, now, now);
-  d.prepare("insert into cows values (?, ?, ?, ?, 0, 0, 1)").run(id, SPAWN.x, SPAWN.z, now);
+  const old = d.prepare(`select c.x,c.z,c.at,c.chunk_world from cows c join sessions s on c.session=s.id
+    where s.room=? and s.name=? order by s.created_at desc,s.rowid desc limit 1`).get(room, name) as (Spot & { chunk_world: number; at: number }) | undefined;
+  // Rotate the bearer token; keep position, food availability and the one cow's build.
+  const pos = old ?? SPAWN;
+  d.prepare("insert into cows values (?, ?, ?, ?, 0, 0, ?)").run(id, pos.x, pos.z, old?.at ?? now, old?.chunk_world ?? 1);
+  d.prepare(`delete from cows where session in (select id from sessions where room=? and name=? and id!=?)`).run(room, name, id);
+  d.prepare('update sessions set last_seen=0 where room=? and name=? and id!=? and last_seen!=0').run(room, name, id);
   d.prepare("insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
-  return { session: id, name, room, key, pts: ptsOf(room, name), ...SPAWN, ...foodOf(now, room, SPAWN), now, bison: bisonOf(room, now), calves: calvesOf(room) };
+  const checked = checkCow(cowOf(id), 0, pos.x, pos.z, undefined, true);
+  return { ...view(checked), session: id, name, room, key, ...foodOf(now, room, checked.cow), now, bison: checked.bison, calves: calvesOf(room) };
 }
 
 type Cow = { session: string; room: string; name: string; x: number; z: number; at: number; seq: number; seen: number; recovered?: boolean };
@@ -239,7 +266,11 @@ function cowOf(id: unknown): Cow {
       "select s.room, s.name, c.x, c.z, c.at, c.seq, c.seen, c.chunk_world from sessions s join cows c on c.session = s.id where s.id = ?",
     )
     .get(session) as (Omit<Cow, "session"> & { chunk_world: number }) | undefined;
+  if (!row && db().prepare('select 1 from sessions where id=?').get(session)) throw new Refusal(410, 'another tab owns this cow');
   if (!row) throw new Refusal(404, "unknown session");
+  // Tabs created before the grazing migration may still have duplicate cow rows.
+  const latest = db().prepare('select id from sessions where room=? and name=? order by created_at desc,rowid desc limit 1').get(row.room, row.name);
+  if (latest?.id !== session) throw new Refusal(410, 'another tab owns this cow');
   if (!row.chunk_world) {
     // A legacy land coordinate may now be deep water. Try a nearby exit once;
     // only these pre-chunk saves may return to spawn if none exists.
@@ -308,12 +339,52 @@ function save(cow: Cow) {
     .run(cow.x, cow.z, cow.at, cow.seq, cow.seen, cow.session);
 }
 
-export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown) {
-  const cow = cowOf(sessionId);
-  const now = Date.now();
-  const clamped = takeSeq(cow, seq) ? walk(cow, x, z, now) : false;
+function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown, opening = false) {
+  const now = Date.now(), d = db(), s = loadGrazing(d, cow, now);
+  const fresh = opening || takeSeq(cow, seq), before = { x: cow.x, z: cow.z };
+  const wrongLife = !opening && (life ?? 0) !== s.life;
+  const clamped = !opening && fresh && !wrongLife ? walk(cow, x, z, now) : false;
+  const safe = atDoor(cow) || Math.hypot(cow.x - SPAWN.x, cow.z - SPAWN.z) < 7 ||
+    Math.hypot(cow.x - BRUSH.x, cow.z - BRUSH.z) < 7 || memorial(cow.room, cow);
+  const { e } = weatherOf(cow.room, now);
+  const exposure = e?.stage === 'active' && inStorm(worldFor(cow.room), e, cow.x, cow.z)
+    ? { slot: e.slot, kind: e.kind, until: e.start + 180000 / stormScaleOf(cow.room) } : null;
   save(cow);
-  return { x: cow.x, z: cow.z, clamped, ...foodOf(now, cow.room, cow), now, bison: bisonOf(cow.room, now), calves: calvesOf(cow.room) };
+  const bison = bisonOf(cow.room, now);
+  const damage = settleDamage(d, cow.room, s, before, cow, now, safe, exposure);
+  if (damage.home) { Object.assign(cow, DOOR, { at: now }); save(cow); }
+  s.rev++; storeGrazing(d, cow, s);
+  const event = wrongLife ? { home: true, reason: 'death', cause: s.deathCause } : damage;
+  return { cow, s, bison, now, fresh, clamped: clamped || !!event.home, event };
+}
+type Checked = ReturnType<typeof checkCow>;
+function view({ cow, s, event }: Checked) {
+  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), ...snapshot(s), ...event };
+}
+export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown, life?: unknown) {
+  return atomic(() => {
+    const cow = cowOf(sessionId), checked = checkCow(cow, seq, x, z, life), now = checked.now;
+    return { ...view(checked), clamped: checked.clamped, ...foodOf(now, cow.room, cow), now, bison: checked.bison, calves: calvesOf(cow.room) };
+  });
+}
+
+export function graze(sessionId: unknown, seq: unknown, x: unknown, z: unknown, action: unknown, id: unknown, level: unknown, life?: unknown) {
+  return atomic(() => {
+    const cow = cowOf(sessionId), checked = checkCow(cow, seq, x, z, life);
+    if (checked.event.home) return view(checked);
+    const s = checked.s, run = s.run;
+    if (!checked.fresh || !run) throw new Refusal(409, 'no current build');
+    if (memorial(cow.room, cow)) throw new Refusal(409, 'quiet ground');
+    if (action === 'pick') {
+      if (!pick(run, id, level)) throw new Refusal(409, 'not a current choice');
+    } else if (action === 'bank') {
+      if (!atDoor(cow)) throw new Refusal(409, 'return to the barn door');
+      db().prepare('update scores set pts=pts+? where room=? and name=?').run(bonus(run, true), cow.room, cow.name);
+      s.run = null;
+    } else throw new Refusal(400, 'unknown grazing action');
+    storeGrazing(db(), cow, s);
+    return { ...view(checked), ...(action === 'bank' ? { reason: 'bank' } : {}) };
+  });
 }
 
 function liveCows(room: string) {
@@ -356,25 +427,18 @@ function chorusSize(room: string, now: number) {
   return Math.min(names.size, MAX_CHORUS);
 }
 
-export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknown, z: unknown, item?: unknown) {
+export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknown, z: unknown, item?: unknown, life?: unknown) {
+  return atomic(() => scoreClaim(sessionId, seq, kindIn, x, z, item, life));
+}
+function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknown, z: unknown, item: unknown, life: unknown) {
   if (typeof kindIn !== "string" || !Object.hasOwn(RULES, kindIn)) throw new Refusal(400, "unknown action");
   const kind = kindIn as Kind;
   const cow = cowOf(sessionId);
   const d = db();
-  const now = Date.now();
-  if (takeSeq(cow, seq)) walk(cow, x, z, now);
-  save(cow);
-
-  weatherOf(cow.room, now); // settle any storm before validating a stationary claim
-  d.exec("begin immediate");
-  try {
-    const result = award(d, cow, now, kind, item);
-    d.exec("commit"); return result;
-  } catch (error) {
-    d.exec("rollback"); throw error;
-  }
-}
-function award(d: DatabaseSync, cow: Cow, now: number, kind: Kind, item: unknown) {
+  const checked = checkCow(cow, seq, x, z, life), now = checked.now;
+  if (checked.event.home) return { ...view(checked), awarded: 0 };
+  if (!checked.fresh) throw new Refusal(409, 'stale claim');
+  if (memorial(cow.room, cow)) throw new Refusal(409, 'quiet ground');
   const { room, name } = cow;
   const last = d.prepare("select at from cooldowns where room = ? and name = ? and kind = ?").get(room, name, kind) as
     | { at: number }
@@ -387,7 +451,8 @@ function award(d: DatabaseSync, cow: Cow, now: number, kind: Kind, item: unknown
     const changes = localChanges(d, room, cow.x, cow.z, now);
     if (typeof item !== "string" || !repairChange(d, room, w, cow, item, activeBales(w, changes))) throw new Refusal(409, "no broken bridge in reach");
   }
-  if (kind === "hay" || kind === "forage") {
+  const edible = kind === "hay" || kind === "forage";
+  if (edible) {
     let food: Food | undefined, ready = now + BALE_RESPAWN_MS, aftermath = false;
     if (kind === "forage" && typeof item === "string" && item.startsWith("storm-")) {
       const { e, scale } = weatherOf(room, now);
@@ -398,7 +463,7 @@ function award(d: DatabaseSync, cow: Cow, now: number, kind: Kind, item: unknown
       if (p) { food = p; pts = PATCHES[p.i].pts; }
     } else if (typeof item === "number" && Number.isInteger(item)) food = hayOf(w)[item];
     if (!food) throw new Refusal(409, "no food there");
-    if (Math.hypot(food.x - cow.x, food.z - cow.z) > EAT_RANGE) throw new Refusal(409, "too far from the food");
+    if (Math.hypot(food.x - cow.x, food.z - cow.z) > EAT_RANGE + rangeBonus(checked.s.run)) throw new Refusal(409, "too far from the food");
     if (!harvest(d, room, food, now, ready, aftermath)) throw new Refusal(409, "already picked or burned");
   }
   if (kind === "brush" && Math.hypot(cow.x - BRUSH.x, cow.z - BRUSH.z) > BRUSH_RANGE)
@@ -427,7 +492,8 @@ function award(d: DatabaseSync, cow: Cow, now: number, kind: Kind, item: unknown
   d.prepare(
     "insert into scores values (?, ?, ?) on conflict do update set pts = pts + excluded.pts",
   ).run(room, name, pts);
-  return { awarded: pts, pts: ptsOf(room, name), ...foodOf(now, room, cow), ...(calf ? { calf } : {}) };
+  if (edible) { grazeOnFood(checked.s, pts, now); storeGrazing(d, cow, checked.s); }
+  return { ...view(checked), awarded: pts, ...foodOf(now, room, cow), ...(calf ? { calf } : {}) };
 }
 
 export function board(roomIn: unknown, sessionId?: unknown) {
@@ -486,6 +552,11 @@ function bisonOf(room: string, now: number): Seg {
   const before = !stored || invalid ? spawnBison(world, now) : stored;
   checkedObstacles.set(land, world.obstacles);
   const seg = stepBison(world, before, now, cowsOnline(room, now));
+  if (invalid && stored) {
+    const canceled = stored.charge ?? (stored.mode === 'charge' ? stored : null);
+    if (canceled) d.prepare('delete from bison_charges where room=? and t0=?').run(room, canceled.t0);
+  }
+  if (seg !== before && seg.mode === 'snort' && seg.charge) rememberCharge(d, room, seg.charge);
   if (!stored || seg !== stored) d.prepare("insert into bison values (?, ?) on conflict do update set seg = excluded.seg").run(room, JSON.stringify(seg));
   return seg;
 }
