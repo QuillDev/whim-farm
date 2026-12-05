@@ -1248,19 +1248,37 @@ renderBoard(); loadBoard();
 
 // ---------- loop ----------
 const minimap = document.getElementById('minimap'), mapInk = minimap.getContext('2d');
+const mapBg = document.createElement('canvas');
+mapBg.width = minimap.width; mapBg.height = minimap.height;
+const mapBgInk = mapBg.getContext('2d');
+let mapBgX = Infinity, mapBgZ = Infinity, mapBgOverlay = -1;
+let mapLastX = Infinity, mapLastZ = Infinity, mapLastYaw = Infinity, mapLastStorm = '', mapLastOverlay = -1, mapLastFull = -Infinity;
 const zoneName = document.getElementById('zone-name');
 let currentZone;
-function drawMinimap() {
-  const zone = world.biomeAt(player.pos.x, player.pos.z);
+function drawMinimap(now = performance.now()) {
+  const px = player.pos.x, pz = player.pos.z, pyaw = player.yaw;
+  const sKey = storm ? `${storm.slot}:${storm.stage}:${sand ? 1 : 0}` : '';
+  const moved = Math.hypot(px - mapLastX, pz - mapLastZ) > 0.25;
+  const turned = Math.abs(pyaw - mapLastYaw) > 0.02;
+  if (!moved && !turned && sKey === mapLastStorm && overlayVersion === mapLastOverlay && now - mapLastFull < 1000) return;
+  mapLastX = px; mapLastZ = pz; mapLastYaw = pyaw; mapLastStorm = sKey; mapLastOverlay = overlayVersion; mapLastFull = now;
+
+  const zone = world.biomeAt(px, pz);
   if (zone.id !== currentZone) {
     if (playing) toast(zone.name, 1500);
     currentZone = zone.id;
   }
   const g = mapInk, size = minimap.width, k = size / (phone ? 144 : 208);
-  const X = x => size/2+(x-player.pos.x)*k, Y=z=>size/2+(z-player.pos.z)*k;
+  const X = x => size/2+(x-px)*k, Y=z=>size/2+(z-pz)*k;
+  if (Math.hypot(px - mapBgX, pz - mapBgZ) > 2.0 || mapBgOverlay !== overlayVersion) {
+    mapBgX = px; mapBgZ = pz; mapBgOverlay = overlayVersion;
+    const bgX = x => size/2+(x-mapBgX)*k, bgY = z => size/2+(z-mapBgZ)*k;
+    mapBgInk.fillStyle = '#3f86a8'; mapBgInk.fillRect(0, 0, size, size);
+    drawTerrain(mapBgInk, bgX, bgY, k, fences, false, world, changes, closed);
+    mapBgInk.fillStyle = '#784237'; mapBgInk.fillRect(bgX(BARN.x - BARN.w / 2), bgY(BARN.z - BARN.d / 2), BARN.w * k, BARN.d * k);
+  }
   g.fillStyle = '#3f86a8'; g.fillRect(0, 0, size, size);
-  drawTerrain(g, X, Y, k, fences, false, world,changes,closed);
-  g.fillStyle = '#784237'; g.fillRect(X(BARN.x - BARN.w / 2), Y(BARN.z - BARN.d / 2), BARN.w * k, BARN.d * k);
+  g.drawImage(mapBg, (mapBgX - px) * k, (mapBgZ - pz) * k);
   for (const item of forage.values()) if (item.visible) {
     g.beginPath(); g.arc(X(item.position.x), Y(item.position.z), 5, 0, Math.PI * 2);
     g.fillStyle = foodColor(item.userData.zone); g.fill(); g.strokeStyle = '#fffdf7'; g.lineWidth = 2; g.stroke();
@@ -1268,7 +1286,7 @@ function drawMinimap() {
   for (const c of calves.values()) { if(!c.visible)continue; g.beginPath(); g.arc(X(c.position.x), Y(c.position.z), 2.5, 0, Math.PI * 2); g.fillStyle = '#fbfbf7'; g.fill(); g.strokeStyle = '#2b2a28'; g.lineWidth = 1; g.stroke(); }
   paintWeather(g,X,Y,k,world,storm); markTrail(g,X,Y,k);
   if (sand) { g.fillStyle = '#d7bb8ee8'; g.fillRect(0,0,size,size); }
-  g.save(); g.translate(size/2, size/2); g.rotate(-player.yaw);
+  g.save(); g.translate(size/2, size/2); g.rotate(-pyaw);
   g.beginPath(); g.moveTo(0, -9); g.lineTo(6, 6); g.lineTo(0, 3); g.lineTo(-6, 6); g.closePath();
   g.fillStyle = '#ffd6de'; g.fill(); g.strokeStyle = '#2b2a28'; g.stroke(); g.restore();
 }
@@ -1279,7 +1297,7 @@ const fwd = new THREE.Vector3(), right = new THREE.Vector3(), step = new THREE.V
 // Hidden for this pass only: visibility in the simulation (notably hay) never changes.
 const frustum=new THREE.Frustum(), projection=new THREE.Matrix4(), sphere=new THREE.Sphere();
 const cameraWorld = new THREE.Vector3();
-const visibleDraws=[], skipped=[];
+const visibleDraws=[], skipped=[], walkStack=[], drawPool=[];
 function updateFrustum() {
   const ox = -Math.round(camera.position.x / 256) * 256, oz = -Math.round(camera.position.z / 256) * 256;
   if (scene.position.x !== ox || scene.position.z !== oz) {
@@ -1293,54 +1311,92 @@ function updateFrustum() {
   frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem);
 }
 function drawBudgeted() {
-  visibleDraws.length=skipped.length=0;
-  scene.traverseVisible(o=>{
-    if(!o.isMesh && !o.isSprite) return;
-    if(o.isSprite) {
-      sphere.center.setFromMatrixPosition(o.matrixWorld);
-      sphere.radius=.75*o.matrixWorld.getMaxScaleOnAxis();
+  visibleDraws.length = skipped.length = 0;
+  walkStack.length = 0;
+  walkStack.push(scene);
+  let totalCalls = 0, totalTris = 0, poolIdx = 0;
+  while (walkStack.length) {
+    const o = walkStack.pop();
+    if (!o.visible) continue;
+    const ch = o.children;
+    for (let i = ch.length - 1; i >= 0; i--) walkStack.push(ch[i]);
+    if (!o.isMesh && !o.isSprite) continue;
+    let d = 0;
+    if (o !== sky && o.parent !== snout) {
+      if (o.isSprite) {
+        sphere.center.setFromMatrixPosition(o.matrixWorld);
+        sphere.radius = .75 * o.matrixWorld.getMaxScaleOnAxis();
+      } else {
+        const owner = o.isInstancedMesh ? o : o.geometry;
+        if (!owner.boundingSphere) owner.computeBoundingSphere();
+        sphere.copy(owner.boundingSphere).applyMatrix4(o.matrixWorld);
+      }
+      d = Math.max(0, cameraWorld.distanceTo(sphere.center) - sphere.radius);
+      if (d > range) { skipped.push(o); continue; }
+      if (o.frustumCulled && !frustum.intersectsSphere(sphere)) continue;
+    }
+    const geo = o.geometry, mat0 = o.material;
+    let n = 0, cost = 0;
+    if (!Array.isArray(mat0)) {
+      if (mat0?.visible) {
+        const passes = mat0.transparent && mat0.side === THREE.DoubleSide && !mat0.forceSinglePass ? 2 : 1;
+        const count = o.isSprite ? 2 : Math.min(geo.drawRange.count, geo.index?.count ?? geo.attributes.position.count) / 3;
+        const instances = o.isInstancedMesh ? o.count : geo.isInstancedBufferGeometry ? geo.instanceCount : 1;
+        n = passes; cost = passes * count * instances;
+      }
     } else {
-      const owner=o.isInstancedMesh?o:o.geometry;
-      if(!owner.boundingSphere)owner.computeBoundingSphere();
-      sphere.copy(owner.boundingSphere).applyMatrix4(o.matrixWorld);
+      for (let j = 0; j < geo.groups.length; j++) {
+        const group = geo.groups[j], m = mat0[group.materialIndex ?? 0];
+        if (!m?.visible) continue;
+        const passes = m.transparent && m.side === THREE.DoubleSide && !m.forceSinglePass ? 2 : 1;
+        const instances = o.isInstancedMesh ? o.count : geo.isInstancedBufferGeometry ? geo.instanceCount : 1;
+        n += passes; cost += passes * (group.count / 3) * instances;
+      }
     }
-    const d=Math.max(0,cameraWorld.distanceTo(sphere.center)-sphere.radius);
-    if(d>range || !frustum.intersectsSphere(sphere) || (o.userData.grass && d>(detail===0?9:20))) { skipped.push(o);return; }
-    const geo=o.geometry, mats=Array.isArray(o.material)?o.material:[o.material];
-    let n=0,cost=0;
-    for(let j=0;j<(Array.isArray(o.material)?geo.groups.length:1);j++) {
-      const group=Array.isArray(o.material)?geo.groups[j]:null, m=mats[group?.materialIndex??0]; if(!m?.visible) continue;
-      const passes=m.transparent && m.side===THREE.DoubleSide && !m.forceSinglePass ? 2:1;
-      const count=group?.count??Math.min(geo.drawRange.count,geo.index?.count??geo.attributes.position.count);
-      const instances=o.isInstancedMesh?o.count:geo.isInstancedBufferGeometry?geo.instanceCount:1;
-      n+=passes; cost+=passes*(o.isSprite?2:count/3)*instances;
-    }
-    const rank=o===sky || o.parent===snout ? -1 : (o.userData.rank??2);
-    visibleDraws.push({o,rank,d,n,cost});
-  });
-  visibleDraws.sort((a,b)=>a.rank-b.rank || a.d-b.d);
-  let usedCalls=0,usedTriangles=0;
-  for(const {o,n,cost} of visibleDraws) {
-    if(usedCalls+n>cap.calls || usedTriangles+cost>cap.triangles) skipped.push(o);
-    else {usedCalls+=n;usedTriangles+=cost;}
+    totalCalls += n; totalTris += cost;
+    let entry = drawPool[poolIdx++];
+    if (!entry) entry = drawPool[poolIdx - 1] = { o: null, rank: 0, d: 0, n: 0, cost: 0 };
+    entry.o = o;
+    entry.rank = (o === sky || o.parent === snout) ? -1 : (o.userData.rank ?? 2);
+    entry.d = d; entry.n = n; entry.cost = cost;
+    visibleDraws.push(entry);
   }
-  for(const o of skipped)o.visible=false;
+  if (totalCalls > cap.calls || totalTris > cap.triangles) {
+    visibleDraws.sort((a, b) => a.rank - b.rank || a.d - b.d);
+    let usedCalls = 0, usedTriangles = 0;
+    for (let i = 0; i < visibleDraws.length; i++) {
+      const e = visibleDraws[i];
+      if (usedCalls + e.n > cap.calls || usedTriangles + e.cost > cap.triangles) skipped.push(e.o);
+      else { usedCalls += e.n; usedTriangles += e.cost; }
+    }
+  }
+  for (let i = 0; i < skipped.length; i++) skipped[i].visible = false;
   try {renderer.info.reset(); renderer.render(scene,camera); calls=renderer.info.render.calls; triangles=renderer.info.render.triangles;}
-  finally {for(const o of skipped)o.visible=true;}
+  finally { for (let i = 0; i < skipped.length; i++) skipped[i].visible = true; }
 }
+let lastStormCheck = -Infinity, lastStormAnchor = null, lastBioX = Infinity, lastBioZ = Infinity, lastWeatherLabel = '', herdAccum = 0;
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  const now = performance.now();
 
-  adjustDetail(performance.now());
-  storm = stormAt(world, serverNow(), stormScale, stormAnchor ?? SPAWN);
+  adjustDetail(now);
+  const anchor = stormAnchor ?? SPAWN;
+  if (now - lastStormCheck >= 250 || anchor !== lastStormAnchor) {
+    lastStormCheck = now; lastStormAnchor = anchor;
+    storm = stormAt(world, serverNow(), stormScale, anchor);
+  }
   const weatherLabel = storm ? ' · ' + storm.kind + (storm.stage === 'active' ? '' : ' ' + storm.stage) : '';
-  const caption = world.biomeAt(player.pos.x,player.pos.z).name + weatherLabel;
-  if (zoneName.textContent !== caption) zoneName.textContent = caption;
-  sand = updateWeather(storm,player.pos.x,player.pos.z,serverNow()/1000,range);
+  const bxCell = Math.floor(player.pos.x * 0.5), bzCell = Math.floor(player.pos.z * 0.5);
+  if (bxCell !== lastBioX || bzCell !== lastBioZ || weatherLabel !== lastWeatherLabel) {
+    lastBioX = bxCell; lastBioZ = bzCell; lastWeatherLabel = weatherLabel;
+    const caption = world.biomeAt(player.pos.x, player.pos.z).name + weatherLabel;
+    if (zoneName.textContent !== caption) zoneName.textContent = caption;
+  }
+  sand = updateWeather(storm, player.pos.x, player.pos.z, serverNow() / 1000, range);
   const frameX = player.pos.x, frameZ = player.pos.z;
   // walk
   let mx = 0, mz = 0;
-  const stunned = performance.now() < knock.stunUntil;
+  const stunned = now < knock.stunUntil;
   if (playing && !player.eating && !stunned && !grazing.blocked) {
     if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
     if (keys.has('KeyS') || keys.has('ArrowDown')) mz -= 1;
@@ -1396,15 +1452,22 @@ function frame() {
   camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.012);
   snout.position.y = -0.5 + Math.sin(player.bob) * 0.015;
 
-  // herd wanders
+  // herd wanders (throttle when player is far outside the pasture)
+  const nearPasture = Math.hypot(player.pos.x, player.pos.z) <= range + FENCE + 16;
+  herdAccum += dt;
+  const stepHerd = nearPasture || herdAccum >= 0.2;
+  const hdt = nearPasture ? dt : herdAccum;
+  if (stepHerd) herdAccum = 0;
   for (const c of herd) {
+    if (c.visible !== nearPasture) c.visible = nearPasture;
+    if (!stepHerd) continue;
     const u = c.userData;
-    if (u.mooT > 0 && (u.mooT -= dt) <= 0) u.sprite.material.map = u.nameTex;
-    u.tail.rotation.z = Math.sin(t * 2 + u.phase) * 0.3;
+    if (u.mooT > 0 && (u.mooT -= hdt) <= 0) u.sprite.material.map = u.nameTex;
+    if (nearPasture) u.tail.rotation.z = Math.sin(t * 2 + u.phase) * 0.3;
     if (!u.target) {
-      if ((u.wait -= dt) <= 0) { do u.target = randomSpot(); while (blocked(u.target.x, u.target.z, 2.5)); u.chk = null; }
-      u.head.position.y = 1.35 + Math.sin(t * 1.5 + u.phase) * 0.05; // grazing
-      if (Math.random() < dt * 0.02) cowMoo(c, 0.06);
+      if ((u.wait -= hdt) <= 0) { do u.target = randomSpot(); while (blocked(u.target.x, u.target.z, 2.5)); u.chk = null; }
+      if (nearPasture) u.head.position.y = 1.35 + Math.sin(t * 1.5 + u.phase) * 0.05; // grazing
+      if (nearPasture && Math.random() < hdt * 0.02) cowMoo(c, 0.06);
       continue;
     }
     const dx = u.target.x - c.position.x, dz = u.target.z - c.position.z, d = Math.hypot(dx, dz);
@@ -1427,12 +1490,14 @@ function frame() {
     }
     const want = Math.atan2(dx, dz);
     let diff = want - c.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-    c.rotation.y += diff * Math.min(1, dt * 2);
-    walkTo(c.position,c.position.x+Math.sin(c.rotation.y)*u.speed*dt,c.position.z+Math.cos(c.rotation.y)*u.speed*dt,1.2);
-    const pdx = c.position.x - player.pos.x, pdz = c.position.z - player.pos.z, pd = Math.hypot(pdx, pdz);
-    if (pd < 1.6 && pd > 0.001) { walkTo(c.position,c.position.x+pdx/pd*(1.6-pd),c.position.z+pdz/pd*(1.6-pd),1.2); }
-    u.head.position.y = 1.55;
-    c.position.y = world.groundY(c.position.x,c.position.z)+Math.abs(Math.sin(t * (storm?.stage === 'warning' ? 13 : 6) + u.phase)) * (storm?.stage === 'warning' ? .18 : .04);
+    c.rotation.y += diff * Math.min(1, hdt * 2);
+    walkTo(c.position,c.position.x+Math.sin(c.rotation.y)*u.speed*hdt,c.position.z+Math.cos(c.rotation.y)*u.speed*hdt,1.2);
+    if (nearPasture) {
+      const pdx = c.position.x - player.pos.x, pdz = c.position.z - player.pos.z, pd = Math.hypot(pdx, pdz);
+      if (pd < 1.6 && pd > 0.001) { walkTo(c.position,c.position.x+pdx/pd*(1.6-pd),c.position.z+pdz/pd*(1.6-pd),1.2); }
+      u.head.position.y = 1.55;
+      c.position.y = world.groundY(c.position.x,c.position.z)+Math.abs(Math.sin(t * (storm?.stage === 'warning' ? 13 : 6) + u.phase)) * (storm?.stage === 'warning' ? .18 : .04);
+    }
   }
 
   // calves: every page works out the same spot from the farm's clock and where the farm last saw her dam
@@ -1544,23 +1609,23 @@ function frame() {
 
   syncBaleInstances();
   camera.position.set(allowed.x, world.groundY(allowed.x, allowed.z) + EYE - dip * 0.6 + Math.sin(player.bob) * 0.05, allowed.z);
-  if(performance.now()-lastMap>=200){
-    lastMap=performance.now(); drawMinimap();
-    if(playing){const text=trail.update(player.pos,closed,activeBales); if(text!==trailText){trailText=text;renderHud();}}
+  if (now - lastMap >= 200) {
+    lastMap = now; drawMinimap(now);
+    if (playing) { const text = trail.update(player.pos, closed, activeBales); if (text !== trailText) { trailText = text; renderHud(); } }
   }
   grazing.position(allowed.x, allowed.z);
-  if (performance.now() - (net.lastPush ?? 0) > 100) { net.lastPush = performance.now(); net.pushState(); }
+  if (now - (net.lastPush ?? 0) > 100) { net.lastPush = now; net.pushState(); }
   // tell the server where we are once a second; it only pays for things a cow could have walked to
   // twice as often while BISON1 is close, so her snort shows up quickly on every page
   const bisonNear = bison.seg && Math.hypot(bison.x - player.pos.x, bison.z - player.pos.z) < 25;
-  if (playing && session && performance.now() - lastReport > (bisonNear ? 500 : 1000)) {
-    lastReport = performance.now();
+  if (playing && session && now - lastReport > (bisonNear ? 500 : 1000)) {
+    lastReport = now;
     report('move').catch(e => { if (e.status === 404) { session = null; startSession().catch(() => {}); } });
   }
   // whole herd at the brush (2+ cows online, all within 6m): +10, once a minute
-  if (playing && net.peers.size >= 1 && performance.now() - lastHerdUp > 60000) {
+  if (playing && net.peers.size >= 1 && now - lastHerdUp > 60000) {
     const near = (x, z) => Math.hypot(x - BRUSH.x, z - BRUSH.z) < 6;
-    if (near(player.pos.x, player.pos.z) && [...net.peers.values()].every(p => near(p.x, p.z))) { lastHerdUp = performance.now(); award('herd', 'herd up at the brush!').then(d => { if (d?.calf) { syncCalves([d.calf, ...calfList]); toast(`${d.calf.name} is born. leased dam, so the lessor owns her.`, 4000); } }); }
+    if (near(player.pos.x, player.pos.z) && [...net.peers.values()].every(p => near(p.x, p.z))) { lastHerdUp = now; award('herd', 'herd up at the brush!').then(d => { if (d?.calf) { syncCalves([d.calf, ...calfList]); toast(`${d.calf.name} is born. leased dam, so the lessor owns her.`, 4000); } }); }
   }
 
   if (cloudInst) {
@@ -1573,9 +1638,9 @@ function frame() {
     cloudInst.instanceMatrix.needsUpdate = true;
   }
   tickWater(t);
-  if (Math.hypot(allowed.x - world.seaCow.x, allowed.z - world.seaCow.z) < range + world.seaCow.r + 16) {
-    seaCow.userData.update(performance.now() / 1000, t);
-  }
+  const seaCowNear = Math.hypot(allowed.x - world.seaCow.x, allowed.z - world.seaCow.z) < range + world.seaCow.r + 16;
+  seaCow.visible = seaCowNear;
+  if (seaCowNear) seaCow.userData.update(now / 1000, t);
 
   if(flat) renderer.render(scene,camera);
   else { updateFrustum(); chunks=streamChunks(allowed.x,allowed.z,range,detail,changes,closed,overlayVersion,frustum); drawBudgeted(); }
