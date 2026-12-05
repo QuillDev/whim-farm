@@ -1220,9 +1220,7 @@ const fwd = new THREE.Vector3(), right = new THREE.Vector3(), step = new THREE.V
 const frustum=new THREE.Frustum(), projection=new THREE.Matrix4(), sphere=new THREE.Sphere();
 const cameraWorld = new THREE.Vector3();
 const visibleDraws=[], skipped=[];
-function drawBudgeted() {
-  // Rebase GPU coordinates on a coarse 256m grid so coordinates stay small far from spawn
-  // without mutating scene.position every frame (which caused stale modelViewMatrix caching in r184).
+function updateFrustum() {
   const ox = -Math.round(camera.position.x / 256) * 256, oz = -Math.round(camera.position.z / 256) * 256;
   if (scene.position.x !== ox || scene.position.z !== oz) {
     scene.position.set(ox, 0, oz);
@@ -1230,8 +1228,11 @@ function drawBudgeted() {
   } else {
     scene.updateMatrixWorld();
   }
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
   cameraWorld.setFromMatrixPosition(camera.matrixWorld);
-  frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse),camera.coordinateSystem);
+  frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem);
+}
+function drawBudgeted() {
   visibleDraws.length=skipped.length=0;
   scene.traverseVisible(o=>{
     if(!o.isMesh && !o.isSprite) return;
@@ -1507,7 +1508,7 @@ function frame() {
   seaCow.userData.update(performance.now() / 1000, t);
 
   if(flat) renderer.render(scene,camera);
-  else { chunks=streamChunks(allowed.x,allowed.z,range,detail,changes,closed,overlayVersion); drawBudgeted(); }
+  else { updateFrustum(); chunks=streamChunks(allowed.x,allowed.z,range,detail,changes,closed,overlayVersion,frustum); drawBudgeted(); }
   nextFrame();
 }
 // hidden tabs (headless bot browsers report hidden) never fire animation frames and throttle page timers to 1/s,
