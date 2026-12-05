@@ -55,7 +55,7 @@ function contact(charge: Seg, a: Spot, b: Spot, from: number, now: number) {
   const split = Math.max(lo, Math.min(walkStart, hi));
   return overlaps(lo, split) || overlaps(split, hi);
 }
-type Exposure = { slot: number; kind: string; until: number };
+type Exposure = { slot: number; kind: string; starts: number; until: number };
 export function settleDamage(db: DatabaseSync, room: string, s: State, a: Spot, b: Spot, now: number,
   safe: boolean, exposure: Exposure | null) {
   let cause: string | undefined;
@@ -80,7 +80,11 @@ export function settleDamage(db: DatabaseSync, room: string, s: State, a: Spot, 
     }
   }
   if (!exposure || safe) s.storm = null;
-  else if (s.storm?.slot !== exposure.slot) s.storm = { ...exposure, next: now + 6000, pulses: 0 };
+  else {
+    const first = Math.max(now, exposure.starts) + 6000;
+    if (s.storm?.slot !== exposure.slot) s.storm = { ...exposure, next: first, pulses: 0 };
+    else if (exposure.starts > now) s.storm.next = first;
+  }
   s.checked = now;
   if (s.hp > 0) return cause ? { cause } : {};
   s.life++; s.deathCause = cause!; s.run = s.storm = null; s.hp = MAX_HP;

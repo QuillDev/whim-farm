@@ -346,9 +346,12 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   const clamped = !opening && fresh && !wrongLife ? walk(cow, x, z, now) : false;
   const safe = atDoor(cow) || Math.hypot(cow.x - SPAWN.x, cow.z - SPAWN.z) < 7 ||
     Math.hypot(cow.x - BRUSH.x, cow.z - BRUSH.z) < 7 || memorial(cow.room, cow);
-  const { e } = weatherOf(cow.room, now);
-  const exposure = e?.stage === 'active' && inStorm(worldFor(cow.room), e, cow.x, cow.z)
-    ? { slot: e.slot, kind: e.kind, until: e.start + 180000 / stormScaleOf(cow.room) } : null;
+  const { e, scale } = weatherOf(cow.room, now);
+  // A cow who stays at the warned site is exposed even if her next report
+  // arrives after the storm. Wildfire spreads from 4m to 27m during activity.
+  const exposure = e && e.stage !== 'aftermath' && inStorm(worldFor(cow.room), e, cow.x, cow.z)
+    ? { slot: e.slot, kind: e.kind, until: e.start + 180000 / scale,
+      starts: e.start + (60000 + (e.kind === 'wildfire' ? 5000 * Math.max(0, Math.hypot(cow.x-e.x,cow.z-e.z)-4) : 0)) / scale } : null;
   save(cow);
   const bison = bisonOf(cow.room, now);
   const damage = settleDamage(d, cow.room, s, before, cow, now, safe, exposure);

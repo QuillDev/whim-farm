@@ -535,15 +535,20 @@ test('active disasters take hearts on exposure; death returns only this cow to t
     assert.equal(bite.body.awarded, 2);
     let future = Date.now() + 300000, e = stormAt(c.world, future);
     while (e?.stage !== 'warning') { future += 1000; e = stormAt(c.world, future); }
+    if (i === 0) await c.travelTo(e.x,e.z);
     tick(future - Date.now());
-    const warning = await c.report();
+    const warning = i === 0 ? await other.report() : await c.report();
     e = stormAt(c.world, Date.now(), warning.stormScale, warning.stormAnchor)!;
     assert.equal(e.stage, 'warning');
     await c.travelTo(e.x, e.z);
-    tick(Math.max(0, Math.ceil(e.start + 60000 - Date.now()) + 1));
+    if (i === 0) {
+      assert.equal((await c.report()).storm.stage, 'warning');
+      tick(e.start + 181000 - Date.now()); // no report while the storm was active
+    } else tick(Math.max(0, Math.ceil(e.start + 60000 - Date.now()) + 1));
     const entry = await report(c, life); // BISON1 may already have hit her on the trail
-    assert.equal(entry.life, life);
-    if (entry.health === 3) {
+    if (i === 0) assert.equal(entry.life, life+1);
+    else assert.equal(entry.life, life);
+    if (entry.health === 3 && i > 0) {
       tick(6000);
       const hurt = await report(c, life);
       assert.deepEqual([hurt.health, hurt.cause], [entry.health-1, e.kind]);
@@ -567,4 +572,16 @@ test('active disasters take hearts on exposure; death returns only this cow to t
   assert.deepEqual([calm.health, calm.grazing], [3, null]);
   assert.equal((await c.act('moo')).status, 409);
   assert.deepEqual(await boardOf(room), [{ name: 'storm rider', pts: calm.pts }, { name: 'quiet cow', pts: 0 }]);
+});
+
+test('taking the same food magnet twice extends reach without multiplying food points', async () => {
+  const { begin, feed, need, pick, rangeBonus, bonus } = await import('../lib/grazing.mjs');
+  const run = begin('grazing-5', Date.now()); // this picker offers the magnet at both levels
+  for (const level of [1, 2]) {
+    const before = rangeBonus(run);
+    while (run.xp < need(level)) feed(run, 2);
+    assert.ok(pick(run, 'magnet', level));
+    assert.ok(rangeBonus(run) > before);
+  }
+  assert.equal(bonus(run, true), 18);
 });
