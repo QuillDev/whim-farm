@@ -54,6 +54,9 @@
       <li><kbd>E</kbd> eat</li>
       <li><kbd>space</kbd> moo</li>
     </ul>
+    <label class="view">view distance
+      <select id="view"><option value="auto">auto</option><option value="near">near</option><option value="normal">normal</option><option value="far">far</option></select>
+    </label>
     <ul class="keys touch" aria-label="controls">
       <li><kbd>stick</kbd> walk</li>
       <li><kbd>drag</kbd> look</li>
@@ -78,7 +81,7 @@
           <p>eat hay or forage to start a build. three hay bales earn your first pick. choose a buff, then keep grazing to level it up. bank your cargo at the barn door.</p>
           <h2>BISON1</h2>
           <p>cow1's cousin. if she snorts, her charge lane lights up on the ground. trot out of it <span class="desk">(shift)</span><span class="touch">(hold trot)</span>. charges and storms hurt. at zero health you wake at the barn without your buffs. your points stay. spawn and the sea cow memorial are safe.</p>
-          <p class="desk">arrows walk too, m moos, and you can drag to look.</p>
+          <p class="desk">arrows walk too, m moos, v changes view distance, and you can drag to look.</p>
         </div>
       </div>
     </details>
@@ -356,7 +359,11 @@ function makeMapRenderer() {
   return r;
 }
 const phone = isTouch || innerWidth < 640;
-const cap = Object.freeze({calls:phone?110:180, triangles:phone?52000:110000, distance:phone?80:128});
+// view distance is the player's to set. auto starts at normal and backs off when frames get slow.
+const VIEW_KEY = 'whimfarm-view', VIEWS = { auto: 1, near: .65, normal: 1, far: 1.6 };
+let view = VIEWS[localStorage.getItem(VIEW_KEY)] ? localStorage.getItem(VIEW_KEY) : 'auto';
+const capFor = k => Object.freeze({calls:Math.round((phone?110:180)*k*k), triangles:Math.round((phone?70000:150000)*k*k), distance:Math.round((phone?80:128)*k)});
+let cap = capFor(VIEWS[view]);
 let detail = 2, range = cap.distance, fps = 60, calls = 0, triangles = 0, chunks = 0;
 let sampleTime = performance.now(), sampleFrames = 0, goodSamples = 0;
 function adjustDetail(now) {
@@ -364,11 +371,18 @@ function adjustDetail(now) {
   if(now - sampleTime < 1100) return;
   fps = sampleFrames*1000/(now-sampleTime); sampleTime=now; sampleFrames=0;
   goodSamples = fps > 52 ? goodSamples+1 : 0;
-  const next = fps<29 ? Math.max(0,detail-1) : goodSamples>=5 ? Math.min(2,detail+1) : detail;
+  const next = view!=='auto' ? 2 : fps<29 ? Math.max(0,detail-1) : goodSamples>=5 ? Math.min(2,detail+1) : detail;
   if(next===detail || document.hidden) return;
+  setDetail(next);
+}
+function setDetail(next) {
   detail=next; goodSamples=0; range=Math.round(cap.distance*[.65,.8,1][detail]);
   renderer.setPixelRatio(Math.min(devicePixelRatio, phone?1:1.5)*[.64,.82,1][detail]);
   camera.far=range; camera.updateProjectionMatrix();
+}
+function setView(next) {
+  view=next; localStorage.setItem(VIEW_KEY,view); cap=capFor(VIEWS[view]); viewPick.value=view;
+  if(!flat) setDetail(2);
 }
 renderer.setPixelRatio(Math.min(devicePixelRatio,phone?1:1.5));
 renderer.setSize(innerWidth, innerHeight);
@@ -852,9 +866,12 @@ const keys = new Set();
 const overlay = document.getElementById('overlay');
 let playing = false, locked = false;
 const grazing = grazingUI(body => report('graze', body), toast);
+const viewPick = document.getElementById('view');
+viewPick.value = view; viewPick.addEventListener('change', () => setView(viewPick.value));
 addEventListener('keydown', e => {
   if (!playing || grazing.blocked) return;
   if (e.code === 'KeyB' && !e.repeat) grazing.bankKey();
+  if (e.code === 'KeyV' && !e.repeat && !flat) { const all = Object.keys(VIEWS); setView(all[(all.indexOf(view) + 1) % all.length]); toast('view distance: ' + view, 1500); }
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
   keys.add(e.code);
   if ((e.code === 'Space' || e.code === 'KeyM') && !e.repeat) moo();

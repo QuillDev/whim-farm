@@ -364,10 +364,9 @@ export function addBiomes(scene, label, world, art) {
       sea.userData.rank = 0;
       group.add(sea);
     }
-    if (lod <= 1) {
-      for (const id of Object.keys(prototypes)) {
-        batch(prototypes[id], shade, ch.objects.filter(s => s.zone === id).map(p => [p.x, world.groundY(p.x, p.z) - .06, p.z, p.size, p.x]), 2);
-      }
+    // trees and rocks stand as far as the ground does, so they fade in with the fog instead of popping
+    for (const id of Object.keys(prototypes)) {
+      batch(prototypes[id], shade, ch.objects.filter(s => s.zone === id).map(p => [p.x, world.groundY(p.x, p.z) - .06, p.z, p.size, p.x]), 2);
     }
     for (const s of ch.sites) {
       if (s.memorial || lod > 1 || (s.guide && lod !== 0)) continue;
