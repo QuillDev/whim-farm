@@ -3,7 +3,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { travel } from "../lib/world.mjs";
+import { calfAt } from "../lib/calves.mjs";
+import { BARN, EDGE, SEA_COW, fences, travel } from "../lib/world.mjs";
 
 process.env.WHIM_FARM_DB = join(mkdtempSync(join(tmpdir(), "whim-farm-")), "test.db");
 const { POST: session } = await import("../app/api/session/route.ts");
@@ -302,4 +303,47 @@ test("a calf can't be claimed without a herd at the brush", async () => {
   assert.equal((await lone.act("herd")).status, 409);
   assert.equal((await lone.act("calf")).status, 400);
   assert.deepEqual((await post(move, { session: lone.session, seq: ++lone.seq, x: lone.x, z: lone.z })).body.calves, []);
+});
+
+test("a calf keeps by her dam while she's online, the same spot for every cow, and never in water or walls", async () => {
+  const dam = await cow("calf-walk-dam", "test-calf-walk");
+  const pal = await cow("calf-walk-pal", "test-calf-walk");
+  await dam.walkTo(BRUSH.x, BRUSH.z + 2);
+  await pal.walkTo(BRUSH.x + 2, BRUSH.z + 3);
+  assert.equal((await dam.act("herd")).body.calf.name, "CALF1");
+  const seen = async (c: typeof dam) => (await post(move, { session: c.session, seq: ++c.seq, x: c.x, z: c.z })).body.calves[0];
+
+  // the dam walks off across the pasture; at each stop both cows' pages put the calf in the same place, close to her
+  for (const [x, z] of [[0, 0], [20, 30], [-40, 10], [-18, -22]]) {
+    await dam.walkTo(x, z);
+    const [a, b] = [await seen(dam), await seen(pal)];
+    const now = Date.now();
+    assert.deepEqual(calfAt(a, now), calfAt(b, now));
+    for (let s = 0; s < 60; s += 3) {
+      const p = calfAt(a, now + s * 1000);
+      assert.ok(Math.hypot(p.x - dam.x, p.z - dam.z) < 4, `calf ${p.x},${p.z} strayed from her dam at ${x},${z}`);
+    }
+  }
+
+  // she doesn't stand still: over a minute she moves around
+  const c = await seen(pal);
+  const spots = [0, 20_000, 40_000].map((s) => calfAt(c, Date.now() + s));
+  assert.ok(spots.some((p) => Math.hypot(p.x - spots[0].x, p.z - spots[0].z) > 0.5));
+
+  // with her dam gone she grazes near where she was born; anywhere she goes, she's clear of water, the barn and fences
+  tick(15_000);
+  const alone = await seen(pal);
+  assert.equal(alone.mom, null);
+  const solid = (x: number, z: number) =>
+    Math.hypot(x - SEA_COW.x, z - SEA_COW.z) < SEA_COW.r ||
+    (Math.abs(x - BARN.x) < BARN.w / 2 && Math.abs(z - BARN.z) < BARN.d / 2) ||
+    fences.some((f) => x >= f.x1 - 0.3 && x <= f.x2 + 0.3 && z >= f.z1 - 0.3 && z <= f.z2 + 0.3) ||
+    Math.abs(x) > EDGE;
+  const moms = [null, { x: SEA_COW.x - SEA_COW.r - 1, z: SEA_COW.z }, { x: BARN.x, z: BARN.z + BARN.d / 2 + 1 }, { x: -44, z: 20 }];
+  for (const mom of moms)
+    for (let s = 0; s < 3600; s += 7) {
+      const p = calfAt({ ...alone, mom }, Date.now() + s * 1000, null);
+      assert.ok(!solid(p.x, p.z), `calf inside something at ${p.x},${p.z}`);
+      if (!mom) assert.ok(Math.hypot(p.x - alone.x, p.z - alone.z) < 8);
+    }
 });

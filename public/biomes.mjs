@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { EDGE, gates, zones } from './world.mjs';
+import { EDGE, SEA_COW, gates, zones } from './world.mjs';
 
 const styles = {
   woods: { ink: '#254d42', glyph: '♠', food: '#573157' },
@@ -10,8 +10,6 @@ const styles = {
 };
 export const foodColor = zone => styles[zone].food;
 
-// a kelp pool in the far corner of the salt flats, for Steller's sea cow (described 1741, gone by 1768)
-export const SEA_COW = { x: 72, z: 29, r: 14 };
 export function seaCowAt(t) {
   const a = t / 40;
   return { x: SEA_COW.x + Math.cos(a) * 6, z: SEA_COW.z + Math.sin(a) * 6, yaw: -a };
