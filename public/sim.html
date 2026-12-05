@@ -89,7 +89,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { cloudMaterial, createRenderer, skyGradient } from './gpu.mjs';
+import { cloudMaterial, createRenderer, lambertMaterial, skyGradient } from './gpu.mjs';
 import { loadArtAssets } from './assets.mjs';
 import { BARN, BRUSH_SPOT, COW_RADIUS, FENCE, SPAWN, fences, worldFor } from './world.mjs';
 import { stormAt, pace } from './storms.mjs';
@@ -418,9 +418,11 @@ sun.matrixAutoUpdate = false; sun.updateMatrix();
 sun.target.matrixAutoUpdate = false; sun.target.updateMatrix();
 scene.add(sun, sun.target);
 
-const mat = c => new THREE.MeshLambertMaterial({ color: c });
+const mat = c => lambertMaterial({ color: c });
 const box = (w, h, d, m) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.castShadow = o.receiveShadow = true; return o; };
-
+const pastureGroup = new THREE.Group();
+pastureGroup.matrixAutoUpdate = false; pastureGroup.updateMatrix();
+scene.add(pastureGroup);
 
 // fence
 {
@@ -428,8 +430,8 @@ const box = (w, h, d, m) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, 
   if (fenceTex) { fenceTex.needsUpdate = true; fenceTex.repeat.set(3, 1); }
   const postTex = art?.tex?.woodFence ? art.tex.woodFence.clone() : null;
   if (postTex) { postTex.needsUpdate = true; postTex.repeat.set(1, 2); }
-  const wood = fenceTex ? new THREE.MeshLambertMaterial({ map: fenceTex, color: '#eddcc8' }) : mat('#8a5a35');
-  const postWood = postTex ? new THREE.MeshLambertMaterial({ map: postTex, color: '#dfcab2' }) : mat('#8a5a35');
+  const wood = fenceTex ? lambertMaterial({ map: fenceTex, color: '#eddcc8' }) : mat('#8a5a35');
+  const postWood = postTex ? lambertMaterial({ map: postTex, color: '#dfcab2' }) : mat('#8a5a35');
   const postGeo = new THREE.BoxGeometry(0.26, 1.65, 0.26); postGeo.translate(0, 0.82, 0);
   const capGeo = new THREE.BoxGeometry(0.32, 0.09, 0.32); capGeo.translate(0, 1.67, 0);
   const postWithCapGeo = mergeGeometries([postGeo, capGeo]);
@@ -447,12 +449,12 @@ const box = (w, h, d, m) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, 
   const rails = new THREE.Mesh(mergeGeometries(railGeos), wood);
   railGeos.forEach(g => g.dispose());
   rails.matrixAutoUpdate = false; rails.updateMatrix();
-  scene.add(rails);
+  pastureGroup.add(rails);
   const im = new THREE.InstancedMesh(postWithCapGeo, postWood, posts.length), m = new THREE.Matrix4();
   posts.forEach(([x, z], i) => im.setMatrixAt(i, m.makeTranslation(x, 0, z)));
   im.computeBoundingSphere();
   im.matrixAutoUpdate = false; im.updateMatrix();
-  scene.add(im);
+  pastureGroup.add(im);
 }
 
 // barn
@@ -462,9 +464,9 @@ const BRUSH = { ...BRUSH_SPOT, r: 0.55, postX: BRUSH_SPOT.x - 1.5, postR: 0.15, 
   const g = new THREE.Group(); g.position.set(BARN.x, 0, BARN.z);
   if (art?.models?.barn) {
     const texMats = {
-      barn_wood: new THREE.MeshLambertMaterial({ map: art.tex.woodBarn || null, color: '#ffffff' }),
-      barn_roof: new THREE.MeshLambertMaterial({ map: art.tex.roofShingles || null, color: '#ffffff' }),
-      barn_hay:  new THREE.MeshLambertMaterial({ map: art.tex.hay || null, color: '#ffffff' }),
+      barn_wood: lambertMaterial({ map: art.tex.woodBarn || null, color: '#ffffff' }),
+      barn_roof: lambertMaterial({ map: art.tex.roofShingles || null, color: '#ffffff' }),
+      barn_hay:  lambertMaterial({ map: art.tex.hay || null, color: '#ffffff' }),
     };
     const flatMats = {
       barn_trim:  mat('#fbf4e6'),
@@ -486,7 +488,7 @@ const BRUSH = { ...BRUSH_SPOT, r: 0.55, postX: BRUSH_SPOT.x - 1.5, postR: 0.15, 
       }
     });
     if (flatParts.length) {
-      g.add(new THREE.Mesh(combineParts(flatParts), new THREE.MeshLambertMaterial({ vertexColors: true })));
+      g.add(new THREE.Mesh(combineParts(flatParts), lambertMaterial({ vertexColors: true })));
     }
     for (const fm of Object.values(flatMats)) fm.dispose();
   } else {
@@ -512,10 +514,10 @@ const BRUSH = { ...BRUSH_SPOT, r: 0.55, postX: BRUSH_SPOT.x - 1.5, postR: 0.15, 
   cx.strokeStyle = '#6c4932'; cx.lineWidth = 10; cx.strokeRect(5, 5, 502, 118);
   cx.fillStyle = '#33251d'; cx.font = '800 72px Georgia, serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText('whim.farm', 256, 66);
   const signTex = new THREE.CanvasTexture(cv); signTex.colorSpace = THREE.SRGBColorSpace;
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 1.4), new THREE.MeshLambertMaterial({ map: signTex }));
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 1.4), lambertMaterial({ map: signTex }));
   sign.position.set(0, 6.25, BARN.d / 2 + 0.16); g.add(sign);
   g.traverse(o => { o.matrixAutoUpdate = false; o.updateMatrix(); });
-  scene.add(g);
+  pastureGroup.add(g);
 }
 
 const streamChunks = flat ? null : addBiomes(scene, label, world, art);
@@ -571,8 +573,8 @@ function label(text, bg = '#fffbf0') {
   return tex;
 }
 const white = mat('#fbfbf7'), black = mat('#2b2a28'), pink = mat('#f4a9b8'), horn = mat('#e8d8b0'), tagM = mat('#f2c94c');
-const cowPaint = new THREE.MeshLambertMaterial({ vertexColors: true, map: art?.tex?.cowFur || null });
-const bisonPaint = new THREE.MeshLambertMaterial({ vertexColors: true, map: art?.tex?.bisonFur || null });
+const cowPaint = lambertMaterial({ vertexColors: true, map: art?.tex?.cowFur || null });
+const bisonPaint = lambertMaterial({ vertexColors: true, map: art?.tex?.bisonFur || null });
 function bakeBody(root, animated) {
   const parts = root.children.filter(o=>o.isMesh && o!==animated);
   const body = new THREE.Mesh(combineParts(parts),cowPaint);
@@ -624,12 +626,61 @@ function makeCow(name) {
 }
 
 const herd = [];
-for (let i = 2; i <= 6; i++) {
-  const c = makeCow('cow' + i);
-  do c.position.set((Math.random()*2-1)*30,0,(Math.random()*2-1)*20+8); while (!world.free(c.position.x,c.position.z,1.2));
-  c.rotation.y = Math.random() * 6.28;
-  Object.assign(c.userData, { target: null, wait: Math.random() * 3, speed: 1 + Math.random() * 0.6, mooTex: null, mooT: 0, phase: Math.random() * 6 });
-  herd.push(c); scene.add(c);
+const herdInsts = [];
+const herdM4 = new THREE.Matrix4();
+if (art?.models?.cow) {
+  const partMeta = [];
+  art.models.cow.traverse(o => {
+    if (!o.isMesh) return;
+    const inst = new THREE.InstancedMesh(o.geometry, cowPaint, 5);
+    inst.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), FENCE * 1.5);
+    inst.matrixAutoUpdate = false; inst.updateMatrix();
+    pastureGroup.add(inst);
+    herdInsts.push(inst);
+    partMeta.push({ name: o.name, position: o.position.clone(), rotation: o.rotation.clone(), scale: o.scale.clone() });
+  });
+  for (let i = 2; i <= 6; i++) {
+    const c = new THREE.Group();
+    const parts = {};
+    const partNodes = [];
+    for (const pm of partMeta) {
+      const node = new THREE.Object3D();
+      node.position.copy(pm.position); node.rotation.copy(pm.rotation); node.scale.copy(pm.scale);
+      node.name = pm.name;
+      parts[pm.name] = node;
+      partNodes.push(node);
+      c.add(node);
+    }
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: label('cow' + i), depthWrite: false }));
+    sprite.scale.set(1.4, 0.5, 1); sprite.position.y = 2.55; c.add(sprite);
+    c.userData = { head: parts.head || new THREE.Object3D(), tail: parts.tail || new THREE.Object3D(), sprite, name: 'cow' + i, nameTex: sprite.material.map, partNodes };
+    do c.position.set((Math.random()*2-1)*30,0,(Math.random()*2-1)*20+8); while (!world.free(c.position.x,c.position.z,1.2));
+    c.rotation.y = Math.random() * 6.28;
+    Object.assign(c.userData, { target: null, wait: Math.random() * 3, speed: 1 + Math.random() * 0.6, mooTex: null, mooT: 0, phase: Math.random() * 6 });
+    herd.push(c); pastureGroup.add(c);
+  }
+} else {
+  for (let i = 2; i <= 6; i++) {
+    const c = makeCow('cow' + i);
+    do c.position.set((Math.random()*2-1)*30,0,(Math.random()*2-1)*20+8); while (!world.free(c.position.x,c.position.z,1.2));
+    c.rotation.y = Math.random() * 6.28;
+    Object.assign(c.userData, { target: null, wait: Math.random() * 3, speed: 1 + Math.random() * 0.6, mooTex: null, mooT: 0, phase: Math.random() * 6 });
+    herd.push(c); pastureGroup.add(c);
+  }
+}
+function syncHerdInstances() {
+  if (!herdInsts.length) return;
+  for (let i = 0; i < herd.length; i++) {
+    const c = herd[i];
+    c.updateMatrix();
+    const nodes = c.userData.partNodes;
+    for (let p = 0; p < herdInsts.length; p++) {
+      nodes[p].updateMatrix();
+      herdM4.multiplyMatrices(c.matrix, nodes[p].matrix);
+      herdInsts[p].setMatrixAt(i, herdM4);
+    }
+  }
+  for (let p = 0; p < herdInsts.length; p++) herdInsts[p].instanceMatrix.needsUpdate = true;
 }
 // ---------- calves: the server keeps each room's calves, every page draws the same ones ----------
 function syncCalves(list) {
@@ -729,9 +780,9 @@ const blocked = (x, z, pad) => inBarn(x, z, pad) || nearBrush(x, z, pad);
 
 // ---------- hay bales ----------
 const hayM = art?.tex?.hay
-  ? new THREE.MeshLambertMaterial({ map: art.tex.hay, color: '#fff8e2' })
-  : new THREE.MeshLambertMaterial({ color: '#e1b84d' });
-const twineM = new THREE.MeshLambertMaterial({ color: '#6b4d2b' });
+  ? lambertMaterial({ map: art.tex.hay, color: '#fff8e2' })
+  : lambertMaterial({ color: '#e1b84d' });
+const twineM = lambertMaterial({ color: '#6b4d2b' });
 const bales = [];
 // Draw only the active bales in the server snapshot.
 function placeBale(b, spot) {
@@ -809,14 +860,14 @@ function syncBales(list) {
       const inst = new THREE.InstancedMesh(g, o.name === 'twine' ? twineM : hayM, 12);
       inst.count = 0; inst.visible = false;
       inst.matrixAutoUpdate = false; inst.updateMatrix();
-      baleInsts.push(inst); scene.add(inst);
+      baleInsts.push(inst); pastureGroup.add(inst);
     });
   } else {
     const g = new THREE.CylinderGeometry(0.75, 0.75, 1.3, 20); g.rotateZ(Math.PI / 2);
     const inst = new THREE.InstancedMesh(g, hayM, 12);
     inst.count = 0; inst.visible = false;
     inst.matrixAutoUpdate = false; inst.updateMatrix();
-    baleInsts.push(inst); scene.add(inst);
+    baleInsts.push(inst); pastureGroup.add(inst);
   }
   for (let i = 0; i < 12; i++) {
     const b = new THREE.Object3D();
@@ -835,10 +886,10 @@ if (art?.models?.hayStack) {
   });
   stack.position.set(BARN.x + BARN.w / 2 + 1.5, 0, BARN.z + 3);
   stack.traverse(o => { o.matrixAutoUpdate = false; o.updateMatrix(); });
-  scene.add(stack);
+  pastureGroup.add(stack);
 } else {
   for (let i = 0; i < 3; i++) {
-    const b = box(1.8, 0.9, 1, hayM); b.position.set(BARN.x + BARN.w / 2 + 1.5, 0.45 + (i === 2 ? 0.9 : 0), BARN.z + 3 + (i === 1 ? 1.1 : i === 2 ? 0.55 : 0)); scene.add(b);
+    const b = box(1.8, 0.9, 1, hayM); b.position.set(BARN.x + BARN.w / 2 + 1.5, 0.45 + (i === 2 ? 0.9 : 0), BARN.z + 3 + (i === 1 ? 1.1 : i === 2 ? 0.55 : 0)); pastureGroup.add(b);
   }
 }
 
@@ -848,7 +899,7 @@ const brush = new THREE.Group();
   const armY = 3.2, armLen = BRUSH.x - BRUSH.postX + 0.5;
   if (art?.models?.brush) {
     const rig = new THREE.Group();
-    const rigMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const rigMat = lambertMaterial({ vertexColors: true });
     art.models.brush.traverse(o => {
       if (!o.isMesh) return;
       const m = new THREE.Mesh(o.geometry, rigMat);
@@ -857,16 +908,16 @@ const brush = new THREE.Group();
     });
     rig.position.set(BRUSH.x, 0, BRUSH.z);
     rig.traverse(o => { o.matrixAutoUpdate = false; o.updateMatrix(); });
-    scene.add(rig);
+    pastureGroup.add(rig);
   } else {
     const steel = mat('#3d4146'), grey = mat('#7c838b');
-    const post = box(BRUSH.postR * 2, armY + 0.2, BRUSH.postR * 2, steel); post.position.set(BRUSH.postX, (armY + 0.2) / 2, BRUSH.z); scene.add(post);
-    const foot = box(0.8, 0.08, 0.8, steel); foot.position.set(BRUSH.postX, 0.04, BRUSH.z); scene.add(foot);
-    const arm = box(armLen, 0.22, 0.2, steel); arm.position.set(BRUSH.postX + armLen / 2, armY, BRUSH.z); scene.add(arm);
-    const brace = box(0.06, Math.hypot(0.9, 1.5), 0.06, steel); brace.position.set(BRUSH.postX + 0.45, armY - 0.75, BRUSH.z); brace.rotation.z = -Math.atan2(0.9, 1.5); scene.add(brace);
-    const gear = box(0.4, 0.34, 0.45, grey); gear.position.set(BRUSH.x, armY + 0.28, BRUSH.z); scene.add(gear);
+    const post = box(BRUSH.postR * 2, armY + 0.2, BRUSH.postR * 2, steel); post.position.set(BRUSH.postX, (armY + 0.2) / 2, BRUSH.z); pastureGroup.add(post);
+    const foot = box(0.8, 0.08, 0.8, steel); foot.position.set(BRUSH.postX, 0.04, BRUSH.z); pastureGroup.add(foot);
+    const arm = box(armLen, 0.22, 0.2, steel); arm.position.set(BRUSH.postX + armLen / 2, armY, BRUSH.z); pastureGroup.add(arm);
+    const brace = box(0.06, Math.hypot(0.9, 1.5), 0.06, steel); brace.position.set(BRUSH.postX + 0.45, armY - 0.75, BRUSH.z); brace.rotation.z = -Math.atan2(0.9, 1.5); pastureGroup.add(brace);
+    const gear = box(0.4, 0.34, 0.45, grey); gear.position.set(BRUSH.x, armY + 0.28, BRUSH.z); pastureGroup.add(gear);
     const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.7, 16), grey); motor.rotation.z = Math.PI / 2;
-    motor.position.set(BRUSH.x - 0.5, armY + 0.3, BRUSH.z); scene.add(motor);
+    motor.position.set(BRUSH.x - 0.5, armY + 0.3, BRUSH.z); pastureGroup.add(motor);
   }
   const shaftM = mat('#b9bec4');
   // label on the arm
@@ -875,7 +926,7 @@ const brush = new THREE.Group();
   cx.fillStyle = '#faf6ee'; cx.font = 'italic 800 34px system-ui, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText('Smart Cow Brush', 256, 34);
   const labTex = new THREE.CanvasTexture(cv); labTex.colorSpace = THREE.SRGBColorSpace;
   const lab = new THREE.Mesh(new THREE.PlaneGeometry(1.85, 0.2), new THREE.MeshBasicMaterial({ map: labTex }));
-  for (const sgn of [-1, 1]) { const l = lab.clone(); l.scale.x = Math.min(1, (armLen - 0.4) / 1.9); l.position.set(BRUSH.postX + armLen / 2 - 0.15, armY + 0.02, BRUSH.z + sgn * 0.115); l.rotation.y = sgn > 0 ? 0 : Math.PI; scene.add(l); }
+  for (const sgn of [-1, 1]) { const l = lab.clone(); l.scale.x = Math.min(1, (armLen - 0.4) / 1.9); l.position.set(BRUSH.postX + armLen / 2 - 0.15, armY + 0.02, BRUSH.z + sgn * 0.115); l.rotation.y = sgn > 0 ? 0 : Math.PI; l.matrixAutoUpdate = false; l.updateMatrix(); pastureGroup.add(l); }
   // spinning part: shaft + hourglass bristle roll
   brush.position.set(BRUSH.x, 0, BRUSH.z);
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, armY - 2.0, 10), shaftM); shaft.position.y = (armY + 2.0) / 2; brush.add(shaft);
@@ -888,7 +939,7 @@ const brush = new THREE.Group();
     g.fillStyle = 'rgba(18,65,28,.55)'; for (let k = 0; k < 8; k++) g.fillRect(k * 32, 0, 4, 256);
     const t = new THREE.CanvasTexture(c2); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 2); return t;
   })();
-  const roll = new THREE.Mesh(new THREE.LatheGeometry(pts, 28), new THREE.MeshLambertMaterial({ map: bristleTex }));
+  const roll = new THREE.Mesh(new THREE.LatheGeometry(pts, 28), lambertMaterial({ map: bristleTex }));
   roll.castShadow = true; brush.add(roll);
   const tips = document.createElement('canvas'); tips.width = tips.height = 256;
   const tg = tips.getContext('2d');
@@ -900,7 +951,7 @@ const brush = new THREE.Group();
     shell.rotation.y = k * 20; brush.add(shell);
   }
   for (const y of [0.45, 2.0]) { const d = new THREE.Mesh(new THREE.CylinderGeometry(BRUSH.r, BRUSH.r, 0.04, 28), mat('#1d6e30')); d.position.y = y; brush.add(d); }
-  scene.add(brush);
+  pastureGroup.add(brush);
 }
 
 // ---------- you (cow1) ----------
@@ -910,7 +961,7 @@ const EYE = 1.55;
 const snout = new THREE.Group();
 {
   if (art?.models?.snout) {
-    const sMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const sMat = lambertMaterial({ vertexColors: true });
     art.models.snout.traverse(o => {
       if (!o.isMesh) return;
       const m = new THREE.Mesh(o.geometry, sMat);
@@ -1391,6 +1442,8 @@ function drawBudgeted() {
 }
 let lastStormCheck = -Infinity, lastStormAnchor = null, lastBioX = Infinity, lastBioZ = Infinity, lastWeatherLabel = '', herdAccum = 0;
 let lastGroundX = Infinity, lastGroundZ = Infinity, lastGroundY = 0;
+let lastPromptCheck = -Infinity, lastPromptX = Infinity, lastPromptZ = Infinity, lastPromptOverlay = -1, lastPromptShow = false;
+let lastTravelX = Infinity, lastTravelZ = Infinity, lastTravelBales = null, lastTravelOverlay = -1, cachedAllowed = { x: SPAWN.x, z: SPAWN.z };
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
   const now = performance.now();
@@ -1464,11 +1517,18 @@ function frame() {
     }
   }
 
-  const repair=playing && !grazing.blocked && !player.eating && repairTarget(world,changes,player.pos,activeBales);
-  const near = repair || (playing && !grazing.blocked && !player.eating && nearestFood());
-  const doing = repair ? 'repair' : near ? 'eat ' + (near.userData.name || 'hay') : '';
-  if (doing && promptEl.dataset.doing !== doing) { promptEl.dataset.doing = doing; promptEl.innerHTML = (isTouch ? 'tap eat · ' : '<kbd>E</kbd>') + esc(doing); }
-  promptEl.classList.toggle('show', !!near);
+  const canPrompt = playing && !grazing.blocked && !player.eating;
+  if (!canPrompt) {
+    if (lastPromptShow) { lastPromptShow = false; promptEl.classList.remove('show'); }
+  } else if (now - lastPromptCheck >= 80 || Math.abs(player.pos.x - lastPromptX) > 0.1 || Math.abs(player.pos.z - lastPromptZ) > 0.1 || overlayVersion !== lastPromptOverlay) {
+    lastPromptCheck = now; lastPromptX = player.pos.x; lastPromptZ = player.pos.z; lastPromptOverlay = overlayVersion;
+    const repair = repairTarget(world, changes, player.pos, activeBales);
+    const near = repair || nearestFood();
+    const doing = repair ? 'repair' : near ? 'eat ' + (near.userData.name || 'hay') : '';
+    if (doing && promptEl.dataset.doing !== doing) { promptEl.dataset.doing = doing; promptEl.innerHTML = (isTouch ? 'tap eat · ' : '<kbd>E</kbd>') + esc(doing); }
+    const show = !!near;
+    if (show !== lastPromptShow) { lastPromptShow = show; promptEl.classList.toggle('show', show); }
+  }
 
   camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.012);
   snout.position.y = -0.5 + Math.sin(player.bob) * 0.015;
@@ -1603,29 +1663,42 @@ function frame() {
   }
   if (stunned) { camera.rotation.z += Math.sin(t * 9) * 0.04; }
 
-  net.tick(dt,t);
-  const allowed = travel(walkedX,walkedZ,player.pos.x,player.pos.z);
-  player.pos.set(allowed.x,0,allowed.z);
+  pastureGroup.visible = nearPasture;
+  if (nearPasture) syncHerdInstances();
+  net.tick(dt, t);
+  let allowed;
+  if (mag <= 0.05 && now >= knock.until && walkedX === player.pos.x && walkedZ === player.pos.z &&
+      player.pos.x === lastTravelX && player.pos.z === lastTravelZ &&
+      activeBales === lastTravelBales && overlayVersion === lastTravelOverlay) {
+    allowed = cachedAllowed;
+  } else {
+    allowed = travel(walkedX, walkedZ, player.pos.x, player.pos.z);
+    lastTravelX = allowed.x; lastTravelZ = allowed.z; lastTravelBales = activeBales; lastTravelOverlay = overlayVersion;
+    cachedAllowed = allowed;
+  }
+  player.pos.set(allowed.x, 0, allowed.z);
   // brush: touching it starts a scratch, it spins up, then coasts down
   // generous: up against it from any side, or close and looking at it
-  const bx = BRUSH.x - player.pos.x, bz = BRUSH.z - player.pos.z, bd = Math.hypot(bx, bz);
-  const facing = (-Math.sin(player.yaw) * bx - Math.cos(player.yaw) * bz) / Math.max(bd, 0.001) > 0.8;
-  const touching = playing && (bd < 2.2 || (bd < 3.2 && facing));
-  if (touching && !BRUSH.touching && t - BRUSH.lastTouch > 2.5) {
-    brushed += 1; localStorage.setItem(BKEY, String(brushed));
-    freshUntil = performance.now() + 20000; renderHud();
-    brushSound();
-    net.send({ t: 'brush' });
-    if (performance.now() - lastBrushPts > 20000) { lastBrushPts = performance.now(); award('brush', 'ahh. freshly brushed.'); }
-    else toast('ahh. freshly brushed', 1600);
+  if (nearPasture) {
+    const bx = BRUSH.x - player.pos.x, bz = BRUSH.z - player.pos.z, bd = Math.hypot(bx, bz);
+    const facing = (-Math.sin(player.yaw) * bx - Math.cos(player.yaw) * bz) / Math.max(bd, 0.001) > 0.8;
+    const touching = playing && (bd < 2.2 || (bd < 3.2 && facing));
+    if (touching && !BRUSH.touching && t - BRUSH.lastTouch > 2.5) {
+      brushed += 1; localStorage.setItem(BKEY, String(brushed));
+      freshUntil = now + 20000; renderHud();
+      brushSound();
+      net.send({ t: 'brush' });
+      if (now - lastBrushPts > 20000) { lastBrushPts = now; award('brush', 'ahh. freshly brushed.'); }
+      else toast('ahh. freshly brushed', 1600);
+    }
+    if (touching) BRUSH.lastTouch = t;
+    BRUSH.touching = touching;
+    const want = t - BRUSH.lastTouch < 1.5 ? 9 : 0;
+    BRUSH.spin += (want - BRUSH.spin) * Math.min(1, dt * (want ? 3 : 0.8));
+    brush.rotation.y += BRUSH.spin * dt;
+    brush.children[1].position.x = touching ? Math.sin(t * 40) * 0.015 : 0; // bristles shake against your side
   }
-  if (touching) BRUSH.lastTouch = t;
-  BRUSH.touching = touching;
-  const want = t - BRUSH.lastTouch < 1.5 ? 9 : 0;
-  BRUSH.spin += (want - BRUSH.spin) * Math.min(1, dt * (want ? 3 : 0.8));
-  brush.rotation.y += BRUSH.spin * dt;
-  brush.children[1].position.x = touching ? Math.sin(t * 40) * 0.015 : 0; // bristles shake against your side
-  if (freshUntil && performance.now() > freshUntil) { freshUntil = 0; renderHud(); }
+  if (freshUntil && now > freshUntil) { freshUntil = 0; renderHud(); }
 
   syncBaleInstances();
   if (allowed.x !== lastGroundX || allowed.z !== lastGroundZ) {

@@ -232,7 +232,7 @@ export function waterMaterial(waterTex, timeUniform, instanced = false) {
 export function instancedLambert(params) {
   const { keepFrontNormal, grassCull, map, color, vertexColors, side } = params || {};
   const baseColor = new THREE.Color(color ?? '#ffffff');
-  return new THREE.ShaderMaterial({
+  const mat = new THREE.ShaderMaterial({
     fog: true,
     vertexColors: !!vertexColors,
     side: side ?? THREE.FrontSide,
@@ -300,6 +300,68 @@ export function instancedLambert(params) {
       }
     `,
   });
+  return mat;
+}
+
+// Lean vertex-lit material for static, dynamic, and InstancedMesh props (matches scene lights + fog).
+const ONE2 = new THREE.Vector2(1, 1);
+export function lambertMaterial(params) {
+  const { map, color, vertexColors, side } = params || {};
+  const baseColor = new THREE.Color(color ?? '#ffffff');
+  const mat = new THREE.ShaderMaterial({
+    fog: true,
+    vertexColors: !!vertexColors,
+    side: side ?? THREE.FrontSide,
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      ...LIGHT_UNIFORMS,
+      uColor: { value: baseColor },
+      ...(map ? { uMap: { value: map }, uUvRepeat: { value: map.repeat || ONE2 } } : {}),
+    },
+    vertexShader: `
+      ${VERTEX_LAMBERT_GLSL}
+      uniform vec3 uColor;
+      uniform float fogNear;
+      uniform float fogFar;
+      ${map ? 'uniform vec2 uUvRepeat; varying vec2 vUv;' : ''}
+      varying vec3 vLitColor;
+      varying float vFog;
+      void main() {
+        vec4 localPos = vec4(position, 1.0);
+        vec3 localNorm = normal;
+        #ifdef USE_INSTANCING
+          localPos = instanceMatrix * localPos;
+          localNorm = mat3(instanceMatrix) * localNorm;
+        #endif
+        vec3 n = normalize(mat3(modelMatrix) * localNorm);
+        vec4 mvPosition = modelViewMatrix * localPos;
+        gl_Position = projectionMatrix * mvPosition;
+        vec3 vcol = uColor;
+        #ifdef USE_COLOR_ALPHA
+          vcol *= color.rgb;
+        #elif defined(USE_COLOR)
+          vcol *= color;
+        #endif
+        vLitColor = vcol * evalLambert(n);
+        vFog = smoothstep(fogNear, fogFar, -mvPosition.z);
+        ${map ? 'vUv = uv * uUvRepeat;' : ''}
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 fogColor;
+      ${map ? 'uniform sampler2D uMap; varying vec2 vUv;' : ''}
+      varying vec3 vLitColor;
+      varying float vFog;
+      void main() {
+        vec3 col = ${map ? 'texture2D(uMap, vUv).rgb * vLitColor' : 'vLitColor'};
+        gl_FragColor = vec4(mix(col, fogColor, vFog), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  mat.color = baseColor;
+  return mat;
 }
 
 // GPU-drifting instanced cloud material (zero per-frame CPU or buffer uploads).
