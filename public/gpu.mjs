@@ -134,6 +134,12 @@ export function terrainMaterial(tex, colorMap, splatMap) {
       varying vec3 vLight;
       varying float vFogDepth;
       void main() {
+        if (vFogDepth >= fogFar) {
+          gl_FragColor = vec4(fogColor, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          return;
+        }
         vec2 ddx = dFdx(vTileUv);
         vec2 ddy = dFdy(vTileUv);
         vec4 cSample = texture2D(uColorMap, vTerrainUv);

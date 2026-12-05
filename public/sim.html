@@ -520,7 +520,7 @@ const BRUSH = { ...BRUSH_SPOT, r: 0.55, postX: BRUSH_SPOT.x - 1.5, postR: 0.15, 
   pastureGroup.add(g);
 }
 
-const streamChunks = flat ? null : addBiomes(scene, label, world, art);
+const streamChunks = flat ? null : addBiomes(scene, label, world, art, renderer);
 const seaCow = makeSeaCow(!flat, world, art); scene.add(seaCow);
 
 // clouds: GPU-drifting storybook cumulus clusters (1 instanced draw call, zero per-frame CPU)
@@ -925,11 +925,26 @@ const brush = new THREE.Group();
   const cx = cv.getContext('2d'); cx.fillStyle = '#3d444b'; cx.fillRect(0, 0, 512, 64);
   cx.fillStyle = '#faf6ee'; cx.font = 'italic 800 34px system-ui, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText('Smart Cow Brush', 256, 34);
   const labTex = new THREE.CanvasTexture(cv); labTex.colorSpace = THREE.SRGBColorSpace;
-  const lab = new THREE.Mesh(new THREE.PlaneGeometry(1.85, 0.2), new THREE.MeshBasicMaterial({ map: labTex }));
-  for (const sgn of [-1, 1]) { const l = lab.clone(); l.scale.x = Math.min(1, (armLen - 0.4) / 1.9); l.position.set(BRUSH.postX + armLen / 2 - 0.15, armY + 0.02, BRUSH.z + sgn * 0.115); l.rotation.y = sgn > 0 ? 0 : Math.PI; l.matrixAutoUpdate = false; l.updateMatrix(); pastureGroup.add(l); }
-  // spinning part: shaft + hourglass bristle roll
+  const labGeos = [];
+  for (const sgn of [-1, 1]) {
+    const lg = new THREE.PlaneGeometry(1.85, 0.2);
+    lg.scale(Math.min(1, (armLen - 0.4) / 1.9), 1, 1);
+    if (sgn < 0) lg.rotateY(Math.PI);
+    lg.translate(BRUSH.postX + armLen / 2 - 0.15, armY + 0.02, BRUSH.z + sgn * 0.115);
+    labGeos.push(lg);
+  }
+  const labMesh = new THREE.Mesh(mergeGeometries(labGeos), new THREE.MeshBasicMaterial({ map: labTex }));
+  labGeos.forEach(g => g.dispose());
+  labMesh.matrixAutoUpdate = false; labMesh.updateMatrix(); pastureGroup.add(labMesh);
+  // spinning part: shaft + discs (merged) + hourglass bristle roll + merged fuzz shells
   brush.position.set(BRUSH.x, 0, BRUSH.z);
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, armY - 2.0, 10), shaftM); shaft.position.y = (armY + 2.0) / 2; brush.add(shaft);
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, armY - 2.0, 10), shaftM); shaft.position.y = (armY + 2.0) / 2;
+  const capM = mat('#1d6e30');
+  const capTop = new THREE.Mesh(new THREE.CylinderGeometry(BRUSH.r, BRUSH.r, 0.04, 28), capM); capTop.position.y = 2.0;
+  const capBot = new THREE.Mesh(new THREE.CylinderGeometry(BRUSH.r, BRUSH.r, 0.04, 28), capM); capBot.position.y = 0.45;
+  const brushFrame = new THREE.Mesh(combineParts([shaft, capTop, capBot]), lambertMaterial({ vertexColors: true }));
+  shaft.geometry.dispose(); capTop.geometry.dispose(); capBot.geometry.dispose();
+  brush.add(brushFrame);
   const pts = [];
   for (let i = 0; i <= 16; i++) { const y = i / 16; pts.push(new THREE.Vector2(BRUSH.r - 0.14 * Math.sin(y * Math.PI), 0.45 + y * 1.55)); }
   const bristleTex = (() => {
@@ -946,11 +961,13 @@ const brush = new THREE.Group();
   for (let i = 0; i < 1800; i++) { tg.fillStyle = ['#2a8c3e', '#45b75a', '#63c96f'][i % 3]; tg.fillRect(Math.random() * 256, Math.random() * 256, 2, 3); }
   const tipTex = new THREE.CanvasTexture(tips); tipTex.colorSpace = THREE.SRGBColorSpace; tipTex.wrapS = tipTex.wrapT = THREE.RepeatWrapping; tipTex.repeat.set(3, 3);
   const fuzzM = new THREE.MeshLambertMaterial({ map: tipTex, alphaTest: 0.5, transparent: false, side: THREE.DoubleSide });
-  for (const k of [0.05, 0.1]) {
-    const shell = new THREE.Mesh(new THREE.LatheGeometry(pts.map(v => new THREE.Vector2(v.x + k, v.y)), 28), fuzzM);
-    shell.rotation.y = k * 20; brush.add(shell);
-  }
-  for (const y of [0.45, 2.0]) { const d = new THREE.Mesh(new THREE.CylinderGeometry(BRUSH.r, BRUSH.r, 0.04, 28), mat('#1d6e30')); d.position.y = y; brush.add(d); }
+  const fuzzGeos = [0.05, 0.1].map(k => {
+    const fg = new THREE.LatheGeometry(pts.map(v => new THREE.Vector2(v.x + k, v.y)), 28);
+    fg.rotateY(k * 20); return fg;
+  });
+  const fuzzMesh = new THREE.Mesh(mergeGeometries(fuzzGeos), fuzzM);
+  fuzzGeos.forEach(g => g.dispose());
+  brush.add(fuzzMesh);
   pastureGroup.add(brush);
 }
 
