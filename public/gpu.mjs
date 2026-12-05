@@ -137,23 +137,33 @@ export function terrainMaterial(tex, colorMap, splatMap) {
         vec2 ddx = dFdx(vTileUv);
         vec2 ddy = dFdy(vTileUv);
         vec4 cSample = texture2D(uColorMap, vTerrainUv);
-        vec4 sSample = texture2D(uSplatMap, vTerrainUv);
         float wRoad = cSample.a;
         vec3 withRoad;
         if (wRoad > 0.996) {
           withRoad = textureGrad(uRoad, vTileUv, ddx, ddy).rgb;
         } else {
-          float wForest = sSample.r;
-          float wSand = sSample.g;
-          float wRock = sSample.b;
-          float wBog = sSample.a;
-          float wGrass = clamp(1.0 - (wForest + wSand + wRock + wBog), 0.0, 1.0);
-          vec3 ground = vec3(0.0);
-          if (wGrass > 0.004) ground += textureGrad(uGrass, vTileUv, ddx, ddy).rgb * wGrass;
-          if (wForest > 0.004) ground += textureGrad(uForest, vTileUv, ddx, ddy).rgb * wForest;
-          if (wSand > 0.004) ground += textureGrad(uSand, vTileUv, ddx, ddy).rgb * wSand;
-          if (wRock > 0.004) ground += textureGrad(uRock, vTileUv, ddx, ddy).rgb * wRock;
-          if (wBog > 0.004) ground += textureGrad(uBog, vTileUv, ddx, ddy).rgb * wBog;
+          vec4 sSample = texture2D(uSplatMap, vTerrainUv);
+          vec3 ground;
+          float sSum = sSample.r + sSample.g + sSample.b + sSample.a;
+          if (sSum < 0.004) {
+            ground = textureGrad(uGrass, vTileUv, ddx, ddy).rgb;
+          } else if (sSample.r > 0.996) {
+            ground = textureGrad(uForest, vTileUv, ddx, ddy).rgb;
+          } else if (sSample.g > 0.996) {
+            ground = textureGrad(uSand, vTileUv, ddx, ddy).rgb;
+          } else if (sSample.b > 0.996) {
+            ground = textureGrad(uRock, vTileUv, ddx, ddy).rgb;
+          } else if (sSample.a > 0.996) {
+            ground = textureGrad(uBog, vTileUv, ddx, ddy).rgb;
+          } else {
+            float wGrass = clamp(1.0 - sSum, 0.0, 1.0);
+            ground = vec3(0.0);
+            if (wGrass > 0.004) ground += textureGrad(uGrass, vTileUv, ddx, ddy).rgb * wGrass;
+            if (sSample.r > 0.004) ground += textureGrad(uForest, vTileUv, ddx, ddy).rgb * sSample.r;
+            if (sSample.g > 0.004) ground += textureGrad(uSand, vTileUv, ddx, ddy).rgb * sSample.g;
+            if (sSample.b > 0.004) ground += textureGrad(uRock, vTileUv, ddx, ddy).rgb * sSample.b;
+            if (sSample.a > 0.004) ground += textureGrad(uBog, vTileUv, ddx, ddy).rgb * sSample.a;
+          }
           withRoad = wRoad > 0.004 ? mix(ground, textureGrad(uRoad, vTileUv, ddx, ddy).rgb, wRoad) : ground;
         }
         vec3 col = withRoad * cSample.rgb * vLight;
@@ -285,6 +295,44 @@ export function instancedLambert(params) {
       void main() {
         vec3 col = ${map ? 'texture2D(uMap, vUv).rgb * vLitColor' : 'vLitColor'};
         gl_FragColor = vec4(mix(col, fogColor, vFog), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+// GPU-drifting instanced cloud material (zero per-frame CPU or buffer uploads).
+export function cloudMaterial(timeUniform) {
+  return new THREE.ShaderMaterial({
+    fog: true,
+    vertexColors: true,
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      uTime: timeUniform,
+    },
+    vertexShader: `
+      attribute vec4 iCloud;
+      uniform float uTime;
+      uniform float fogNear;
+      uniform float fogFar;
+      varying vec3 vColor;
+      varying float vFog;
+      void main() {
+        float cx = mod(iCloud.x + uTime * 1.2 + 200.0, 400.0) - 200.0;
+        vec3 p = position * iCloud.w + vec3(cx, iCloud.y, iCloud.z);
+        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        vColor = color;
+        vFog = smoothstep(fogNear, fogFar, -mvPosition.z);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 fogColor;
+      varying vec3 vColor;
+      varying float vFog;
+      void main() {
+        gl_FragColor = vec4(mix(vColor, fogColor, vFog), 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }

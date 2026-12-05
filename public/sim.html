@@ -89,7 +89,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createRenderer, skyGradient } from './gpu.mjs';
+import { cloudMaterial, createRenderer, skyGradient } from './gpu.mjs';
 import { loadArtAssets } from './assets.mjs';
 import { BARN, BRUSH_SPOT, COW_RADIUS, FENCE, SPAWN, fences, worldFor } from './world.mjs';
 import { stormAt, pace } from './storms.mjs';
@@ -98,7 +98,7 @@ import { grazingUI } from './grazing-ui.mjs';
 import { closedCells, repairTarget } from './chunk-changes.mjs';
 import { trailWalk } from './trail-guide.mjs';
 import { CALF_RADIUS, calfAt } from './calves.mjs';
-import { addBiomes, combineParts, createForage, drawTerrain, foodColor, makeSeaCow, pushOffSeaCow, tickWater } from './biomes.mjs';
+import { addBiomes, combineParts, createForage, drawTerrain, foodColor, makeSeaCow, pushOffSeaCow, tickWater, waterTime } from './biomes.mjs';
 
 const ROOM = new URLSearchParams(location.search).get('room') || 'pasture';
 // every cow in a room, and the farm, build the same world from the room's name
@@ -390,6 +390,7 @@ renderer.shadowMap.enabled = false;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
+scene.matrixWorldAutoUpdate = false;
 const SKY = new THREE.Color('#bfe3ff');
 scene.fog = new THREE.Fog(SKY, 60, 190);
 
@@ -520,9 +521,7 @@ const BRUSH = { ...BRUSH_SPOT, r: 0.55, postX: BRUSH_SPOT.x - 1.5, postR: 0.15, 
 const streamChunks = flat ? null : addBiomes(scene, label, world, art);
 const seaCow = makeSeaCow(!flat, world, art); scene.add(seaCow);
 
-// clouds: soft storybook cumulus clusters with sunlit tops and cool-sky undersides (1 instanced draw call)
-const clouds = [];
-let cloudInst = null;
+// clouds: GPU-drifting storybook cumulus clusters (1 instanced draw call, zero per-frame CPU)
 {
   const puffGeo = new THREE.IcosahedronGeometry(1, 1);
   const pos = puffGeo.attributes.position, cols = new Float32Array(pos.count * 3);
@@ -532,26 +531,29 @@ let cloudInst = null;
     tmpC.lerpColors(botC, topC, t).toArray(cols, i * 3);
   }
   puffGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-  const cm = new THREE.MeshBasicMaterial({ vertexColors: true, fog: true });
   const puffs = [[-6, 0, 0, 4.4, 2.5, 3.6], [-2, 1.3, 0.8, 5.2, 3.3, 4.2], [2.8, 0.9, -0.6, 4.8, 2.9, 3.9], [6.6, -0.2, 0.4, 3.6, 2.1, 3.1], [0, -0.4, 2.2, 4.0, 2.2, 3.0]];
   const puffGeos = puffs.map(([px, py, pz, sx, sy, sz]) => {
     const g = puffGeo.clone(); g.scale(sx, sy, sz); g.translate(px, py, pz); return g;
   });
-  const cloudGeo = mergeGeometries(puffGeos);
+  const baseCloudGeo = mergeGeometries(puffGeos);
   puffGeos.forEach(g => g.dispose()); puffGeo.dispose();
-  cloudInst = new THREE.InstancedMesh(cloudGeo, cm, 14);
-  const cm4 = new THREE.Matrix4(), cv3 = new THREE.Vector3(), cq = new THREE.Quaternion(), cs = new THREE.Vector3();
+  const cloudGeo = new THREE.InstancedBufferGeometry();
+  cloudGeo.index = baseCloudGeo.index;
+  for (const [k, a] of Object.entries(baseCloudGeo.attributes)) cloudGeo.setAttribute(k, a);
+  const data = new Float32Array(14 * 4);
   for (let i = 0; i < 14; i++) {
-    const sc = 0.8 + Math.random() * 0.65;
-    const c = { x: (Math.random() * 2 - 1) * 180, y: 48 + Math.random() * 24, z: (Math.random() * 2 - 1) * 180, s: sc };
-    cv3.set(c.x, c.y, c.z); cs.set(sc, sc, sc);
-    cloudInst.setMatrixAt(i, cm4.compose(cv3, cq, cs));
-    clouds.push(c);
+    data[i * 4] = (Math.random() * 2 - 1) * 180;
+    data[i * 4 + 1] = 48 + Math.random() * 24;
+    data[i * 4 + 2] = (Math.random() * 2 - 1) * 180;
+    data[i * 4 + 3] = 0.8 + Math.random() * 0.65;
   }
-  cloudInst.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 60, 0), 300);
-  cloudInst.frustumCulled = false;
-  cloudInst.matrixAutoUpdate = false; cloudInst.updateMatrix();
-  scene.add(cloudInst);
+  cloudGeo.setAttribute('iCloud', new THREE.InstancedBufferAttribute(data, 4));
+  cloudGeo.instanceCount = 14;
+  cloudGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 60, 0), 300);
+  const cloudMesh = new THREE.Mesh(cloudGeo, cloudMaterial(waterTime));
+  cloudMesh.frustumCulled = false;
+  cloudMesh.matrixAutoUpdate = false; cloudMesh.updateMatrix();
+  scene.add(cloudMesh);
 }
 
 // ---------- cows ----------
@@ -762,6 +764,7 @@ function syncFood(data) {
     if (player.eating === patch) player.eating=null;
     patch.position.set(spot.x, world.groundY(spot.x, spot.z), spot.z); patch.scale.setScalar(1);
     patch.visible = spot.in === 0; patch.userData.eaten = 0;
+    patch.updateMatrixWorld(true);
   }
 }
 const baleInsts = [];
@@ -1298,13 +1301,25 @@ const fwd = new THREE.Vector3(), right = new THREE.Vector3(), step = new THREE.V
 const frustum=new THREE.Frustum(), projection=new THREE.Matrix4(), sphere=new THREE.Sphere();
 const cameraWorld = new THREE.Vector3();
 const visibleDraws=[], skipped=[], walkStack=[], drawPool=[];
+let sceneInitialized = false;
 function updateFrustum() {
   const ox = -Math.round(camera.position.x / 256) * 256, oz = -Math.round(camera.position.z / 256) * 256;
-  if (scene.position.x !== ox || scene.position.z !== oz) {
+  if (!sceneInitialized || scene.position.x !== ox || scene.position.z !== oz) {
+    sceneInitialized = true;
     scene.position.set(ox, 0, oz);
-    scene.updateMatrixWorld(true);
+    scene.updateMatrix();
+    scene.matrixWorld.copy(scene.matrix);
+    for (let i = 0; i < scene.children.length; i++) scene.children[i].updateMatrixWorld(true);
   } else {
-    scene.updateMatrixWorld();
+    camera.updateMatrixWorld();
+    if (brush.visible && (BRUSH.spin > 0 || BRUSH.touching)) brush.updateMatrixWorld();
+    if (bison.model.visible) bison.model.updateMatrixWorld();
+    if (lane.visible) lane.updateMatrixWorld();
+    if (seaCow.visible) seaCow.updateMatrixWorld();
+    for (let i = 0; i < herd.length; i++) if (herd[i].visible) herd[i].updateMatrixWorld();
+    for (const c of calves.values()) if (c.visible) c.updateMatrixWorld();
+    for (const p of net.peers.values()) if (p.cow.visible) p.cow.updateMatrixWorld();
+    if (player.eating && player.eating.userData.zone) player.eating.updateMatrixWorld();
   }
   camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
   cameraWorld.setFromMatrixPosition(camera.matrixWorld);
@@ -1375,6 +1390,7 @@ function drawBudgeted() {
   finally { for (let i = 0; i < skipped.length; i++) skipped[i].visible = true; }
 }
 let lastStormCheck = -Infinity, lastStormAnchor = null, lastBioX = Infinity, lastBioZ = Infinity, lastWeatherLabel = '', herdAccum = 0;
+let lastGroundX = Infinity, lastGroundZ = Infinity, lastGroundY = 0;
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
   const now = performance.now();
@@ -1415,10 +1431,15 @@ function frame() {
     player.bob += dt * speed * 2.2;
   }
   const walkedX=player.pos.x, walkedZ=player.pos.z;
-  pushOffSeaCow(player.pos, COW_RADIUS, performance.now()/1000, world);
-  for (const c of herd) {
-    const dx = player.pos.x - c.position.x, dz = player.pos.z - c.position.z, d = Math.hypot(dx, dz);
-    if (d < 1.6 && d > 0.001) { player.pos.x += dx / d * (1.6 - d); player.pos.z += dz / d * (1.6 - d); }
+  const nearPasture = Math.hypot(player.pos.x, player.pos.z) <= range + FENCE + 16;
+  if (Math.hypot(player.pos.x - world.seaCow.x, player.pos.z - world.seaCow.z) < world.seaCow.r + 12) {
+    pushOffSeaCow(player.pos, COW_RADIUS, now / 1000, world);
+  }
+  if (nearPasture) {
+    for (const c of herd) {
+      const dx = player.pos.x - c.position.x, dz = player.pos.z - c.position.z, d = Math.hypot(dx, dz);
+      if (d < 1.6 && d > 0.001) { player.pos.x += dx / d * (1.6 - d); player.pos.z += dz / d * (1.6 - d); }
+    }
   }
 
   // eat
@@ -1453,7 +1474,6 @@ function frame() {
   snout.position.y = -0.5 + Math.sin(player.bob) * 0.015;
 
   // herd wanders (throttle when player is far outside the pasture)
-  const nearPasture = Math.hypot(player.pos.x, player.pos.z) <= range + FENCE + 16;
   herdAccum += dt;
   const stepHerd = nearPasture || herdAccum >= 0.2;
   const hdt = nearPasture ? dt : herdAccum;
@@ -1608,12 +1628,16 @@ function frame() {
   if (freshUntil && performance.now() > freshUntil) { freshUntil = 0; renderHud(); }
 
   syncBaleInstances();
-  camera.position.set(allowed.x, world.groundY(allowed.x, allowed.z) + EYE - dip * 0.6 + Math.sin(player.bob) * 0.05, allowed.z);
+  if (allowed.x !== lastGroundX || allowed.z !== lastGroundZ) {
+    lastGroundX = allowed.x; lastGroundZ = allowed.z;
+    lastGroundY = world.groundY(allowed.x, allowed.z);
+    grazing.position(allowed.x, allowed.z);
+  }
+  camera.position.set(allowed.x, lastGroundY + EYE - dip * 0.6 + Math.sin(player.bob) * 0.05, allowed.z);
   if (now - lastMap >= 200) {
     lastMap = now; drawMinimap(now);
     if (playing) { const text = trail.update(player.pos, closed, activeBales); if (text !== trailText) { trailText = text; renderHud(); } }
   }
-  grazing.position(allowed.x, allowed.z);
   if (now - (net.lastPush ?? 0) > 100) { net.lastPush = now; net.pushState(); }
   // tell the server where we are once a second; it only pays for things a cow could have walked to
   // twice as often while BISON1 is close, so her snort shows up quickly on every page
@@ -1628,22 +1652,13 @@ function frame() {
     if (near(player.pos.x, player.pos.z) && [...net.peers.values()].every(p => near(p.x, p.z))) { lastHerdUp = now; award('herd', 'herd up at the brush!').then(d => { if (d?.calf) { syncCalves([d.calf, ...calfList]); toast(`${d.calf.name} is born. leased dam, so the lessor owns her.`, 4000); } }); }
   }
 
-  if (cloudInst) {
-    const arr = cloudInst.instanceMatrix.array;
-    for (let i = 0; i < clouds.length; i++) {
-      const c = clouds[i];
-      c.x += dt * 1.2; if (c.x > 200) c.x = -200;
-      arr[i * 16 + 12] = c.x;
-    }
-    cloudInst.instanceMatrix.needsUpdate = true;
-  }
   tickWater(t);
   const seaCowNear = Math.hypot(allowed.x - world.seaCow.x, allowed.z - world.seaCow.z) < range + world.seaCow.r + 16;
   seaCow.visible = seaCowNear;
   if (seaCowNear) seaCow.userData.update(now / 1000, t);
 
   if(flat) renderer.render(scene,camera);
-  else { updateFrustum(); chunks=streamChunks(allowed.x,allowed.z,range,detail,changes,closed,overlayVersion,frustum); drawBudgeted(); }
+  else { updateFrustum(); chunks=streamChunks(allowed.x,allowed.z,range,detail,changes,closed,overlayVersion,frustum,player.yaw,player.pitch); drawBudgeted(); }
   nextFrame();
 }
 // hidden tabs (headless bot browsers report hidden) never fire animation frames and throttle page timers to 1/s,

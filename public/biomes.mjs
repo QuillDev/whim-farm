@@ -401,7 +401,7 @@ function makeInstancedPool(protoGeo, mat, rank, scene, initCap = 128) {
   };
 }
 
-const waterTime = { value: 0 };
+export const waterTime = { value: 0 };
 export function tickWater(t) { waterTime.value = t; }
 
 // All terrain chunks share one 2D atlas and one merged BufferGeometry; chunk landmarks,
@@ -717,8 +717,8 @@ export function addBiomes(scene, label, world, art) {
       }
     }
 
+    if (ch.sites.length) { scene.add(group); group.updateMatrixWorld(true); }
     syncLod(lod);
-    if (ch.sites.length) scene.add(group);
     return entry;
   }
 
@@ -743,10 +743,11 @@ export function addBiomes(scene, label, world, art) {
   plaque.position.set(sc.plaque.x, world.groundY(sc.plaque.x, sc.plaque.z), sc.plaque.z);
   scene.add(plaque);
 
-  let previous = '';
+  let prevCx8 = Infinity, prevCz8 = Infinity, prevRange = -1, prevDetail = -1, prevVersion = -1, queueDone = false;
+  let lastCullX = Infinity, lastCullZ = Infinity, lastCullYaw = Infinity, lastCullPitch = Infinity, lastCullRange = -1;
   const cullSphere = new THREE.Sphere(new THREE.Vector3(), 52);
   const visibleChunks = [];
-  return (x, z, range, detail, changes, closed, version, frustum) => {
+  return (x, z, range, detail, changes, closed, version, frustum, camYaw = NaN, camPitch = NaN) => {
     const gr = detail === 0 ? 9 : 20;
     grassCull.value.set(x, z, gr * gr);
     const ox = Math.round(x / 256) * 256, oz = Math.round(z / 256) * 256;
@@ -754,9 +755,10 @@ export function addBiomes(scene, label, world, art) {
       terrainOriginX = ox; terrainOriginZ = oz; terrainDirty = true;
     }
 
-    const key = `${Math.floor(x / 8)}:${Math.floor(z / 8)}:${range}:${detail}:${version}`;
-    if (key !== previous) {
-      previous = '';
+    const cx8 = Math.floor(x / 8), cz8 = Math.floor(z / 8);
+    if (!queueDone || cx8 !== prevCx8 || cz8 !== prevCz8 || range !== prevRange || detail !== prevDetail || version !== prevVersion) {
+      queueDone = false;
+      prevCx8 = cx8; prevCz8 = cz8; prevRange = range; prevDetail = detail; prevVersion = version;
       const want = new Map(), queue = [];
       for (let cz = Math.floor((z - range) / CHUNK); cz <= Math.floor((z + range) / CHUNK); cz++) {
         for (let cx = Math.floor((x - range) / CHUNK); cx <= Math.floor((x + range) / CHUNK); cx++) {
@@ -783,28 +785,34 @@ export function addBiomes(scene, label, world, art) {
         built++;
         if (built >= 3 || performance.now() >= budgetEnd) break;
       }
-      if (built >= queue.length) previous = key;
+      if (built >= queue.length) queueDone = true;
     }
 
-    // Frustum-cull loaded chunks so behind-camera terrain/landmarks never waste vertex or raster work.
-    let visChanged = false;
-    visibleChunks.length = 0;
-    const sx = scene.position.x, sz = scene.position.z;
-    for (const c of live.values()) {
-      let vis = true;
-      if (frustum) {
-        cullSphere.center.set(c.x0 + CHUNK * 0.5 + sx, 4, c.z0 + CHUNK * 0.5 + sz);
-        vis = frustum.intersectsSphere(cullSphere);
+    // Frustum-cull loaded chunks only when the camera moved/turned or chunk set changed.
+    const camMoved = Math.abs(x - lastCullX) > 0.1 || Math.abs(z - lastCullZ) > 0.1 ||
+      Math.abs(camYaw - lastCullYaw) > 0.002 || Math.abs(camPitch - lastCullPitch) > 0.002 || range !== lastCullRange;
+    if (camMoved || terrainDirty || waterDirty || plankPool.dirty || grassPool.dirty ||
+        landmarkIds.some(id => landmarkPools[id].dirty || distantPools[id].dirty)) {
+      lastCullX = x; lastCullZ = z; lastCullYaw = camYaw; lastCullPitch = camPitch; lastCullRange = range;
+      let visChanged = false;
+      visibleChunks.length = 0;
+      const sx = scene.position.x, sz = scene.position.z;
+      for (const c of live.values()) {
+        let vis = true;
+        if (frustum) {
+          cullSphere.center.set(c.x0 + CHUNK * 0.5 + sx, 4, c.z0 + CHUNK * 0.5 + sz);
+          vis = frustum.intersectsSphere(cullSphere);
+        }
+        if (vis !== c.inView) { c.inView = vis; visChanged = true; }
+        if (vis) visibleChunks.push(c);
       }
-      if (vis !== c.inView) { c.inView = vis; visChanged = true; }
-      if (vis) visibleChunks.push(c);
-    }
-    if (visChanged) {
-      terrainDirty = true;
-      waterDirty = true;
-      plankPool.dirty = true;
-      grassPool.dirty = true;
-      for (const id of landmarkIds) { landmarkPools[id].dirty = true; distantPools[id].dirty = true; }
+      if (visChanged) {
+        terrainDirty = true;
+        waterDirty = true;
+        plankPool.dirty = true;
+        grassPool.dirty = true;
+        for (const id of landmarkIds) { landmarkPools[id].dirty = true; distantPools[id].dirty = true; }
+      }
     }
 
     if (atlasDirty) { colorAtlas.needsUpdate = true; splatAtlas.needsUpdate = true; atlasDirty = false; }

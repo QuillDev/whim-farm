@@ -1,14 +1,13 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-function loadTex(loader, path, repeatX = 1, repeatY = 1) {
+function loadTex(loader, path, anisotropy = 1) {
   return new Promise(resolve => {
     const url = new URL(path, import.meta.url).href;
     loader.load(url, t => {
       t.colorSpace = THREE.SRGBColorSpace;
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(repeatX, repeatY);
-      t.anisotropy = 4;
+      t.anisotropy = anisotropy;
       resolve(t);
     }, undefined, () => resolve(null));
   });
@@ -30,12 +29,12 @@ export async function loadArtAssets() {
     woodBarn, roofShingles, woodFence, hay, cowFur, bisonFur, pineFoliage,
     cow, guide, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
   ] = await Promise.all([
-    loadTex(tl, './textures/grass.webp'),
-    loadTex(tl, './textures/dirt-road.webp'),
-    loadTex(tl, './textures/forest-floor.webp'),
-    loadTex(tl, './textures/sand.webp'),
-    loadTex(tl, './textures/rock-snow.webp'),
-    loadTex(tl, './textures/bog-moss.webp'),
+    loadTex(tl, './textures/grass.webp', 2),
+    loadTex(tl, './textures/dirt-road.webp', 2),
+    loadTex(tl, './textures/forest-floor.webp', 2),
+    loadTex(tl, './textures/sand.webp', 2),
+    loadTex(tl, './textures/rock-snow.webp', 2),
+    loadTex(tl, './textures/bog-moss.webp', 2),
     loadTex(tl, './textures/water.webp'),
     loadTex(tl, './textures/wood-barn.webp'),
     loadTex(tl, './textures/roof-shingles.webp'),

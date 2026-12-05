@@ -22,13 +22,13 @@ export function weatherScene(scene, gradient, w, flat) {
   const n = 160, dummy = new THREE.Object3D();
   const motes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0), new THREE.MeshBasicMaterial(), n);
   motes.visible = false; if (!flat) scene.add(motes);
-  let last = null;
+  let lastSlot = -1, lastX = NaN, lastZ = NaN, lastStage = '', lastLocal = null, lastRange = -1;
   return (e, x, z, t, range) => {
     const local = inStorm(w,e,x,z), blowing = local && e?.stage === 'active';
     const sand = blowing && e.kind === 'sandstorm';
-    const key = e ? `${e.slot}:${e.x}:${e.z}:${e.stage}:${local}:${range}` : `calm:${range}`;
-    if (key !== last) {
-      last = key;
+    const slot = e ? e.slot : -1, ex = e ? e.x : 0, ez = e ? e.z : 0, st = e ? e.stage : '';
+    if (slot !== lastSlot || ex !== lastX || ez !== lastZ || st !== lastStage || local !== lastLocal || range !== lastRange) {
+      lastSlot = slot; lastX = ex; lastZ = ez; lastStage = st; lastLocal = local; lastRange = range;
       const haze = e?.stage === 'warning' || blowing;
       gradient.top.value.set(haze ? e.tint : '#5fa8f0');
       gradient.bottom.value.set(blowing ? e.tint : '#bfe3ff');
