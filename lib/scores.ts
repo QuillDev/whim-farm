@@ -339,9 +339,16 @@ function walk(cow: Cow, x: unknown, z: unknown, now: number) {
   const arrived = () => Math.hypot(x - cow.x, z - cow.z) <= 1e-8;
   trot(x, z);
   if (!arrived() && dist <= Math.min(reach, DETOUR_HOP) && w.free(x, z, COW_RADIUS, avoid, extras)) {
-    const path = w.routeAvoiding(start.x, start.z, x, z, avoid, extras);
+    const blocked = { x: cow.x, z: cow.z, spent };
+    // The page walks a frame at a time and slides at every one, so walk her the same way first.
+    cow.x = start.x; cow.z = start.z; left = reach; spent = 0;
+    for (let stuck = false; !stuck && !arrived() && left > 1e-8;) {
+      const px = cow.x, pz = cow.z, d = Math.hypot(x - px, z - pz), hop = Math.min(d, .25);
+      trot(px + (x - px) / d * hop, pz + (z - pz) / d * hop);
+      stuck = Math.hypot(cow.x - px, cow.z - pz) < 1e-6;
+    }
+    const path = arrived() ? null : w.routeAvoiding(start.x, start.z, x, z, avoid, extras);
     if (path) {
-      const blocked = { x: cow.x, z: cow.z, spent };
       const open = (a: Spot, b: Spot) => { const p = w.travel(a.x, a.z, b.x, b.z, COW_RADIUS, 0, avoid, extras); return Math.hypot(p.x - b.x, p.z - b.z) <= 1e-8; };
       cow.x = start.x; cow.z = start.z; left = reach; spent = 0;
       // The route follows cell centres; cut every corner a cow could cut.
@@ -350,8 +357,8 @@ function walk(cow: Cow, x: unknown, z: unknown, now: number) {
         while (j > i + 1 && !open(path[i], path[j])) j--;
         trot(path[j].x, path[j].z); i = j;
       }
-      if (!arrived()) { cow.x = blocked.x; cow.z = blocked.z; spent = blocked.spent; }
     }
+    if (!arrived()) { cow.x = blocked.x; cow.z = blocked.z; spent = blocked.spent; }
   }
   cow.at = from + Math.min(reach, spent) * 1000 / MAX_SPEED;
   return !arrived();
