@@ -109,17 +109,28 @@
 
 <script type="module">
 import * as THREE from 'three';
-import { BARN, BRUSH_SPOT, COW_RADIUS, EDGE, FENCE, SPAWN, fences, worldFor } from './world.mjs';
+import { BARN, BRUSH_SPOT, COW_RADIUS, FENCE, SPAWN, fences, worldFor } from './world.mjs';
 import { stormAt, pace } from './storms.mjs';
 import { weatherScene, paintWeather } from './weather.mjs';
-import { calfAt } from './calves.mjs';
-import { addBiomes, createForage, drawTerrain, foodColor, makeSeaCow, pushOffSeaCow } from './biomes.mjs';
+import { closedCells, repairTarget } from './chunk-changes.mjs';
+import { trailWalk } from './trail-guide.mjs';
+import { CALF_RADIUS, calfAt } from './calves.mjs';
+import { addBiomes, combineParts, createForage, drawTerrain, foodColor, makeSeaCow, pushOffSeaCow } from './biomes.mjs';
 
 const ROOM = new URLSearchParams(location.search).get('room') || 'pasture';
 // every cow in a room, and the farm, build the same world from the room's name
 const world = worldFor(ROOM);
-let storm = null, stormScale = 1, sand = false;
-const travel = (x,z,nx,nz) => world.travel(x,z,nx,nz,COW_RADIUS,0,storm?.stage === 'active' ? storm.bridge : undefined);
+let storm = null, stormScale = 1, stormAnchor = null, sand = false;
+let activeBales = [];
+let changes={bridges:[],burns:[],harvests:[]}, closed=new Set(), overlayKey='', overlayVersion=0;
+const travel = (x,z,nx,nz,r=COW_RADIUS) => world.travel(x,z,nx,nz,r,0,closed,activeBales);
+function walkTo(pos,x,z,r) { const p=travel(pos.x,pos.z,x,z,r); pos.x=p.x; pos.z=p.z; }
+const trail = trailWalk(world);
+let trailText = '', lastMap = -Infinity;
+function markTrail(g,X,Y,k) {
+  const p=trail.target; if(!p) return;
+  g.beginPath();g.arc(X(p.x),Y(p.z),Math.max(4,k*1.6),0,Math.PI*2);g.strokeStyle='#f9bf39';g.lineWidth=3;g.stroke();
+}
 
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('is-touch');
@@ -142,7 +153,7 @@ const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const cleanName = n => String(n || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 16);
 const NAME_KEY = 'whimfarm-name';
 let myName = cleanName(localStorage.getItem(NAME_KEY));
-let board = {}, session = null, seq = 0, latestMove = 0;
+let board = {}, session = null, seq = 0, latestMove = 0, latestSnapshot = 0;
 const calves = new Map(); // CALF names to their models, newest first
 let calfList = [];
 const myPts = () => (myName && board[myName]?.pts) || 0;
@@ -157,8 +168,8 @@ const KEY_PREFIX = 'whimfarm-key:';
 async function startSession() {
   const s = await api('session', { name: myName, room: ROOM, key: localStorage.getItem(KEY_PREFIX + myName) || '' });
   localStorage.setItem(KEY_PREFIX + myName, s.key);
-  session = s.session; seq = latestMove = 0; board[myName] = { pts: s.pts };
-  player.pos.set(s.x, 0, s.z); stormScale = s.stormScale || 1; syncFood(s); syncBison(s.bison, s.now); syncCalves(s.calves);
+  session = s.session; seq = latestMove = latestSnapshot = 0; board[myName] = { pts: s.pts };
+  player.pos.set(s.x, 0, s.z); stormScale = s.stormScale || 1; stormAnchor = s.stormAnchor ?? SPAWN; syncFood(s); syncBison(s.bison, s.now); syncCalves(s.calves);
 }
 // every request says where this cow is and carries the next number, so the server can check it
 const report = (path, body) => api(path, { session, seq: ++seq, x: +player.pos.x.toFixed(2), z: +player.pos.z.toFixed(2), ...body });
@@ -175,6 +186,7 @@ function renderHud() {
   hud.innerHTML = `<b>${esc(myName || 'cow1')}</b> · <b>${myPts().toLocaleString()}</b> pts<br>hay eaten <b>${hay.toLocaleString()}</b> · brushed <b>${brushed.toLocaleString()}</b>` +
     `<br>lease liability <b>${usd(liability(hay))}</b>` +
     (paid >= N ? '<br>lease paid off. still leased somehow.' : `<br>${paid} of ${N} hay payments made`) +
+    (trailText ? `<br>${esc(trailText)}` : '') +
     (calves.size ? `<br>${esc([...calves.keys()][0])}: lessor's calf, $0.00 booked` : '') +
     (performance.now() < freshUntil ? '<br><span class="fresh">✨ freshly brushed</span>' : '');
 }
@@ -285,22 +297,23 @@ function makeMapRenderer() {
     const ox = W / 2 - player.pos.x * k, oy = H / 2 - player.pos.z * k;
     const X = x => ox + x * k, Y = z => oy + z * k;
     g.fillStyle = '#3f86a8'; g.fillRect(0, 0, W, H);
-    drawTerrain(g, X, Y, k, fences, true, world);
-    paintWeather(g,X,Y,k,world,storm);
+    drawTerrain(g, X, Y, k, fences, true, world,changes,closed);
+    paintWeather(g,X,Y,k,world,storm); markTrail(g,X,Y,k);
     for (const patch of forage.values()) if (patch.visible) {
       dot(X(patch.position.x), Y(patch.position.z), 1.1 * k, foodColor(patch.userData.zone), '#fff1cb');
       tag(X(patch.position.x), Y(patch.position.z) - k, patch.userData.name, '#fff1cb');
     }
     g.fillStyle = '#b8432f'; g.fillRect(X(BARN.x - BARN.w / 2), Y(BARN.z - BARN.d / 2), BARN.w * k, BARN.d * k);
+    g.fillStyle = '#d8b14d'; g.fillRect(X(BARN.x+BARN.w/2+.6),Y(BARN.z+2.5),1.8*k,2.1*k);
     g.fillStyle = '#fbf6ea'; g.font = '800 14px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('barn', X(BARN.x), Y(BARN.z));
     for (const b of bales) if (b.visible) dot(X(b.position.x), Y(b.position.z), 0.75 * b.scale.x * k, '#e1b84d', '#a8862c');
     dot(X(BRUSH.postX), Y(BRUSH.z), Math.max(2, BRUSH.postR * k), '#3d4146');
     dot(X(BRUSH.x), Y(BRUSH.z), BRUSH.r * k + 2, '#2f9a45', '#1d6e30');
     tag(X(BRUSH.x), Y(BRUSH.z) - BRUSH.r * k, 'brush', '#cdeccf');
-    for (const c of calves.values()) { dot(X(c.position.x), Y(c.position.z), 0.5 * k, '#fbfbf7', '#2b2a28'); tag(X(c.position.x), Y(c.position.z) - 0.5 * k, c.userData.name); }
+    for (const c of calves.values()) { if(!c.visible)continue; dot(X(c.position.x), Y(c.position.z), 0.5 * k, '#fbfbf7', '#2b2a28'); tag(X(c.position.x), Y(c.position.z) - 0.5 * k, c.userData.name); }
     for (const c of herd) { dot(X(c.position.x), Y(c.position.z), 0.8 * k, '#fbfbf7', '#2b2a28'); tag(X(c.position.x), Y(c.position.z) - 0.8 * k, c.userData.mooT > 0 ? 'moo!' : c.userData.name); }
     if (bison.seg) { const snorting = bisonSeg(serverNow())?.mode === 'snort'; dot(X(bison.x), Y(bison.z), 1.4 * k, '#4a2f1d', snorting ? '#ff8a65' : '#1f1611'); tag(X(bison.x), Y(bison.z) - 1.4 * k, snorting ? 'BISON1 snort!' : 'BISON1', '#d9b38c'); }
-    for (const p of net.peers.values()) { const c = p.cow; dot(X(c.position.x), Y(c.position.z), 0.9 * k, '#fbfbf7', '#2f8a3c'); tag(X(c.position.x), Y(c.position.z) - 0.9 * k, c.userData.mooT > 0 ? p.name + ': moo!' : p.name, '#e7f5e4'); }
+    for (const p of net.peers.values()) { const c = p.cow; if(!c.visible)continue; dot(X(c.position.x), Y(c.position.z), 0.9 * k, '#fbfbf7', '#2f8a3c'); tag(X(c.position.x), Y(c.position.z) - 0.9 * k, c.userData.mooT > 0 ? p.name + ': moo!' : p.name, '#e7f5e4'); }
     const ls = bisonSeg(serverNow());
     if (ls?.mode === 'snort' && ls.charge) {
       const c = ls.charge, len = c.speed * (c.t1 - c.t0) / 1000, w = (BISON_R + 0.8) * k, ex = X(c.x0 + c.dx * len), ey = Y(c.z0 + c.dz * len), nx = -c.dz * w, ny = c.dx * w;
@@ -320,23 +333,38 @@ function makeMapRenderer() {
   };
   return r;
 }
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const phone = isTouch || innerWidth < 640;
+const cap = Object.freeze({calls:phone?90:140, triangles:phone?32000:62000, distance:phone?80:128});
+let detail = 2, range = cap.distance, fps = 60, calls = 0, triangles = 0, chunks = 0;
+let sampleTime = performance.now(), sampleFrames = 0, goodSamples = 0;
+function adjustDetail(now) {
+  sampleFrames++;
+  if(now - sampleTime < 1100) return;
+  fps = sampleFrames*1000/(now-sampleTime); sampleTime=now; sampleFrames=0;
+  goodSamples = fps > 52 ? goodSamples+1 : 0;
+  const next = fps<29 ? Math.max(0,detail-1) : goodSamples>=5 ? Math.min(2,detail+1) : detail;
+  if(next===detail || document.hidden) return;
+  detail=next; goodSamples=0; range=Math.round(cap.distance*[.65,.8,1][detail]);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, phone?1:1.5)*[.64,.82,1][detail]);
+  camera.far=range; camera.updateProjectionMatrix();
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio,phone?1:1.5));
 renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// The admission budget covers one colour pass. No unmetered shadow-camera pass.
+renderer.shadowMap.enabled = false;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
 const SKY = new THREE.Color('#bfe3ff');
 scene.fog = new THREE.Fog(SKY, 60, 190);
 
-const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 320);
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, range);
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
 // sky dome, kept centred on the cow so the far side never falls past the camera's reach
 const sky = scene.add(new THREE.Mesh(
-  new THREE.SphereGeometry(300, 32, 16),
+  new THREE.SphereGeometry(1, 16, 8),
   new THREE.ShaderMaterial({
     side: THREE.BackSide, fog: false, depthWrite: false,
     uniforms: { top: { value: new THREE.Color('#5fa8f0') }, bottom: { value: SKY } },
@@ -349,42 +377,11 @@ const updateWeather = weatherScene(scene,sky,world,flat);
 scene.add(new THREE.HemisphereLight('#dff1ff', '#5d8a3c', 1.1));
 const sun = new THREE.DirectionalLight('#fff4dc', 2.2);
 sun.position.set(40, 60, 25);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 160 });
-sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
 const mat = c => new THREE.MeshLambertMaterial({ color: c });
 const box = (w, h, d, m) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.castShadow = o.receiveShadow = true; return o; };
 
-
-// grass tufts
-{
-  const n = isTouch ? 3500 : 9000;
-  const geo = new THREE.ConeGeometry(0.06, 0.55, 3); geo.translate(0, 0.27, 0);
-  const grass = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial(), n);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
-  for (let i = 0; i < n; i++) {
-    p.set((Math.random() * 2 - 1) * FENCE, 0, (Math.random() * 2 - 1) * FENCE);
-    e.set((Math.random() - .5) * .5, Math.random() * 6.28, (Math.random() - .5) * .5);
-    const h = 0.6 + Math.random() * 0.9; s.set(1, h, 1);
-    grass.setMatrixAt(i, m.compose(p, q.setFromEuler(e), s));
-    grass.setColorAt(i, c.setHSL(0.24 + Math.random() * 0.07, 0.55, 0.32 + Math.random() * 0.15));
-  }
-  scene.add(grass);
-}
-
-// flowers
-{
-  const geo = new THREE.SphereGeometry(0.09, 6, 4);
-  const cols = ['#ffffff', '#ffe066', '#ff9ec7', '#c9a0ff'];
-  for (const col of cols) {
-    const n = 120, im = new THREE.InstancedMesh(geo, mat(col), n), m = new THREE.Matrix4();
-    for (let i = 0; i < n; i++) im.setMatrixAt(i, m.makeTranslation((Math.random() * 2 - 1) * FENCE, 0.35, (Math.random() * 2 - 1) * FENCE));
-    scene.add(im);
-  }
-}
 
 // fence
 {
@@ -432,7 +429,7 @@ const BRUSH = { ...BRUSH_SPOT, r: 0.55, postX: BRUSH_SPOT.x - 1.5, postR: 0.15, 
   scene.add(g);
 }
 
-addBiomes(scene, label, world);
+const streamChunks = flat ? null : addBiomes(scene, label, world);
 const seaCow = makeSeaCow(!flat, world); scene.add(seaCow);
 
 // clouds
@@ -462,6 +459,12 @@ function label(text, bg = '#fffdf7') {
   return new THREE.CanvasTexture(cv);
 }
 const white = mat('#fbfbf7'), black = mat('#2b2a28'), pink = mat('#f4a9b8'), horn = mat('#e8d8b0'), tagM = mat('#f2c94c');
+const cowPaint = new THREE.MeshLambertMaterial({vertexColors:true});
+function bakeBody(root, animated) {
+  const parts = root.children.filter(o=>o.isMesh && o!==animated);
+  const body = new THREE.Mesh(combineParts(parts),cowPaint);
+  for(const part of parts){root.remove(part);part.geometry.dispose();} root.add(body);
+}
 function makeCow(name) {
   const cow = new THREE.Group();
   const body = box(1.1, 1.0, 2.2, white); body.position.y = 1.15; cow.add(body);
@@ -485,6 +488,8 @@ function makeCow(name) {
   const tag = box(0.04, 0.16, 0.14, tagM); tag.position.set(0.64, 0.08, 0); head.add(tag);
   const tail = box(0.08, 0.8, 0.08, white); tail.position.set(0, 1.0, -1.12); tail.rotation.x = 0.2; cow.add(tail);
   const tuft = box(0.14, 0.2, 0.14, black); tuft.position.set(0, 0.55, -1.2); cow.add(tuft);
+  // Keep the three animated pieces independent, not a draw per eye or hoof.
+  if(!flat) { bakeBody(head); bakeBody(cow,tail); }
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: label(name), depthWrite: false }));
   sprite.scale.set(1.4, 0.52, 1); sprite.position.y = 2.6; cow.add(sprite);
   cow.userData = { head, tail, sprite, name, nameTex: sprite.material.map };
@@ -494,7 +499,7 @@ function makeCow(name) {
 const herd = [];
 for (let i = 2; i <= 6; i++) {
   const c = makeCow('cow' + i);
-  c.position.set((Math.random() * 2 - 1) * 30, 0, (Math.random() * 2 - 1) * 20 + 8);
+  do c.position.set((Math.random()*2-1)*30,0,(Math.random()*2-1)*20+8); while (!world.free(c.position.x,c.position.z,1.2));
   c.rotation.y = Math.random() * 6.28;
   Object.assign(c.userData, { target: null, wait: Math.random() * 3, speed: 1 + Math.random() * 0.6, mooTex: null, mooT: 0, phase: Math.random() * 6 });
   herd.push(c); scene.add(c);
@@ -508,7 +513,8 @@ function syncCalves(list) {
   for (const c of list) {
     if (calves.has(c.name)) continue;
     const m = makeCow(c.name); m.scale.setScalar(0.55); m.userData.sprite.scale.multiplyScalar(1.6);
-    const p = calfAt(c, serverNow(), null, world);
+    const anchor=c.mom??c; m.visible=Math.hypot(anchor.x-player.pos.x,anchor.z-player.pos.z)<=range+16;
+    const p = m.visible ? calfAt(c, serverNow(), null, world, closed, activeBales) : anchor;
     m.position.set(p.x, 0, p.z); m.rotation.y = Math.atan2(BRUSH.x - c.x, BRUSH.z - c.z);
     calves.set(c.name, m); scene.add(m);
   }
@@ -539,6 +545,7 @@ function makeBison() {
     const h2 = box(0.12, 0.26, 0.12, hornM); h2.position.set(sg * 0.72, 0.52, 0); h2.rotation.z = -sg * 0.3; head.add(h2);
   }
   const tail = box(0.1, 0.7, 0.1, dark); tail.position.set(0, 1.4, -1.65); tail.rotation.x = 0.25; b.add(tail);
+  if(!flat) { bakeBody(head); bakeBody(b,tail); }
   const nameTex = label('BISON1', '#d9b38c'), snortTex = label('snort!', '#ff8a65');
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTex, depthWrite: false }));
   sprite.scale.set(1.8, 0.66, 1); sprite.position.y = 3.4; b.add(sprite);
@@ -548,7 +555,9 @@ function makeBison() {
 }
 const BISON_R = 1.6; // her body, for bumping
 // her charge lane, lit on the ground for the snort: as wide as a hit, as long as the run
-const laneGeo = new THREE.PlaneGeometry(1, 1); laneGeo.rotateX(-Math.PI / 2); laneGeo.translate(0, 0, 0.5);
+const laneGeo = new THREE.PlaneGeometry(1, 1, 1, 24); laneGeo.rotateX(-Math.PI / 2); laneGeo.translate(0, 0, 0.5);
+const laneVerts=laneGeo.attributes.position, laneBase=laneVerts.array.slice();
+let laneTime=null;
 const lane = new THREE.Mesh(laneGeo, new THREE.MeshBasicMaterial({ color: '#ff3b1f', transparent: true, opacity: 0.7, depthWrite: false }));
 lane.visible = false; scene.add(lane);
 const bison = { seg: null, offset: 0, model: makeBison(), x: 28, z: -22, snorted: 0, hitCharge: 0, seen: false };
@@ -586,31 +595,47 @@ const hayTex = (() => {
 })();
 const hayM = new THREE.MeshLambertMaterial({ map: hayTex });
 const bales = [];
-// the server decides where each of this cow's bales is; until it answers they go anywhere
+// Draw only the active bales in the server snapshot.
 function placeBale(b, spot) {
-  let p = spot && new THREE.Vector3(spot.x, 0, spot.z);
-  if (!p) do p = randomSpot(4); while (blocked(p.x, p.z, 3) || p.length() < 4);
+  const p = spot;
   b.position.set(p.x, 0.75, p.z); b.rotation.y = Math.random() * 6.28; b.scale.setScalar(1);
   b.visible = true; b.userData.eaten = 0; b.userData.respawn = 0;
 }
 const forage = new Map();
 function syncFood(data) {
+  if ('stormAnchor' in data) stormAnchor=data.stormAnchor ?? SPAWN;
+  if (data.stormScale) stormScale=data.stormScale;
+  if(data.changes) {
+    changes=data.changes;
+    const key=JSON.stringify([data.changes.bridges,data.changes.burns]);
+    if(key!==overlayKey){ overlayKey=key; overlayVersion++; closed=closedCells(changes); }
+  }
   syncBales(data.bales);
-  for (const [id,p] of forage) if (id.startsWith('storm-')) p.visible = false;
+  if (!data.forage && !('reward' in data)) return;
+  const local = new Set((data.forage || []).map(s=>s.zone)); if(data.reward) local.add(data.reward.zone);
+  for (const [id,p] of forage) if (!local.has(id) && (data.forage || id.startsWith('storm-'))) {
+    if(player.eating===p) player.eating=null;
+    scene.remove(p); forage.delete(id); p.traverse(o=>{if(o.isMesh)o.geometry.dispose();o.material?.map?.dispose();o.material?.dispose();});
+  }
   for (const spot of [...(data.forage || []), ...(data.reward ? [data.reward] : [])]) {
     let patch = forage.get(spot.zone);
     if (!patch) {
       patch = createForage(spot, label); forage.set(spot.zone, patch); scene.add(patch);
     }
-    if (player.eating === patch) continue;
+    if (player.eating === patch && spot.in===0) continue;
+    if (player.eating === patch) player.eating=null;
     patch.position.set(spot.x, world.groundY(spot.x, spot.z), spot.z); patch.scale.setScalar(1);
     patch.visible = spot.in === 0; patch.userData.eaten = 0;
   }
 }
 function syncBales(list) {
+  if (!list) return;
+  activeBales = list.filter(s=>s.in<=0);
   list.forEach((s, i) => {
     const b = bales[i];
-    if (!b || player.eating === b) return;
+    if (!b) return;
+    if(player.eating === b && s.in === 0) return;
+    if(player.eating === b) player.eating = null;
     b.userData.spot = s;
     if (s.in > 0) { b.visible = false; b.userData.respawn = s.in / 1000; }
     else if (!b.visible || Math.hypot(b.position.x - s.x, b.position.z - s.z) > 0.3) placeBale(b, s);
@@ -620,7 +645,7 @@ for (let i = 0; i < 12; i++) {
   const b = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 1.3, 20), hayM);
   b.rotation.order = 'YXZ'; b.castShadow = b.receiveShadow = true;
   b.geometry.rotateZ(Math.PI / 2);
-  placeBale(b); bales.push(b); scene.add(b);
+  b.visible=false; bales.push(b); scene.add(b);
 }
 // a little stack by the barn
 for (let i = 0; i < 3; i++) {
@@ -782,15 +807,17 @@ async function award(kind, why, extra) {
   for (let tries = 0; tries < 2; tries++) {
     try {
       if (!session) await startSession();
+      const sentSeq = seq+1, sentSession=session;
       const d = await report('points', { kind, ...extra });
-      board[myName] = { pts: d.pts };
-      if (d.bales) syncFood(d);
+      if (session!==sentSession) return;
+      board[myName] = { pts: Math.max(d.pts,myPts()) };
+      if(sentSeq>=latestSnapshot){latestSnapshot=sentSeq; syncFood(d); }
       renderHud(); renderBoard();
-      if (why) toast(`${why} +${d.awarded}`, 1600);
+      if (why) toast(d.awarded ? `${why} +${d.awarded}` : why,1600);
       return d;
     } catch (e) {
       if (e.status === 404) { session = null; continue; }
-      if (why && e.status !== 429) toast(kind === 'forage' ? e.message : why, 1600);
+      if (why && e.status !== 429) toast(['forage','repair','hay'].includes(kind) ? e.message : why, 1600);
       return;
     }
   }
@@ -857,6 +884,8 @@ function nearestFood() {
 }
 function tryEat() {
   if (player.eating) return;
+  const id=repairTarget(world,changes,player.pos,activeBales);
+  if(id){award('repair','repaired.',{item:id}); return;}
   const b = nearestFood();
   if (!b) { toast('get closer to hay or a forage patch.'); return; }
   player.eating = b; player.eatT = 0; b.userData.eaten = 1; crunchSound();
@@ -939,7 +968,7 @@ const net = {
   },
   send(ev) { if (this.sendEv) this.sendEv(ev); },
   onState(d, id) {
-    if (!d || typeof d !== 'object') return;
+    if (!d || ![d.x,d.z].every(v=>Number.isFinite(v) && Math.abs(v)<2**40)) return;
     let p = this.peers.get(id);
     if (!p) {
       if (this.peers.size >= MAX_PEERS) return;
@@ -947,14 +976,13 @@ const net = {
       const cow = makeCow(name);
       cow.userData.phase = Math.random() * 6; cow.userData.fx = {};
       p = { id, name, cow, x: 0, z: 0, yaw: 0, last: 0, eating: 0 };
-      cow.position.set(Number(d.x) || 0, 0, Number(d.z) || 0);
+      cow.visible=false;
       scene.add(cow); this.peers.set(id, p); this.updateStatus(); renderBoard();
     }
     const name = cleanName(d.n);
     if (name && name !== p.name) { p.name = name; p.cow.userData.nameTex = label(name); p.cow.userData.sprite.material.map = p.cow.userData.nameTex; renderBoard(); }
-    const lim = EDGE - COW_RADIUS;
     const num = (v, def) => (Number.isFinite(Number(v)) ? Number(v) : def);
-    p.x = Math.max(-lim, Math.min(lim, num(d.x, p.x))); p.z = Math.max(-lim, Math.min(lim, num(d.z, p.z)));
+    p.x = d.x; p.z = d.z;
     p.yaw = num(d.y, p.yaw); p.eating = d.e ? 1 : 0; p.last = performance.now();
   },
   onEv(d, id) {
@@ -983,8 +1011,13 @@ const net = {
     for (const [id, p] of this.peers) {
       if (now - p.last > 6000) { this.drop(id); continue; }
       const c = p.cow, u = c.userData, k = Math.min(1, dt * 10);
+      if (Math.hypot(p.x-player.pos.x,p.z-player.pos.z)>range+16){c.visible=false;continue;}
+      if (!c.visible || Math.hypot(c.position.x-p.x,c.position.z-p.z)>range) {
+        const start=travel(p.x,p.z,p.x,p.z); c.position.set(start.x,0,start.z); c.visible=true;
+      }
       const moving = Math.hypot(p.x - c.position.x, p.z - c.position.z) > 0.05;
-      c.position.x += (p.x - c.position.x) * k; c.position.z += (p.z - c.position.z) * k;
+      const dxStep=p.x-c.position.x, dzStep=p.z-c.position.z, blend=Math.min(k,12*dt/Math.max(.001,Math.hypot(dxStep,dzStep)));
+      walkTo(c.position,c.position.x+dxStep*blend,c.position.z+dzStep*blend,COW_RADIUS);
       c.position.y = world.groundY(c.position.x, c.position.z) + (moving ? Math.abs(Math.sin(t * 8)) * 0.04 : 0);
       // a player's yaw faces -z at 0; the cow model faces +z
       const want = p.yaw + Math.PI;
@@ -1008,56 +1041,78 @@ const zoneName = document.getElementById('zone-name');
 let currentZone;
 function drawMinimap() {
   const zone = world.biomeAt(player.pos.x, player.pos.z);
-  if (zone !== currentZone) {
+  if (zone.id !== currentZone) {
     if (playing) toast(zone.name, 1500);
-    currentZone = zone;
+    currentZone = zone.id;
   }
-  const g = mapInk, size = minimap.width, k = (size - 4) / (EDGE * 2);
-  const axis = coord => size / 2 + coord * k;
+  const g = mapInk, size = minimap.width, k = size / (phone ? 144 : 208);
+  const X = x => size/2+(x-player.pos.x)*k, Y=z=>size/2+(z-player.pos.z)*k;
   g.fillStyle = '#3f86a8'; g.fillRect(0, 0, size, size);
-  drawTerrain(g, axis, axis, k, fences, false, world);
-  g.fillStyle = '#784237'; g.fillRect(axis(BARN.x - BARN.w / 2), axis(BARN.z - BARN.d / 2), BARN.w * k, BARN.d * k);
+  drawTerrain(g, X, Y, k, fences, false, world,changes,closed);
+  g.fillStyle = '#784237'; g.fillRect(X(BARN.x - BARN.w / 2), Y(BARN.z - BARN.d / 2), BARN.w * k, BARN.d * k);
   for (const item of forage.values()) if (item.visible) {
-    g.beginPath(); g.arc(axis(item.position.x), axis(item.position.z), 5, 0, Math.PI * 2);
+    g.beginPath(); g.arc(X(item.position.x), Y(item.position.z), 5, 0, Math.PI * 2);
     g.fillStyle = foodColor(item.userData.zone); g.fill(); g.strokeStyle = '#fffdf7'; g.lineWidth = 2; g.stroke();
   }
-  for (const c of calves.values()) { g.beginPath(); g.arc(axis(c.position.x), axis(c.position.z), 2.5, 0, Math.PI * 2); g.fillStyle = '#fbfbf7'; g.fill(); g.strokeStyle = '#2b2a28'; g.lineWidth = 1; g.stroke(); }
-  paintWeather(g,axis,axis,k,world,storm);
+  for (const c of calves.values()) { if(!c.visible)continue; g.beginPath(); g.arc(X(c.position.x), Y(c.position.z), 2.5, 0, Math.PI * 2); g.fillStyle = '#fbfbf7'; g.fill(); g.strokeStyle = '#2b2a28'; g.lineWidth = 1; g.stroke(); }
+  paintWeather(g,X,Y,k,world,storm); markTrail(g,X,Y,k);
   if (sand) { g.fillStyle = '#d7bb8ee8'; g.fillRect(0,0,size,size); }
-  g.save(); g.translate(axis(player.pos.x), axis(player.pos.z)); g.rotate(-player.yaw);
+  g.save(); g.translate(size/2, size/2); g.rotate(-player.yaw);
   g.beginPath(); g.moveTo(0, -9); g.lineTo(6, 6); g.lineTo(0, 3); g.lineTo(-6, 6); g.closePath();
   g.fillStyle = '#ffd6de'; g.fill(); g.strokeStyle = '#2b2a28'; g.stroke(); g.restore();
 }
 
 const clock = new THREE.Clock();
 const fwd = new THREE.Vector3(), right = new THREE.Vector3(), step = new THREE.Vector3();
-function collide(p, r) {
-  if (p !== player.pos) {
-    const lim = FENCE - r; p.x = Math.max(-lim, Math.min(lim, p.x)); p.z = Math.max(-lim, Math.min(lim, p.z));
+// Admit whole drawables before rendering, including all legacy hub/cow meshes.
+// Hidden for this pass only: visibility in the simulation (notably hay) never changes.
+const frustum=new THREE.Frustum(), projection=new THREE.Matrix4(), sphere=new THREE.Sphere();
+const visibleDraws=[], skipped=[];
+function drawBudgeted() {
+  scene.updateMatrixWorld(); camera.updateMatrixWorld();
+  frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+  visibleDraws.length=skipped.length=0;
+  scene.traverseVisible(o=>{
+    if(!o.isMesh && !o.isSprite) return;
+    if(o.isSprite) {
+      sphere.center.setFromMatrixPosition(o.matrixWorld);
+      sphere.radius=.75*o.matrixWorld.getMaxScaleOnAxis();
+    } else {
+      const owner=o.isInstancedMesh?o:o.geometry;
+      if(!owner.boundingSphere)owner.computeBoundingSphere();
+      sphere.copy(owner.boundingSphere).applyMatrix4(o.matrixWorld);
+    }
+    const d=Math.max(0,camera.position.distanceTo(sphere.center)-sphere.radius);
+    if(d>range || !frustum.intersectsSphere(sphere) || (o.userData.grass && d>(detail===0?9:20))) { skipped.push(o);return; }
+    const geo=o.geometry, mats=Array.isArray(o.material)?o.material:[o.material];
+    let n=0,cost=0;
+    for(let j=0;j<(Array.isArray(o.material)?geo.groups.length:1);j++) {
+      const group=Array.isArray(o.material)?geo.groups[j]:null, m=mats[group?.materialIndex??0]; if(!m?.visible) continue;
+      const passes=m.transparent && m.side===THREE.DoubleSide && !m.forceSinglePass ? 2:1;
+      n+=passes; cost+=passes*(o.isSprite?2:(group?.count??geo.index?.count??geo.attributes.position.count)/3)*(o.isInstancedMesh?o.count:1);
+    }
+    const rank=o===sky || o.parent===snout ? -1 : (o.userData.rank??2);
+    visibleDraws.push({o,rank,d,n,cost});
+  });
+  visibleDraws.sort((a,b)=>a.rank-b.rank || a.d-b.d);
+  let usedCalls=0,usedTriangles=0;
+  for(const {o,n,cost} of visibleDraws) {
+    if(usedCalls+n>cap.calls || usedTriangles+cost>cap.triangles) skipped.push(o);
+    else {usedCalls+=n;usedTriangles+=cost;}
   }
-  if (p !== player.pos && inBarn(p.x, p.z, r)) {
-    const dx = p.x - BARN.x, dz = p.z - BARN.z, ox = BARN.w / 2 + r - Math.abs(dx), oz = BARN.d / 2 + r - Math.abs(dz);
-    if (ox < oz) p.x += Math.sign(dx) * ox; else p.z += Math.sign(dz) * oz;
-  }
-  for (const [cx, cr] of [[BRUSH.x, BRUSH.r], [BRUSH.postX, BRUSH.postR]]) {
-    const dx = p.x - cx, dz = p.z - BRUSH.z, d = Math.hypot(dx, dz), min = r + cr;
-    if (d < min && d > 0.0001) { p.x += dx / d * (min - d); p.z += dz / d * (min - d); }
-  }
-  for (const b of bales) {
-    if (!b.visible) continue;
-    const dx = p.x - b.position.x, dz = p.z - b.position.z, d = Math.hypot(dx, dz), min = r + 0.75 * b.scale.x;
-    if (d < min && d > 0.0001) { p.x += dx / d * (min - d); p.z += dz / d * (min - d); }
-  }
-  pushOffSeaCow(p, r, performance.now() / 1000, world);
+  for(const o of skipped)o.visible=false;
+  try {renderer.render(scene,camera); calls=renderer.info.render.calls; triangles=renderer.info.render.triangles;}
+  finally {for(const o of skipped)o.visible=true;}
 }
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
 
-  storm = stormAt(world, serverNow(), stormScale);
+  adjustDetail(performance.now());
+  storm = stormAt(world, serverNow(), stormScale, stormAnchor ?? SPAWN);
   const weatherLabel = storm ? ' · ' + storm.kind + (storm.stage === 'active' ? '' : ' ' + storm.stage) : '';
   const caption = world.biomeAt(player.pos.x,player.pos.z).name + weatherLabel;
   if (zoneName.textContent !== caption) zoneName.textContent = caption;
-  sand = updateWeather(storm,player.pos.x,player.pos.z,serverNow()/1000);
+  sand = updateWeather(storm,player.pos.x,player.pos.z,serverNow()/1000,range);
   const frameX = player.pos.x, frameZ = player.pos.z;
   // walk
   let mx = 0, mz = 0;
@@ -1076,10 +1131,11 @@ function frame() {
     right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
     if (flat) { step.set(mx, 0, -mz).normalize().multiplyScalar(speed * dt); player.yaw = Math.atan2(-step.x, -step.z); }
     else step.copy(fwd).multiplyScalar(mz).addScaledVector(right, mx).normalize().multiplyScalar(speed * dt);
-    player.pos.add(step);
+    walkTo(player.pos,frameX+step.x,frameZ+step.z,COW_RADIUS);
     player.bob += dt * speed * 2.2;
   }
-  collide(player.pos, 0.8);
+  const walkedX=player.pos.x, walkedZ=player.pos.z;
+  pushOffSeaCow(player.pos, COW_RADIUS, performance.now()/1000, world);
   for (const c of herd) {
     const dx = player.pos.x - c.position.x, dz = player.pos.z - c.position.z, d = Math.hypot(dx, dz);
     if (d < 1.6 && d > 0.001) { player.pos.x += dx / d * (1.6 - d); player.pos.z += dz / d * (1.6 - d); }
@@ -1098,15 +1154,18 @@ function frame() {
       if (b.userData.zone) {
         award('forage', b.userData.name, { zone: b.userData.zone });
       } else {
-        hay += 1; localStorage.setItem(KEY, String(hay)); renderHud();
-        award('hay', hay % 10 === 0 ? hay + ' bales!' : 'nom. ' + usd(P) + ' hay payment made.', { bale: bales.indexOf(b) });
+        award('hay',(hay+1)%10===0 ? (hay+1)+' bales!' : 'nom. '+usd(P)+' hay payment made.',{bale:bales.indexOf(b)}).then(d=>{
+          if(d?.awarded){hay++;localStorage.setItem(KEY,String(hay));renderHud();}
+        });
       }
       net.send({ t: 'eat' });
     }
   }
-  for (const b of bales) if (!b.visible && (b.userData.respawn -= dt) <= 0) placeBale(b, b.userData.spot);
-  const near = playing && !player.eating && nearestFood();
-  if (near) promptEl.textContent = (isTouch ? 'tap eat · ' : 'press e to eat ') + (near.userData.name || 'hay');
+
+  const repair=playing && !player.eating && repairTarget(world,changes,player.pos,activeBales);
+  const near = repair || (playing && !player.eating && nearestFood());
+  if (repair) promptEl.textContent = isTouch ? 'tap eat · repair' : 'press e to repair';
+  else if (near) promptEl.textContent = (isTouch ? 'tap eat · ' : 'press e to eat ') + (near.userData.name || 'hay');
   promptEl.classList.toggle('show', !!near);
 
   camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.012);
@@ -1137,34 +1196,34 @@ function frame() {
       }
       if (!tgt) do tgt = randomSpot(); while (blocked(tgt.x, tgt.z, 2.5));
       u.target = tgt; c.rotation.y = back;
-      c.position.x += Math.sin(back) * 0.3; c.position.z += Math.cos(back) * 0.3; collide(c.position, 1.2);
+      walkTo(c.position,c.position.x+Math.sin(back)*.3,c.position.z+Math.cos(back)*.3,1.2);
       u.chk = { x: c.position.x, z: c.position.z, t };
       continue;
     }
     const want = Math.atan2(dx, dz);
     let diff = want - c.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     c.rotation.y += diff * Math.min(1, dt * 2);
-    c.position.x += Math.sin(c.rotation.y) * u.speed * dt; c.position.z += Math.cos(c.rotation.y) * u.speed * dt;
-    collide(c.position, 1.2);
+    walkTo(c.position,c.position.x+Math.sin(c.rotation.y)*u.speed*dt,c.position.z+Math.cos(c.rotation.y)*u.speed*dt,1.2);
     const pdx = c.position.x - player.pos.x, pdz = c.position.z - player.pos.z, pd = Math.hypot(pdx, pdz);
-    if (pd < 1.6 && pd > 0.001) { c.position.x += pdx / pd * (1.6 - pd); c.position.z += pdz / pd * (1.6 - pd); }
+    if (pd < 1.6 && pd > 0.001) { walkTo(c.position,c.position.x+pdx/pd*(1.6-pd),c.position.z+pdz/pd*(1.6-pd),1.2); }
     u.head.position.y = 1.55;
-    c.position.y = Math.abs(Math.sin(t * (storm?.stage === 'warning' ? 13 : 6) + u.phase)) * (storm?.stage === 'warning' ? .18 : .04);
+    c.position.y = world.groundY(c.position.x,c.position.z)+Math.abs(Math.sin(t * (storm?.stage === 'warning' ? 13 : 6) + u.phase)) * (storm?.stage === 'warning' ? .18 : .04);
   }
 
   // calves: every page works out the same spot from the farm's clock and where the farm last saw her dam
   for (const m of calves.values()) {
     const u = m.userData, c = u.calf, sn = serverNow();
-    // her dam's spot comes once a second, so glide it instead of jumping the calf
-    if (c.mom) { u.mom ??= { ...c.mom }; const k = Math.min(1, dt * 3); u.mom.x += (c.mom.x - u.mom.x) * k; u.mom.z += (c.mom.z - u.mom.z) * k; }
-    else u.mom = null;
-    const bseg = bisonSeg(sn), p = calfAt({ ...c, mom: u.mom }, sn, bseg && segAt(bseg, sn), world);
-    const dx = p.x - m.position.x, dz = p.z - m.position.z, d = Math.hypot(dx, dz);
-    m.position.x = p.x; m.position.z = p.z;
+    const anchor=c.mom??c;
+    if(Math.hypot(anchor.x-player.pos.x,anchor.z-player.pos.z)>range+16){m.visible=false;continue;}
+    const bseg = bisonSeg(sn), target = calfAt(c,sn,bseg && segAt(bseg,sn),world,closed,activeBales);
+    if(!m.visible){m.position.set(target.x,0,target.z);m.visible=true;}
+    const ox=m.position.x, oz=m.position.z, k=Math.min(1,dt*4);
+    walkTo(m.position,ox+(target.x-ox)*k,oz+(target.z-oz)*k,CALF_RADIUS);
+    const dx=m.position.x-ox, dz=m.position.z-oz, d=Math.hypot(dx,dz);
     const speed = d / Math.max(dt, 1e-3);
     u.hop = (u.hop ?? 0) + dt * Math.min(speed, 6) * 2.2;
     if (d > 1e-3) { let diff = Math.atan2(dx, dz) - m.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff)); m.rotation.y += diff * Math.min(1, dt * 6); }
-    m.position.y = world.groundY(p.x, p.z) + (speed > 0.2 ? Math.abs(Math.sin(u.hop)) * 0.12 : 0);
+    m.position.y = world.groundY(m.position.x, m.position.z) + (speed > 0.2 ? Math.abs(Math.sin(u.hop)) * 0.12 : 0);
     u.head.position.y = speed > 0.2 ? 1.55 : 1.3 + Math.sin(t * 1.5 + c.born % 7) * 0.05; // grazing when she stops
     u.tail.rotation.z = Math.sin(t * 4 + c.born % 5) * 0.4;
   }
@@ -1175,19 +1234,27 @@ function frame() {
     const bm = bison.model, u = bm.userData, sn = serverNow(), p = segAt(bs, sn);
     // glide over the small jump when a fresher plan arrives; a charge is drawn exactly
     if (!bm.visible || bs.mode === 'charge') { bison.x = p.x; bison.z = p.z; }
-    else { const k = Math.min(1, dt * 8); bison.x += (p.x - bison.x) * k; bison.z += (p.z - bison.z) * k; }
+    else { const k = Math.min(1, dt * 8); const slide=world.travel(bison.x,bison.z,bison.x+(p.x-bison.x)*k,bison.z+(p.z-bison.z)*k,BISON_R,0,closed); bison.x=slide.x;bison.z=slide.z; }
     p.x = bison.x; p.z = bison.z; bm.visible = true;
     bm.position.set(p.x, 0, p.z);
     let want = Math.atan2(bs.dx, bs.dz), diff = want - bm.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     bm.rotation.y += diff * Math.min(1, dt * (bs.mode === 'snort' ? 8 : 3));
     const moving = bs.speed > 0 && sn < bs.t1;
-    bm.position.y = moving ? Math.abs(Math.sin(t * (bs.mode === 'charge' ? 14 : 5))) * (bs.mode === 'charge' ? 0.12 : 0.04) : 0;
+    bm.position.y = world.groundY(p.x,p.z) + (moving ? Math.abs(Math.sin(t * (bs.mode === 'charge' ? 14 : 5))) * (bs.mode === 'charge' ? 0.12 : 0.04) : 0);
     u.tail.rotation.z = Math.sin(t * 3) * 0.35;
     lane.visible = bs.mode === 'snort' && !!bs.charge;
     if (lane.visible) {
       const c = bs.charge;
-      lane.position.set(c.x0, 0.04, c.z0); lane.rotation.y = Math.atan2(c.dx, c.dz);
-      lane.scale.set((BISON_R + 0.8) * 2, 1, Math.max(0.1, c.speed * (c.t1 - c.t0) / 1000));
+      if(laneTime!==c.t0) {
+        laneTime=c.t0; const length=c.speed*(c.t1-c.t0)/1000;
+        lane.position.set(c.x0,0,c.z0);
+        for(let i=0;i<laneVerts.count;i++){
+          const forward=laneBase[3*i+2]*length, side=laneBase[3*i]*(BISON_R+.8)*2;
+          const x=c.dx*forward+c.dz*side,z=c.dz*forward-c.dx*side;
+          laneVerts.setXYZ(i,x,world.groundY(c.x0+x,c.z0+z)+.06,z);
+        }
+        laneVerts.needsUpdate=true; laneGeo.computeBoundingSphere();
+      }
       lane.material.opacity = 0.65 + 0.2 * Math.sin(t * 14);
     }
     if (bs.mode === 'snort') {
@@ -1218,14 +1285,17 @@ function frame() {
     // npc cows step aside too, and the usual fence/barn/brush pushes keep them out of gaps
     for (const c of herd) {
       const cx = c.position.x - p.x, cz = c.position.z - p.z, cd = Math.hypot(cx, cz);
-      if (cd < BISON_R + 1.2 && cd > 0.001) { c.position.x += cx / cd * (BISON_R + 1.2 - cd); c.position.z += cz / cd * (BISON_R + 1.2 - cd); collide(c.position, 1.2); }
+      if (cd < BISON_R + 1.2 && cd > 0.001) { walkTo(c.position,c.position.x+cx/cd*(BISON_R+1.2-cd),c.position.z+cz/cd*(BISON_R+1.2-cd),1.2); }
     }
   }
   if (performance.now() < knock.until) {
-    player.pos.x += knock.vx * dt; player.pos.z += knock.vz * dt; collide(player.pos, 0.8);
+    player.pos.x += knock.vx * dt; player.pos.z += knock.vz * dt;
   }
   if (stunned) { camera.rotation.z += Math.sin(t * 9) * 0.04; }
 
+  net.tick(dt,t);
+  const allowed = travel(walkedX,walkedZ,player.pos.x,player.pos.z);
+  player.pos.set(allowed.x,0,allowed.z);
   // brush: touching it starts a scratch, it spins up, then coasts down
   // generous: up against it from any side, or close and looking at it
   const bx = BRUSH.x - player.pos.x, bz = BRUSH.z - player.pos.z, bd = Math.hypot(bx, bz);
@@ -1247,14 +1317,13 @@ function frame() {
   brush.children[1].position.x = touching ? Math.sin(t * 40) * 0.015 : 0; // bristles shake against your side
   if (freshUntil && performance.now() > freshUntil) { freshUntil = 0; renderHud(); }
 
-  // other players' cows glide toward their last synced spot
-  net.tick(dt, t);
-  const allowed = travel(frameX, frameZ, player.pos.x, player.pos.z);
-  player.pos.set(allowed.x, 0, allowed.z);
   camera.position.set(allowed.x, world.groundY(allowed.x, allowed.z) + EYE - dip * 0.6 + Math.sin(player.bob) * 0.05, allowed.z);
-  sky.position.copy(camera.position);
+  sky.position.copy(camera.position); sky.scale.setScalar(range*.96);
   sun.position.set(allowed.x + 40, 60, allowed.z + 25); sun.target.position.set(allowed.x, 0, allowed.z);
-  drawMinimap();
+  if(performance.now()-lastMap>=200){
+    lastMap=performance.now(); drawMinimap();
+    if(playing){const text=trail.update(player.pos,closed,activeBales); if(text!==trailText){trailText=text;renderHud();}}
+  }
   if (performance.now() - (net.lastPush ?? 0) > 100) { net.lastPush = performance.now(); net.pushState(); }
   // tell the server where we are once a second; it only pays for things a cow could have walked to
   // twice as often while BISON1 is close, so her snort shows up quickly on every page
@@ -1265,12 +1334,13 @@ function frame() {
     report('move').then(d => {
       if (session !== sentSession || sentSeq < latestMove) return;
       latestMove = sentSeq;
-      syncFood(d); syncBison(d.bison, d.now); syncCalves(d.calves);
+      if(sentSeq>=latestSnapshot){latestSnapshot=sentSeq;syncFood(d);}
+      syncBison(d.bison, d.now); syncCalves(d.calves);
       if (d.clamped && Math.hypot(d.x - sentX, d.z - sentZ) > .1) {
         const next = travel(d.x, d.z, d.x + player.pos.x - sentX, d.z + player.pos.z - sentZ);
         player.pos.set(next.x, 0, next.z);
       }
-    }).catch(e => { if (e.status === 404) { session = null; startSession().catch(() => {}); } });
+    }).catch(e => { if (session===sentSession && e.status === 404) { session = null; startSession().catch(() => {}); } });
   }
   // whole herd at the brush (2+ cows online, all within 6m): +10, once a minute
   if (playing && net.peers.size >= 1 && performance.now() - lastHerdUp > 60000) {
@@ -1281,7 +1351,8 @@ function frame() {
   for (const c of clouds) { c.position.x += dt * 1.2; if (c.position.x > 200) c.position.x = -200; }
   seaCow.userData.update(performance.now() / 1000, t);
 
-  renderer.render(scene, camera);
+  if(flat) renderer.render(scene,camera);
+  else { chunks=streamChunks(allowed.x,allowed.z,range,detail,changes,closed,overlayVersion); drawBudgeted(); }
   nextFrame();
 }
 // hidden tabs (headless bot browsers report hidden) never fire animation frames and throttle page timers to 1/s,
@@ -1302,7 +1373,7 @@ function nextFrame() {
 }
 document.addEventListener('visibilitychange', () => { frameGen++; frameQueued = false; nextFrame(); });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.cow1 = { player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow, world, get storm() { return storm; } }; // handy for poking at from the console
+window.cow1 = { get diagnostics(){return Object.freeze({fps,calls,triangles,cap,detail,distance:range,chunks});}, trail, player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow, world, get storm() { return storm; } }; // handy for poking at from the console
 frame();
 </script>
 </body>

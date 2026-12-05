@@ -1,6 +1,9 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { scorched } from './chunk-changes.mjs';
+import { drawGuide, guideMesh, guideName } from './trail-guide.mjs';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { BIOMES, CELL, EDGE, N, WATER, heightY } from './world.mjs';
+import { BIOMES, CELL, CHUNK, N, WATER, heightY } from './world.mjs';
 
 const styles = {
   meadow: { food: '#c2477a' },
@@ -32,22 +35,6 @@ const kelpOf = world => Array.from({ length: 22 }, (_, i) => {
 });
 
 const hash = (x, z) => { let h = Math.imul(x, 73856093) ^ Math.imul(z, 19349663); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
-const DENSITY = { woods: .09, bog: .035, ridge: .03, salt: .02, meadow: .006 };
-const LOOK = { woods: 'woods', bog: 'bog', ridge: 'ridge', salt: 'salt', meadow: 'woods' };
-// trees, crystals, peaks and mushrooms scattered by cell, off the roads and clear of the places
-function landmarksOf(world) {
-  const out = [];
-  for (let i = 0; i < N * N; i++) {
-    const b = BIOMES[world.biome[i]].id, x = i % N, z = (i / N) | 0;
-    if (!DENSITY[b] || !world.walk[i] || world.ch[i] < 0.03 || hash(x, z) > DENSITY[b]) continue;
-    if ([i, i - 1, i + 1, i - N, i + N].some(j => world.road[j])) continue;
-    const c = world.centre(i);
-    if (world.sites.some(s => Math.hypot(s.x - c.x, s.z - c.z) < 6)) continue;
-    out.push({ zone: LOOK[b], x: c.x, z: c.z, size: (b === 'meadow' ? .55 : .7) + hash(z, x) * .7 });
-  }
-  return out;
-}
-
 function mesh(geometry, color, x, y, z) {
   const obj = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, flatShading: true }));
   obj.position.set(x, y, z);
@@ -78,7 +65,7 @@ function landmark(id) {
   return group;
 }
 
-const ROAD = '#b08a5a', BED = '#a8b88a';
+const ROAD = '#b08a5a';
 // one colour per cell, for the ground mesh and the maps
 function cellColour(world, i) {
   if (world.pool[i]) return WATER.ground;
@@ -87,69 +74,87 @@ function cellColour(world, i) {
   return BIOMES[world.biome[i]].ground;
 }
 
-export function addBiomes(scene, label, world) {
-  // the ground: one mesh over the whole map, lifted by the generated heights, coloured by biome
-  const geo = new THREE.PlaneGeometry(EDGE * 2, EDGE * 2, N, N);
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.attributes.position, cols = new Float32Array(pos.count * 3), c = new THREE.Color();
-  for (let v = 0; v < pos.count; v++) {
-    const x = pos.getX(v), z = pos.getZ(v);
-    const ci = Math.min(N - 1, Math.round((x + EDGE) / CELL)), cj = Math.min(N - 1, Math.round((z + EDGE) / CELL));
-    const i = cj * N + ci, e = world.heights[v];
-    pos.setY(v, heightY(e, x, z));
-    if (e < 0 && !world.road[i]) c.set(BED).lerp(new THREE.Color('#2f6f8f'), Math.min(1, -e * 1.5));
-    else c.set(cellColour(world, i));
-    const shade = .92 + hash(ci, cj) * .12 - (e > 0.5 ? (e - .5) * .1 : 0);
-    cols.set([c.r * shade, c.g * shade, c.b * shade], v * 3);
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-  geo.computeVertexNormals();
-  const ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
-  ground.receiveShadow = true; scene.add(ground);
-  // the sea, the rivers and the lakes share one surface just under the pasture
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600), new THREE.MeshLambertMaterial({ color: '#3f86a8' }));
-  sea.rotation.x = -Math.PI / 2; sea.position.y = -0.12; scene.add(sea);
+// Bake static parts into a single vertex-coloured mesh. Keep animated children separate.
+export function combineParts(parts) {
+  const tmp = parts.map(p => {
+    const g = p.geometry.index ? p.geometry.toNonIndexed() : p.geometry.clone();
+    p.updateMatrix(); g.applyMatrix4(p.matrix); g.deleteAttribute('uv');
+    const color = new Float32Array(g.attributes.position.count * 3);
+    for (let i = 0; i < color.length; i += 3) p.material.color.toArray(color, i);
+    g.setAttribute('color', new THREE.BufferAttribute(color, 3)); return g;
+  });
+  const geo = mergeGeometries(tmp); tmp.forEach(g => g.dispose()); return geo;
+}
 
-  // bridges: planks over every road cell that crosses water
-  const planks = [];
-  for (let i = 0; i < N * N; i++) if (world.road[i] && world.ch[i] < 0) planks.push(world.centre(i));
-  if (planks.length) {
-    const deck = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL + .05, .18, CELL + .05), new THREE.MeshLambertMaterial({ color: '#8a5a35' }), planks.length);
-    const m = new THREE.Matrix4();
-    planks.forEach((p, k) => deck.setMatrixAt(k, m.makeTranslation(p.x, .15, p.z)));
-    deck.castShadow = deck.receiveShadow = true; scene.add(deck);
+function groundMesh(ch, stride, changes, closed, world) {
+  const n = N / stride, x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
+  const xyz = [], uv = [], indices = [];
+  function vertex(i, j, drop = 0) {
+    const a = i * stride, b = j * stride;
+    xyz.push(a * CELL, heightY(ch.heights[b * (N+1) + a], x0 + a * CELL, z0 + b * CELL) - drop, b * CELL);
+    uv.push(i/n, 1-j/n); return xyz.length / 3 - 1;
   }
-
-  // landmarks go in 50 m chunks, so the camera only draws the chunks in view and phones keep up
-  const transform = new THREE.Object3D(), matrix = new THREE.Matrix4(), chunks = new Map();
-  for (const p of landmarksOf(world)) {
-    const key = p.zone + ':' + Math.floor(p.x / 50) + ':' + Math.floor(p.z / 50);
-    if (!chunks.has(key)) chunks.set(key, []);
-    chunks.get(key).push(p);
+  for (let j=0; j<=n; j++) for (let i=0; i<=n; i++) {
+    const v = vertex(i,j); if (i<n && j<n) indices.push(v,v+n+1,v+1, v+1,v+n+1,v+n+2);
   }
-  const parts = Object.fromEntries(['woods', 'salt', 'ridge', 'bog'].map(id => [id, landmark(id).children]));
-  for (const [key, spots] of chunks) {
-    for (const part of parts[key.split(':')[0]]) {
-      part.updateMatrix();
-      const batch = new THREE.InstancedMesh(part.geometry, part.material, spots.length);
-      spots.forEach((p, index) => {
-        transform.position.set(p.x, world.groundY(p.x, p.z), p.z); transform.rotation.y = p.x;
-        transform.scale.setScalar(p.size); transform.updateMatrix();
-        batch.setMatrixAt(index, matrix.multiplyMatrices(transform.matrix, part.matrix));
-      });
-      batch.computeBoundingSphere(); scene.add(batch);
+  // Skirts close the T-junctions against a neighbour using a coarser mesh.
+  for (const edge of [i=>[n-i,0],i=>[0,i],i=>[i,n],i=>[n,n-i]]) {
+    let last, bottom;
+    for (let i=0; i<=n; i++) { const [a,b]=edge(i), v=b*(n+1)+a, down=vertex(a,b,4);
+      if(i) indices.push(last,down,bottom,last,v,down); last=v; bottom=down;
     }
   }
+  const geo=new THREE.BufferGeometry(); geo.setIndex(indices);
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(xyz,3)); geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2)); geo.computeVertexNormals();
+  const texture = new THREE.CanvasTexture(localMap(ch,changes,closed,world)); texture.colorSpace = THREE.SRGBColorSpace; texture.magFilter = THREE.NearestFilter;
+  const obj = new THREE.Mesh(geo,new THREE.MeshLambertMaterial({map:texture})); obj.position.set(x0,0,z0); obj.userData.rank = 0; return obj;
+}
 
-  // a waystone with its biome's name at each place
-  for (const s of world.sites) {
-    if (s.memorial) continue;
-    const y = world.groundY(s.x, s.z);
-    scene.add(mesh(new THREE.BoxGeometry(.6, 1.8, .4), '#8c8478', s.x, y + .9, s.z));
-    const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: label(s.name, BIOMES.find(b => b.id === s.biome).ground) }));
-    sign.position.set(s.x, y + 3.2, s.z); sign.scale.set(5, 1.9, 1); scene.add(sign);
+// Chunk geometries and label textures are owned by their chunk. The instanced prototypes
+// live for the session; eviction releases only each batch's instance buffers.
+export function addBiomes(scene, label, world) {
+  const live = new Map(), prototypes = {}, shade = new THREE.MeshLambertMaterial({vertexColors:true});
+  for (const id of ['woods','salt','ridge','bog']) {
+    const parts = landmark(id).children; prototypes[id] = combineParts(parts);
+    parts.forEach(p => { p.geometry.dispose(); p.material.dispose(); });
   }
-
+  const plank = new THREE.BoxGeometry(CELL+.02,.18,CELL+.02), wood = new THREE.MeshLambertMaterial({color:'#8a5a35'});
+  const tuft = new THREE.ConeGeometry(.11,.45,3,1,true), green = new THREE.MeshLambertMaterial({color:'#559848'});
+  const ocean = new THREE.PlaneGeometry(CHUNK,CHUNK), blue = new THREE.MeshLambertMaterial({color:WATER.ground});
+  const dummy = new THREE.Object3D();
+  function build(ch, lod, changes, closed, version) {
+    const group = new THREE.Group(), ground = groundMesh(ch,1<<lod,changes,closed,world), dispose = [];
+    group.add(ground); dispose.push(()=>{ ground.geometry.dispose(); ground.material.map.dispose(); ground.material.dispose(); });
+    function batch(geo, mat, spots, rank) {
+      if (!spots.length) return;
+      const m = new THREE.InstancedMesh(geo, mat, spots.length);
+      spots.forEach(([x,y,z,size,angle],i)=>{ dummy.position.set(x,y,z); dummy.scale.setScalar(size); dummy.rotation.y=angle; dummy.updateMatrix(); m.setMatrixAt(i,dummy.matrix); });
+      m.computeBoundingSphere(); m.userData.rank=rank; m.userData.grass=geo===tuft; group.add(m); dispose.push(()=>m.dispose());
+    }
+    const deck=[], grass=new Map(), x0=ch.cx*CHUNK, z0=ch.cz*CHUNK;
+    for (let i=0;i<N*N;i++) {
+      const x=x0+(i%N+.5)*CELL, z=z0+(Math.floor(i/N)+.5)*CELL;
+      if(ch.road[i] && ch.ch[i]<0 && !closed.has(world.cellOf(x,z))) deck.push([x,.15,z,1,0]);
+      if(lod===0 && ch.walk[i] && !ch.road[i] && hash(x,z)<.14 && !scorched(changes,x,z)) {
+        const tile=`${Math.floor(x/16)}:${Math.floor(z/16)}`; if(!grass.has(tile))grass.set(tile,[]);
+        grass.get(tile).push([x,world.groundY(x,z)+.2,z,.65+hash(z,x)*.65,x]);
+      }
+    }
+    batch(plank,wood,deck,1); for(const tile of grass.values())batch(tuft,green,tile,5);
+    if(ch.ch.some(h=>h<0) || ch.pool.some(Boolean)) {
+      const sea = new THREE.Mesh(ocean,blue); sea.rotation.x=-Math.PI/2; sea.position.set(x0+CHUNK/2,-.12,z0+CHUNK/2); sea.userData.rank=0; group.add(sea);
+    }
+    if(lod<=1) for (const id of Object.keys(prototypes)) batch(prototypes[id],shade,ch.objects.filter(s=>s.zone===id).map(p=>[p.x,world.groundY(p.x,p.z),p.z,p.size,p.x]),2);
+    for(const s of ch.sites) {
+      if(s.memorial || lod>1 || (s.guide && lod!==0)) continue;
+      const y=world.groundY(s.x,s.z), post=s.guide ? guideMesh(THREE) : mesh(new THREE.BoxGeometry(.6,1.8,.4),'#8c8478',0,0,0);
+      post.position.set(s.x,y+(s.guide?0:.9),s.z); group.add(post);
+      if(!s.guide) dispose.push(()=>{post.geometry.dispose();post.material.dispose();});
+      const sign=new THREE.Sprite(new THREE.SpriteMaterial({map:label(s.guide?guideName(s):s.name,BIOMES.find(b=>b.id===s.biome).ground)}));
+      sign.position.set(s.x,y+3.2,s.z);sign.scale.set(5,1.9,1);group.add(sign);dispose.push(()=>{sign.material.map.dispose();sign.material.dispose();});
+    }
+    scene.add(group); return {lod,version, remove(){ scene.remove(group); dispose.forEach(fn=>fn()); }};
+  }
   const sc = world.seaCow;
   const plaque = new THREE.Group();
   plaque.add(mesh(new THREE.BoxGeometry(.5, 2.2, .5), '#8c8478', 0, 1.1, 0));
@@ -162,6 +167,26 @@ export function addBiomes(scene, label, world) {
   const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv) }));
   face.scale.set(6.4, 2.4, 1); face.position.y = 3.4; plaque.add(face);
   plaque.position.set(sc.plaque.x, world.groundY(sc.plaque.x, sc.plaque.z), sc.plaque.z); scene.add(plaque);
+  let previous = '';
+  return (x,z,range,detail,changes,closed,version) => {
+    const key=`${Math.floor(x/8)}:${Math.floor(z/8)}:${range}:${detail}:${version}`;
+    if(key===previous) return live.size;
+    previous='';
+    const want=new Map(), queue=[];
+    for(let cz=Math.floor((z-range)/CHUNK);cz<=Math.floor((z+range)/CHUNK);cz++) for(let cx=Math.floor((x-range)/CHUNK);cx<=Math.floor((x+range)/CHUNK);cx++) {
+      const d=Math.hypot(Math.max(0,Math.abs(x-(cx+.5)*CHUNK)-CHUNK/2),Math.max(0,Math.abs(z-(cz+.5)*CHUNK)-CHUNK/2));
+      if(d>range)continue;
+      const lod=d<18 ? 0 : d<42 ? 1 : d<80 ? 2 : 3;
+      const level=lod===0?0:Math.min(3,lod+(detail===0?1:0)), id=`${cx}:${cz}`;
+      want.set(id,level); if(live.get(id)?.lod!==level || live.get(id)?.version!==version) queue.push({cx,cz,id,d,level});
+    }
+    for(const [id,c] of live) if(!want.has(id)){ c.remove(); live.delete(id); }
+    queue.sort((a,b)=>a.d-b.d); for(const {cx,cz,id,level} of queue.slice(0,3)) {
+      live.get(id)?.remove(); live.set(id,build(world.chunk(cx,cz),level,changes,closed,version));
+    }
+    if(queue.length<=3) previous=key; return live.size;
+  };
+
 }
 
 // Steller's sea cow, about 9 m long (public/sea-cow.glb, built by art/sea-cow.py), in a kelp pool.
@@ -236,7 +261,7 @@ export function createForage(spot, label) {
   return group;
 }
 
-// the whole map as one pixel per cell, drawn once and scaled onto the flat view and the minimap
+// One image per generated chunk, shared by terrain, the flat view and the minimap.
 const atlases = new WeakMap();
 function atlasOf(world) {
   let cv = atlases.get(world);
@@ -255,13 +280,34 @@ function atlasOf(world) {
   return cv;
 }
 
-export function drawTerrain(g, X, Y, k, fences, detail, world) {
+// Composite sparse saved damage over the immutable atlas (the generator stays seed-only).
+const damagedMaps=new WeakMap();
+function localMap(ch,changes,closed,world) {
+  const base=atlasOf(ch);
+  if(!changes.burns.length && !closed.size)return base;
+  const cached=damagedMaps.get(ch); if(cached?.closed===closed)return cached.image;
+  const x0=ch.cx*CHUNK,z0=ch.cz*CHUNK, burns=changes.burns.filter(b=>Math.abs(b.x-x0-CHUNK/2)<=CHUNK/2+b.radius && Math.abs(b.z-z0-CHUNK/2)<=CHUNK/2+b.radius);
+  const holes=[]; for(const key of closed){const p=world.centre(key); if(p.x>=x0&&p.x<x0+CHUNK&&p.z>=z0&&p.z<z0+CHUNK)holes.push(p);}
+  if(!burns.length&&!holes.length){damagedMaps.set(ch,{closed,image:base});return base;}
+  const cv=document.createElement('canvas');cv.width=cv.height=N;const g=cv.getContext('2d');g.drawImage(base,0,0);
+  for(const b of burns){g.fillStyle='#554747';g.beginPath();g.arc((b.x-x0)/CELL,(b.z-z0)/CELL,b.radius/CELL,0,Math.PI*2);g.fill();}
+  for(const p of holes){g.fillStyle=WATER.ground;g.fillRect(Math.floor((p.x-x0)/CELL),Math.floor((p.z-z0)/CELL),1,1);}
+  damagedMaps.set(ch,{closed,image:cv}); return cv;
+}
+export function drawTerrain(g, X, Y, k, fences, detail, world,changes,closed) {
   g.imageSmoothingEnabled = !detail;
-  g.drawImage(atlasOf(world), X(-EDGE), Y(-EDGE), EDGE * 2 * k, EDGE * 2 * k);
+  const chunks=[];
+  const minX=Math.floor(-X(0)/(k*CHUNK)), maxX=Math.floor((g.canvas.width-X(0))/(k*CHUNK));
+  const minZ=Math.floor(-Y(0)/(k*CHUNK)), maxZ=Math.floor((g.canvas.height-Y(0))/(k*CHUNK));
+  for(let cz=minZ;cz<=maxZ;cz++) for(let cx=minX;cx<=maxX;cx++) {
+    const ch=world.chunk(cx,cz); chunks.push(ch); g.drawImage(localMap(ch,changes,closed,world),X(cx*CHUNK),Y(cz*CHUNK),CHUNK*k+.5,CHUNK*k+.5);
+    if(detail) for(const p of ch.objects){g.fillStyle={woods:'#285b49',ridge:'#7896a9',bog:'#985875',salt:'#faeada'}[p.zone];g.beginPath();g.arc(X(p.x),Y(p.z),Math.max(1,p.size*k*.82),0,Math.PI*2);g.fill();}
+  }
   const sc = world.seaCow;
   if (detail) {
     g.fillStyle = '#5b6b2e';
     for (const p of kelpOf(world)) { g.beginPath(); g.arc(X(p.x), Y(p.z), Math.max(1.5, .25 * k), 0, Math.PI * 2); g.fill(); }
+    g.fillStyle='#8c8478';g.fillRect(X(sc.plaque.x-.25),Y(sc.plaque.z-.25),.5*k,.5*k);
     const s = seaCowAt(performance.now() / 1000, world);
     g.save(); g.translate(X(s.x), Y(s.z)); g.rotate(-s.yaw); g.scale(k, k);
     g.fillStyle = '#3e3833';
@@ -278,7 +324,7 @@ export function drawTerrain(g, X, Y, k, fences, detail, world) {
     const lx = X(sc.x), ly = Y(sc.z - sc.r) - 10;
     g.strokeText("steller's sea cow, 1741 to 1768", lx, ly); g.fillText("steller's sea cow, 1741 to 1768", lx, ly);
     g.font = 'bold 12px system-ui, sans-serif';
-    for (const s of world.sites) if (!s.memorial) { g.strokeText(s.name, X(s.x), Y(s.z) - 8); g.fillText(s.name, X(s.x), Y(s.z) - 8); }
+    for (const ch of chunks) for (const s of ch.sites) if (s.guide) drawGuide(g,X,Y,k,s); else if (!s.memorial) { g.strokeText(s.name, X(s.x), Y(s.z) - 8); g.fillText(s.name, X(s.x), Y(s.z) - 8); }
   }
   g.lineWidth = detail ? 3 : 1.5; g.strokeStyle = '#825736'; g.beginPath();
   for (const f of fences) { g.moveTo(X(f.x1), Y(f.z1)); g.lineTo(X(f.x2), Y(f.z2)); }

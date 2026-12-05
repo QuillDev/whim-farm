@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CELL, FENCE } from './world.mjs';
+import { FENCE } from './world.mjs';
 import { inStorm } from './storms.mjs';
 
 export function paintWeather(g, X, Y, k, w, e) {
@@ -14,35 +14,29 @@ export function paintWeather(g, X, Y, k, w, e) {
   if (e.stage !== 'warning') { g.globalAlpha = .32; g.fill(); }
   g.globalAlpha = .95; g.lineWidth = Math.max(1.5,k*.35);
   if (e.stage === 'warning') g.setLineDash([4,4]); g.stroke();
-  if (e.stage === 'active') for (const i of e.bridge) {
-    const p = w.centre(i); g.fillRect(X(p.x-CELL/2),Y(p.z-CELL/2),CELL*k,CELL*k);
-  }
   g.restore();
 }
 
-// One batch for the weather, one for submerged decking. No lights or shadows per flake.
+// One batch for the weather. No lights or shadows per flake.
 export function weatherScene(scene, sky, w, flat) {
   const n = 160, dummy = new THREE.Object3D();
   const motes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0), new THREE.MeshBasicMaterial(), n);
-  const deck = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL,.35,CELL), new THREE.MeshBasicMaterial({color:'#459fc2'}), Math.max(1,...w.crossings.map(c=>c.cells.length)));
-  motes.frustumCulled = deck.frustumCulled = false;
-  motes.visible = deck.visible = false; if (!flat) scene.add(motes,deck);
-  let last = '';
-  return (e, x, z, t) => {
+  motes.visible = false; if (!flat) scene.add(motes);
+  let last = null;
+  return (e, x, z, t, range) => {
     const local = inStorm(w,e,x,z), blowing = local && e?.stage === 'active';
     const sand = blowing && e.kind === 'sandstorm';
-    const key = e ? `${e.slot}:${e.stage}:${local}` : '';
+    const key = e ? `${e.slot}:${e.x}:${e.z}:${e.stage}:${local}:${range}` : `calm:${range}`;
     if (key !== last) {
       last = key;
       const haze = e?.stage === 'warning' || blowing;
       sky.material.uniforms.top.value.set(haze ? e.tint : '#5fa8f0');
       sky.material.uniforms.bottom.value.set(blowing ? e.tint : '#bfe3ff');
-      scene.fog.color.set(blowing ? e.tint : '#bfe3ff'); scene.fog.near = blowing ? 3 : 60; scene.fog.far = sand ? 20 : blowing ? 58 : 190;
-      deck.visible = !flat && e?.stage === 'active' && !!e.bridge.size;
-      if (deck.visible) { let j=0; for (const i of e.bridge) { const p=w.centre(i); dummy.position.set(p.x,.48,p.z); dummy.scale.set(1,1,1); dummy.updateMatrix(); deck.setMatrixAt(j++,dummy.matrix); } deck.count=j; deck.instanceMatrix.needsUpdate=true; }
+      scene.fog.color.set(blowing ? e.tint : '#bfe3ff');
+      scene.fog.far = Math.min(range*.78, sand ? 20 : blowing ? 58 : Infinity); scene.fog.near = blowing ? 3 : scene.fog.far*.42;
       if(e) motes.material.color.set(e.tint);
     }
-    motes.visible = !flat && e?.stage === 'active' && Math.hypot(x-e.x,z-e.z)<100;
+    motes.visible = !flat && e?.stage === 'active' && Math.hypot(x-e.x,z-e.z)<range+e.radius;
     if (motes.visible) {
       const fire=e.kind==='wildfire', snow=e.kind==='blizzard', flood=e.kind==='flood', dust=e.kind==='sandstorm';
       let j=0;
@@ -55,7 +49,7 @@ export function weatherScene(scene, sky, w, flat) {
         dummy.scale.set(flood?2:dust?1.1:fire ? .52 : .21,flood ? .15 : fire ? 1.2*(1-wave)+.3:.22,flood?1:fire ? .52 : .21);
         dummy.updateMatrix(); motes.setMatrixAt(j++,dummy.matrix);
       }
-      motes.count=j; motes.instanceMatrix.needsUpdate=true;
+      motes.count=j; motes.instanceMatrix.needsUpdate=true; motes.computeBoundingSphere();
     }
     return sand;
   };
