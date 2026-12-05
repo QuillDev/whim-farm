@@ -77,6 +77,8 @@ const BALE_RESPAWN_MS = 20_000;
 const MAX_SPEED = 7 * 1.3;
 // a cow can save up to 5s of walking, so reports held up by lag and then sent all at once still add up
 const SAVED_WALK_MS = 5_000;
+// Only a hop this short may be believed round an obstacle: one honest report, not a saved-up jump.
+const DETOUR_HOP = MAX_SPEED * 1.5;
 const EAT_RANGE = 4; // the sim eats from 2.8m
 const BRUSH_RANGE = 4.5; // the sim brushes from 3.2m
 const HERD_RANGE = 8; // the sim wants everyone within 6m
@@ -304,14 +306,15 @@ function takeSeq(cow: Cow, seqIn: unknown) {
 
 const activeBales = (w: Land, changes: Changes) => hayOf(w).filter(b => !readyAt(changes, b.id));
 
-// Clamp the requested step before querying any destination chunk. A reported
-// position is not a route: a saved-up trot must hit exactly the same obstacles.
+// Clamp the requested step before querying any destination chunk. A straight
+// sweep stops at whatever stands between two reports, so a cow who walked round
+// a bale or a post is only believed when a way round fits in the same trot.
 function walk(cow: Cow, x: unknown, z: unknown, now: number) {
   if (typeof x !== "number" || typeof z !== "number" || !Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > Number.MAX_SAFE_INTEGER || Math.abs(z) > Number.MAX_SAFE_INTEGER) throw new Refusal(400, "position required");
   if (cow.recovered) { cow.at = now; return true; }
   const from = Math.min(now, Math.max(cow.at, now - SAVED_WALK_MS));
   const reach = MAX_SPEED * (now - from) / 1000;
-  const dx = x - cow.x, dz = z - cow.z, dist = Math.hypot(dx, dz);
+  const start = { x: cow.x, z: cow.z }, dist = Math.hypot(x - start.x, z - start.z);
   const w = worldFor(cow.room), { e } = weatherOf(cow.room, now);
   const changes = localChanges(db(), cow.room, cow.x, cow.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
   if (!w.free(cow.x, cow.z, COW_RADIUS, avoid, extras)) {
@@ -320,17 +323,38 @@ function walk(cow: Cow, x: unknown, z: unknown, now: number) {
     return true;
   }
   if (!dist || !reach) return !!dist;
-  let left = reach, remaining = dist, spent = 0;
   const active = e?.stage === "active";
-  while (left > 1e-8 && remaining > 1e-8) {
-    const p = active ? pace(w, e, cow.x, cow.z) : 1;
-    const step = Math.min(remaining, left * p, active ? 1 : Infinity);
-    const walked = w.travel(cow.x, cow.z, cow.x + dx / dist * step, cow.z + dz / dist * step, COW_RADIUS, 0, avoid, extras);
-    cow.x = walked.x; cow.z = walked.z; spent += walked.distance / p;
-    remaining -= step; left -= step / p;
+  let left = reach, spent = 0;
+  const trot = (tx: number, tz: number) => {
+    const dx = tx - cow.x, dz = tz - cow.z, length = Math.hypot(dx, dz);
+    let remaining = length;
+    while (left > 1e-8 && remaining > 1e-8) {
+      const p = active ? pace(w, e, cow.x, cow.z) : 1;
+      const step = Math.min(remaining, left * p, active ? 1 : Infinity);
+      const walked = w.travel(cow.x, cow.z, cow.x + dx / length * step, cow.z + dz / length * step, COW_RADIUS, 0, avoid, extras);
+      cow.x = walked.x; cow.z = walked.z; spent += walked.distance / p;
+      remaining -= step; left -= step / p;
+    }
+  };
+  const arrived = () => Math.hypot(x - cow.x, z - cow.z) <= 1e-8;
+  trot(x, z);
+  if (!arrived() && dist <= Math.min(reach, DETOUR_HOP) && w.free(x, z, COW_RADIUS, avoid, extras)) {
+    const path = w.routeAvoiding(start.x, start.z, x, z, avoid, extras);
+    if (path) {
+      const blocked = { x: cow.x, z: cow.z, spent };
+      const open = (a: Spot, b: Spot) => { const p = w.travel(a.x, a.z, b.x, b.z, COW_RADIUS, 0, avoid, extras); return Math.hypot(p.x - b.x, p.z - b.z) <= 1e-8; };
+      cow.x = start.x; cow.z = start.z; left = reach; spent = 0;
+      // The route follows cell centres; cut every corner a cow could cut.
+      for (let i = 0; i < path.length - 1 && left > 1e-8;) {
+        let j = path.length - 1;
+        while (j > i + 1 && !open(path[i], path[j])) j--;
+        trot(path[j].x, path[j].z); i = j;
+      }
+      if (!arrived()) { cow.x = blocked.x; cow.z = blocked.z; spent = blocked.spent; }
+    }
   }
   cow.at = from + Math.min(reach, spent) * 1000 / MAX_SPEED;
-  return Math.hypot(x - cow.x, z - cow.z) > 1e-8;
+  return !arrived();
 }
 
 function save(cow: Cow) {

@@ -325,6 +325,17 @@ test("a saved-up diagonal trot cannot cut through a fence or the barn", async ()
   assert.ok(barn.body.clamped && barn.body.z >= BARN.z + BARN.d / 2 && barn.body.z < -21);
 });
 
+test("an honest trot round a hay bale is believed", async () => {
+  const c = await cow("roundabout", "test-round");
+  const side = (b: Bale, d: number) => c.world.free(b.x + d, b.z, .8, undefined, c.bales);
+  const bale = c.bales.find(b => !b.in && side(b, -1.7) && side(b, 1.7))!;
+  await c.travelTo(bale.x - 1.7, bale.z);
+  tick(1000);
+  const round = await post(move, { session: c.session, seq: ++c.seq, life: c.life, x: bale.x + 1.7, z: bale.z });
+  assert.equal(round.body.clamped, false);
+  assert.deepEqual([round.body.x, round.body.z], [bale.x + 1.7, bale.z]);
+});
+
 test("a herd-up at the brush has a calf every cow in the room sees, at most one per 10 minutes", async () => {
   const daisy = await cow("calf-dam", "test-calf");
   const bessie = await cow("calf-pal", "test-calf");
