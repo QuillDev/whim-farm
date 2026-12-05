@@ -93,7 +93,7 @@
 <div class="overlay" id="overlay">
   <div class="card">
     <h1>join the herd</h1>
-    <p>you're a cow at whim.farm. follow a gate sign to explore, and look for forage dots on your map.</p>
+    <p>you're a cow at whim.farm. head out any gate to explore. every room has its own world, and forage dots show on your map.</p>
     <label for="cow-name">your cow name</label>
     <input id="cow-name" name="cow-name" aria-label="your cow name" maxlength="16" autocomplete="off" spellcheck="false">
     <button id="join" type="button">join the herd</button>
@@ -109,9 +109,14 @@
 
 <script type="module">
 import * as THREE from 'three';
-import { BARN, BRUSH_SPOT, COW_RADIUS, EDGE, FENCE, SPAWN, fences, travel, zoneAt } from './world.mjs';
+import { BARN, BRUSH_SPOT, COW_RADIUS, EDGE, FENCE, SPAWN, fences, worldFor } from './world.mjs';
 import { calfAt } from './calves.mjs';
 import { addBiomes, createForage, drawTerrain, foodColor, makeSeaCow, pushOffSeaCow } from './biomes.mjs';
+
+const ROOM = new URLSearchParams(location.search).get('room') || 'pasture';
+// every cow in a room, and the farm, build the same world from the room's name
+const world = worldFor(ROOM);
+const travel = (...a) => world.travel(...a);
 
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('is-touch');
@@ -276,8 +281,8 @@ function makeMapRenderer() {
     const W = cv.width, H = cv.height, k = Math.max(4.5, Math.min(W, H) / 96);
     const ox = W / 2 - player.pos.x * k, oy = H / 2 - player.pos.z * k;
     const X = x => ox + x * k, Y = z => oy + z * k;
-    g.fillStyle = '#7fb05a'; g.fillRect(0, 0, W, H);
-    drawTerrain(g, X, Y, k, fences, true);
+    g.fillStyle = '#3f86a8'; g.fillRect(0, 0, W, H);
+    drawTerrain(g, X, Y, k, fences, true, world);
     for (const patch of forage.values()) if (patch.visible) {
       dot(X(patch.position.x), Y(patch.position.z), 1.1 * k, foodColor(patch.userData.zone), '#fff1cb');
       tag(X(patch.position.x), Y(patch.position.z) - k, patch.userData.name, '#fff1cb');
@@ -320,12 +325,12 @@ const scene = new THREE.Scene();
 const SKY = new THREE.Color('#bfe3ff');
 scene.fog = new THREE.Fog(SKY, 60, 190);
 
-const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 400);
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 320);
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
-// sky dome
-scene.add(new THREE.Mesh(
+// sky dome, kept centred on the cow so the far side never falls past the camera's reach
+const sky = scene.add(new THREE.Mesh(
   new THREE.SphereGeometry(300, 32, 16),
   new THREE.ShaderMaterial({
     side: THREE.BackSide, fog: false, depthWrite: false,
@@ -333,7 +338,7 @@ scene.add(new THREE.Mesh(
     vertexShader: 'varying vec3 p; void main(){ p = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
     fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying vec3 p; void main(){ gl_FragColor = vec4(mix(bottom, top, clamp(p.y*1.6,0.0,1.0)),1.0); }',
   })
-));
+)).children.at(-1);
 
 scene.add(new THREE.HemisphereLight('#dff1ff', '#5d8a3c', 1.1));
 const sun = new THREE.DirectionalLight('#fff4dc', 2.2);
@@ -342,29 +347,11 @@ sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 160 });
 sun.shadow.bias = -0.0005;
-scene.add(sun);
+scene.add(sun, sun.target);
 
 const mat = c => new THREE.MeshLambertMaterial({ color: c });
 const box = (w, h, d, m) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.castShadow = o.receiveShadow = true; return o; };
 
-// ground
-const groundGeo = new THREE.PlaneGeometry(420, 420, 84, 84);
-groundGeo.rotateX(-Math.PI / 2);
-{
-  const pos = groundGeo.attributes.position, cols = [];
-  const c = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), z = pos.getZ(i), r = Math.max(Math.abs(x), Math.abs(z));
-    if (r > EDGE + 5) pos.setY(i, (Math.sin(x * 0.03) + Math.cos(z * 0.025)) * Math.min(1, (r - EDGE - 5) / 60) * 9);
-    c.setHSL(0.27 + Math.random() * 0.03, 0.5, 0.38 + Math.random() * 0.06);
-    cols.push(c.r, c.g, c.b);
-  }
-  groundGeo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
-  groundGeo.computeVertexNormals();
-}
-const ground = new THREE.Mesh(groundGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
-ground.receiveShadow = true;
-scene.add(ground);
 
 // grass tufts
 {
@@ -439,8 +426,8 @@ const BRUSH = { ...BRUSH_SPOT, r: 0.55, postX: BRUSH_SPOT.x - 1.5, postR: 0.15, 
   scene.add(g);
 }
 
-addBiomes(scene, label);
-const seaCow = makeSeaCow(!flat); scene.add(seaCow);
+addBiomes(scene, label, world);
+const seaCow = makeSeaCow(!flat, world); scene.add(seaCow);
 
 // clouds
 const clouds = [];
@@ -515,7 +502,7 @@ function syncCalves(list) {
   for (const c of list) {
     if (calves.has(c.name)) continue;
     const m = makeCow(c.name); m.scale.setScalar(0.55); m.userData.sprite.scale.multiplyScalar(1.6);
-    const p = calfAt(c, serverNow(), null);
+    const p = calfAt(c, serverNow(), null, world);
     m.position.set(p.x, 0, p.z); m.rotation.y = Math.atan2(BRUSH.x - c.x, BRUSH.z - c.z);
     calves.set(c.name, m); scene.add(m);
   }
@@ -609,7 +596,7 @@ function syncFood(data) {
       patch = createForage(spot, label); forage.set(spot.zone, patch); scene.add(patch);
     }
     if (player.eating === patch) continue;
-    patch.position.set(spot.x, 0, spot.z); patch.scale.setScalar(1);
+    patch.position.set(spot.x, world.groundY(spot.x, spot.z), spot.z); patch.scale.setScalar(1);
     patch.visible = spot.in === 0; patch.userData.eaten = 0;
   }
 }
@@ -869,7 +856,6 @@ function tryEat() {
 }
 
 // ---------- multiplayer: p2p webrtc via trystero (nostr relays for signaling, no server of ours) ----------
-const ROOM = new URLSearchParams(location.search).get('room') || 'pasture';
 const MAX_PEERS = 15;
 const RELAYS = ['wss://nos.lol', 'wss://relay.primal.net', 'wss://nostr.mom', 'wss://relay.nostr.net', 'wss://relay.snort.social'];
 const BLOCKED_MSG = "couldn't reach the herd from this browser (its network blocks the p2p link). keep playing, your points still count here.";
@@ -992,7 +978,7 @@ const net = {
       const c = p.cow, u = c.userData, k = Math.min(1, dt * 10);
       const moving = Math.hypot(p.x - c.position.x, p.z - c.position.z) > 0.05;
       c.position.x += (p.x - c.position.x) * k; c.position.z += (p.z - c.position.z) * k;
-      c.position.y = moving ? Math.abs(Math.sin(t * 8)) * 0.04 : 0;
+      c.position.y = world.groundY(c.position.x, c.position.z) + (moving ? Math.abs(Math.sin(t * 8)) * 0.04 : 0);
       // a player's yaw faces -z at 0; the cow model faces +z
       const want = p.yaw + Math.PI;
       let diff = want - c.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
@@ -1014,7 +1000,7 @@ const minimap = document.getElementById('minimap'), mapInk = minimap.getContext(
 const zoneName = document.getElementById('zone-name');
 let currentZone;
 function drawMinimap() {
-  const zone = zoneAt(player.pos.x, player.pos.z);
+  const zone = world.biomeAt(player.pos.x, player.pos.z);
   if (zone !== currentZone) {
     zoneName.textContent = zone.name;
     if (playing) toast(zone.name, 1500);
@@ -1022,7 +1008,8 @@ function drawMinimap() {
   }
   const g = mapInk, size = minimap.width, k = (size - 4) / (EDGE * 2);
   const axis = coord => size / 2 + coord * k;
-  drawTerrain(g, axis, axis, k, fences, false);
+  g.fillStyle = '#3f86a8'; g.fillRect(0, 0, size, size);
+  drawTerrain(g, axis, axis, k, fences, false, world);
   g.fillStyle = '#784237'; g.fillRect(axis(BARN.x - BARN.w / 2), axis(BARN.z - BARN.d / 2), BARN.w * k, BARN.d * k);
   for (const item of forage.values()) if (item.visible) {
     g.beginPath(); g.arc(axis(item.position.x), axis(item.position.z), 5, 0, Math.PI * 2);
@@ -1053,7 +1040,7 @@ function collide(p, r) {
     const dx = p.x - b.position.x, dz = p.z - b.position.z, d = Math.hypot(dx, dz), min = r + 0.75 * b.scale.x;
     if (d < min && d > 0.0001) { p.x += dx / d * (min - d); p.z += dz / d * (min - d); }
   }
-  pushOffSeaCow(p, r, performance.now() / 1000);
+  pushOffSeaCow(p, r, performance.now() / 1000, world);
 }
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
@@ -1158,13 +1145,13 @@ function frame() {
     // her dam's spot comes once a second, so glide it instead of jumping the calf
     if (c.mom) { u.mom ??= { ...c.mom }; const k = Math.min(1, dt * 3); u.mom.x += (c.mom.x - u.mom.x) * k; u.mom.z += (c.mom.z - u.mom.z) * k; }
     else u.mom = null;
-    const bseg = bisonSeg(sn), p = calfAt({ ...c, mom: u.mom }, sn, bseg && segAt(bseg, sn));
+    const bseg = bisonSeg(sn), p = calfAt({ ...c, mom: u.mom }, sn, bseg && segAt(bseg, sn), world);
     const dx = p.x - m.position.x, dz = p.z - m.position.z, d = Math.hypot(dx, dz);
     m.position.x = p.x; m.position.z = p.z;
     const speed = d / Math.max(dt, 1e-3);
     u.hop = (u.hop ?? 0) + dt * Math.min(speed, 6) * 2.2;
     if (d > 1e-3) { let diff = Math.atan2(dx, dz) - m.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff)); m.rotation.y += diff * Math.min(1, dt * 6); }
-    m.position.y = speed > 0.2 ? Math.abs(Math.sin(u.hop)) * 0.12 : 0;
+    m.position.y = world.groundY(p.x, p.z) + (speed > 0.2 ? Math.abs(Math.sin(u.hop)) * 0.12 : 0);
     u.head.position.y = speed > 0.2 ? 1.55 : 1.3 + Math.sin(t * 1.5 + c.born % 7) * 0.05; // grazing when she stops
     u.tail.rotation.z = Math.sin(t * 4 + c.born % 5) * 0.4;
   }
@@ -1251,7 +1238,9 @@ function frame() {
   net.tick(dt, t);
   const allowed = travel(frameX, frameZ, player.pos.x, player.pos.z);
   player.pos.set(allowed.x, 0, allowed.z);
-  camera.position.set(allowed.x, EYE - dip * 0.6 + Math.sin(player.bob) * 0.05, allowed.z);
+  camera.position.set(allowed.x, world.groundY(allowed.x, allowed.z) + EYE - dip * 0.6 + Math.sin(player.bob) * 0.05, allowed.z);
+  sky.position.copy(camera.position);
+  sun.position.set(allowed.x + 40, 60, allowed.z + 25); sun.target.position.set(allowed.x, 0, allowed.z);
   drawMinimap();
   if (performance.now() - (net.lastPush ?? 0) > 100) { net.lastPush = performance.now(); net.pushState(); }
   // tell the server where we are once a second; it only pays for things a cow could have walked to
@@ -1300,7 +1289,7 @@ function nextFrame() {
 }
 document.addEventListener('visibilitychange', () => { frameGen++; frameQueued = false; nextFrame(); });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.cow1 = { player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow }; // handy for poking at from the console
+window.cow1 = { player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow, world }; // handy for poking at from the console
 frame();
 </script>
 </body>

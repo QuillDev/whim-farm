@@ -1,45 +1,51 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { EDGE, SEA_COW, gates, zones } from './world.mjs';
+import { BIOMES, CELL, EDGE, N, WATER, heightY } from './world.mjs';
 
 const styles = {
-  woods: { ink: '#254d42', glyph: '♠', food: '#573157' },
-  salt:  { ink: '#ac805d', glyph: '◇', food: '#de895e' },
-  ridge: { ink: '#5988a4', glyph: '▲', food: '#3477aa' },
-  bog:   { ink: '#795570', glyph: '☂', food: '#e8a04a' },
+  meadow: { food: '#c2477a' },
+  woods: { food: '#573157' },
+  salt:  { food: '#de895e' },
+  ridge: { food: '#3477aa' },
+  bog:   { food: '#e8a04a' },
+  coast: { food: '#7a9a3a' },
+  find:  { food: '#5a3b26' },
 };
 export const foodColor = zone => styles[zone].food;
 
-export function seaCowAt(t) {
-  const a = t / 40;
-  return { x: SEA_COW.x + Math.cos(a) * 6, z: SEA_COW.z + Math.sin(a) * 6, yaw: -a };
+// Steller's sea cow (described 1741, gone by 1768) swims a slow ring in her kelp pool
+export function seaCowAt(t, world) {
+  const a = t / 40, s = world.seaCow;
+  return { x: s.x + Math.cos(a) * 6, z: s.z + Math.sin(a) * 6, yaw: -a };
 }
 // her body is a capsule along her length (head at +z in her frame), so cows bump off her instead of through her
-export function pushOffSeaCow(p, r, t) {
-  const s = seaCowAt(t), ax = Math.sin(s.yaw), az = Math.cos(s.yaw);
+export function pushOffSeaCow(p, r, t, world) {
+  const s = seaCowAt(t, world), ax = Math.sin(s.yaw), az = Math.cos(s.yaw);
   const along = Math.max(-2.6, Math.min(3.1, (p.x - s.x) * ax + (p.z - s.z) * az));
   const dx = p.x - s.x - ax * along, dz = p.z - s.z - az * along, d = Math.hypot(dx, dz), min = r + 1.6;
   if (d < min && d > 0.0001) { p.x += dx / d * (min - d); p.z += dz / d * (min - d); }
 }
-const kelp = Array.from({ length: 22 }, (_, i) => {
+const kelpOf = world => Array.from({ length: 22 }, (_, i) => {
   // a fringe near the shore, clear of her swim ring (6 m out, she is 3 m wide)
-  const a = i * 2.4, d = 9.6 + (i % 3) * 1.3;
-  return { x: SEA_COW.x + Math.cos(a) * d, z: SEA_COW.z + Math.sin(a) * d, h: .7 + (i % 5) * .2, phase: i * 1.7 };
+  const a = i * 2.4, d = 9.6 + (i % 3) * 1.3, s = world.seaCow;
+  return { x: s.x + Math.cos(a) * d, z: s.z + Math.sin(a) * d, h: .7 + (i % 5) * .2, phase: i * 1.7 };
 });
 
-// Keep landmark silhouettes and clear approaches in the same places in both views.
-const landmarks = [];
-for (const zone of zones.slice(1)) {
-  const gate = gates.find(g => g.zone === zone.id);
-  for (let z = zone.z1 + 6; z < zone.z2 - 2; z += 10) {
-    for (let x = zone.x1 + 6; x < zone.x2 - 2; x += 11) {
-      const noise = Math.sin(x * 43 + z * 17);
-      const px = x + noise * 3, pz = z + Math.cos(z * 37 + x) * 3;
-      if (gate.x ? Math.abs(pz) < 10 : Math.abs(px) < 10) continue;
-      if (Math.hypot(px - SEA_COW.x, pz - SEA_COW.z) < SEA_COW.r + 3) continue;
-      landmarks.push({ zone: zone.id, x: px, z: pz, size: 0.85 + (noise + 1) * 0.35 });
-    }
+const hash = (x, z) => { let h = Math.imul(x, 73856093) ^ Math.imul(z, 19349663); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+const DENSITY = { woods: .09, bog: .035, ridge: .03, salt: .02, meadow: .006 };
+const LOOK = { woods: 'woods', bog: 'bog', ridge: 'ridge', salt: 'salt', meadow: 'woods' };
+// trees, crystals, peaks and mushrooms scattered by cell, off the roads and clear of the places
+function landmarksOf(world) {
+  const out = [];
+  for (let i = 0; i < N * N; i++) {
+    const b = BIOMES[world.biome[i]].id, x = i % N, z = (i / N) | 0;
+    if (!DENSITY[b] || !world.walk[i] || world.ch[i] < 0.03 || hash(x, z) > DENSITY[b]) continue;
+    if ([i, i - 1, i + 1, i - N, i + N].some(j => world.road[j])) continue;
+    const c = world.centre(i);
+    if (world.sites.some(s => Math.hypot(s.x - c.x, s.z - c.z) < 6)) continue;
+    out.push({ zone: LOOK[b], x: c.x, z: c.z, size: (b === 'meadow' ? .55 : .7) + hash(z, x) * .7 });
   }
+  return out;
 }
 
 function mesh(geometry, color, x, y, z) {
@@ -72,55 +78,100 @@ function landmark(id) {
   return group;
 }
 
-export function addBiomes(scene, label) {
-  const transform = new THREE.Object3D(), matrix = new THREE.Matrix4();
-  for (const zone of zones.slice(1)) {
-    const ground = mesh(new THREE.PlaneGeometry(zone.x2 - zone.x1, zone.z2 - zone.z1),
-      zone.ground, (zone.x1 + zone.x2) / 2, .018, (zone.z1 + zone.z2) / 2);
-    ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
-    const spots = landmarks.filter(p => p.zone === zone.id);
-    for (const part of landmark(zone.id).children) {
+const ROAD = '#b08a5a', BED = '#a8b88a';
+// one colour per cell, for the ground mesh and the maps
+function cellColour(world, i) {
+  if (world.pool[i]) return WATER.ground;
+  if (world.road[i]) return world.ch[i] < 0 ? '#7a5434' : ROAD;
+  if (!world.walk[i]) return WATER.ground;
+  return BIOMES[world.biome[i]].ground;
+}
+
+export function addBiomes(scene, label, world) {
+  // the ground: one mesh over the whole map, lifted by the generated heights, coloured by biome
+  const geo = new THREE.PlaneGeometry(EDGE * 2, EDGE * 2, N, N);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position, cols = new Float32Array(pos.count * 3), c = new THREE.Color();
+  for (let v = 0; v < pos.count; v++) {
+    const x = pos.getX(v), z = pos.getZ(v);
+    const ci = Math.min(N - 1, Math.round((x + EDGE) / CELL)), cj = Math.min(N - 1, Math.round((z + EDGE) / CELL));
+    const i = cj * N + ci, e = world.heights[v];
+    pos.setY(v, heightY(e, x, z));
+    if (e < 0 && !world.road[i]) c.set(BED).lerp(new THREE.Color('#2f6f8f'), Math.min(1, -e * 1.5));
+    else c.set(cellColour(world, i));
+    const shade = .92 + hash(ci, cj) * .12 - (e > 0.5 ? (e - .5) * .1 : 0);
+    cols.set([c.r * shade, c.g * shade, c.b * shade], v * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  geo.computeVertexNormals();
+  const ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+  ground.receiveShadow = true; scene.add(ground);
+  // the sea, the rivers and the lakes share one surface just under the pasture
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600), new THREE.MeshLambertMaterial({ color: '#3f86a8' }));
+  sea.rotation.x = -Math.PI / 2; sea.position.y = -0.12; scene.add(sea);
+
+  // bridges: planks over every road cell that crosses water
+  const planks = [];
+  for (let i = 0; i < N * N; i++) if (world.road[i] && world.ch[i] < 0) planks.push(world.centre(i));
+  if (planks.length) {
+    const deck = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL + .05, .18, CELL + .05), new THREE.MeshLambertMaterial({ color: '#8a5a35' }), planks.length);
+    const m = new THREE.Matrix4();
+    planks.forEach((p, k) => deck.setMatrixAt(k, m.makeTranslation(p.x, .15, p.z)));
+    deck.castShadow = deck.receiveShadow = true; scene.add(deck);
+  }
+
+  // landmarks go in 50 m chunks, so the camera only draws the chunks in view and phones keep up
+  const transform = new THREE.Object3D(), matrix = new THREE.Matrix4(), chunks = new Map();
+  for (const p of landmarksOf(world)) {
+    const key = p.zone + ':' + Math.floor(p.x / 50) + ':' + Math.floor(p.z / 50);
+    if (!chunks.has(key)) chunks.set(key, []);
+    chunks.get(key).push(p);
+  }
+  const parts = Object.fromEntries(['woods', 'salt', 'ridge', 'bog'].map(id => [id, landmark(id).children]));
+  for (const [key, spots] of chunks) {
+    for (const part of parts[key.split(':')[0]]) {
       part.updateMatrix();
       const batch = new THREE.InstancedMesh(part.geometry, part.material, spots.length);
       spots.forEach((p, index) => {
-        transform.position.set(p.x, 0, p.z); transform.rotation.y = p.x;
+        transform.position.set(p.x, world.groundY(p.x, p.z), p.z); transform.rotation.y = p.x;
         transform.scale.setScalar(p.size); transform.updateMatrix();
         batch.setMatrixAt(index, matrix.multiplyMatrices(transform.matrix, part.matrix));
       });
-      batch.castShadow = batch.receiveShadow = true; scene.add(batch);
+      batch.computeBoundingSphere(); scene.add(batch);
     }
-    const gate = gates.find(g => g.zone === zone.id);
-    const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: label(zone.name, zone.ground) }));
-    sign.position.set(gate.x, 3.6, gate.z); sign.scale.set(6, 2.25, 1); scene.add(sign);
   }
-  const shore = mesh(new THREE.CircleGeometry(SEA_COW.r + 1.2, 48), '#c9ab83', SEA_COW.x, .03, SEA_COW.z);
-  shore.rotation.x = -Math.PI / 2; shore.receiveShadow = true; scene.add(shore);
+
+  // a waystone with its biome's name at each place
+  for (const s of world.sites) {
+    if (s.memorial) continue;
+    const y = world.groundY(s.x, s.z);
+    scene.add(mesh(new THREE.BoxGeometry(.6, 1.8, .4), '#8c8478', s.x, y + .9, s.z));
+    const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: label(s.name, BIOMES.find(b => b.id === s.biome).ground) }));
+    sign.position.set(s.x, y + 3.2, s.z); sign.scale.set(5, 1.9, 1); scene.add(sign);
+  }
+
+  const sc = world.seaCow;
   const plaque = new THREE.Group();
   plaque.add(mesh(new THREE.BoxGeometry(.5, 2.2, .5), '#8c8478', 0, 1.1, 0));
   const cv = document.createElement('canvas'); cv.width = 1024; cv.height = 384;
-  const c = cv.getContext('2d'); c.fillStyle = '#e9e4da'; c.fillRect(0, 0, 1024, 384);
-  c.strokeStyle = '#6b665f'; c.lineWidth = 14; c.strokeRect(7, 7, 1010, 370);
-  c.fillStyle = '#2b2a28'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  c.font = "800 112px system-ui, sans-serif"; c.fillText("steller's sea cow", 512, 140);
-  c.font = "700 88px system-ui, sans-serif"; c.fillText('1741 to 1768', 512, 270);
+  const g = cv.getContext('2d'); g.fillStyle = '#e9e4da'; g.fillRect(0, 0, 1024, 384);
+  g.strokeStyle = '#6b665f'; g.lineWidth = 14; g.strokeRect(7, 7, 1010, 370);
+  g.fillStyle = '#2b2a28'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = "800 112px system-ui, sans-serif"; g.fillText("steller's sea cow", 512, 140);
+  g.font = "700 88px system-ui, sans-serif"; g.fillText('1741 to 1768', 512, 270);
   const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv) }));
   face.scale.set(6.4, 2.4, 1); face.position.y = 3.4; plaque.add(face);
-  plaque.position.set(SEA_COW.x - 9, 0, SEA_COW.z - SEA_COW.r - 2.5); scene.add(plaque);
-  // Low stone curbs mark the outer world boundary.
-  for (const side of [-EDGE, EDGE]) {
-    scene.add(mesh(new THREE.BoxGeometry(EDGE * 2, .8, .45), '#928b7e', 0, .4, side),
-      mesh(new THREE.BoxGeometry(.45, .8, EDGE * 2), '#928b7e', side, .4, 0));
-  }
+  plaque.position.set(sc.plaque.x, world.groundY(sc.plaque.x, sc.plaque.z), sc.plaque.z); scene.add(plaque);
 }
 
 // Steller's sea cow, about 9 m long (public/sea-cow.glb, built by art/sea-cow.py), in a kelp pool.
 // She rides high, her bark-dark back breaking the surface, beating a slow fluke.
-export function makeSeaCow(load) {
-  const pool = new THREE.Group(), cow = new THREE.Group(), fronds = [], ripples = [];
-  const water = mesh(new THREE.CircleGeometry(SEA_COW.r, 48), '#3f7f9c', SEA_COW.x, .06, SEA_COW.z);
+export function makeSeaCow(load, world) {
+  const pool = new THREE.Group(), cow = new THREE.Group(), fronds = [], ripples = [], sc = world.seaCow;
+  const water = mesh(new THREE.CircleGeometry(sc.r, 48), '#3f7f9c', sc.x, -.05, sc.z);
   water.rotation.x = -Math.PI / 2; water.receiveShadow = true; pool.add(water);
   const stalk = new THREE.MeshLambertMaterial({ color: '#5b6b2e', flatShading: true }), blade = new THREE.MeshLambertMaterial({ color: '#7d8a35', flatShading: true, side: THREE.DoubleSide });
-  for (const k of kelp) {
+  for (const k of kelpOf(world)) {
     const f = new THREE.Group(); f.position.set(k.x, -1.2, k.z); f.userData.phase = k.phase;
     const s = new THREE.Mesh(new THREE.CylinderGeometry(.06, .1, k.h + 1.2, 5), stalk); s.position.y = (k.h + 1.2) / 2; f.add(s);
     for (let i = 0; i < 3; i++) {
@@ -146,15 +197,15 @@ export function makeSeaCow(load) {
     cow.add(gltf.scene);
   });
   pool.userData.update = (now, t) => {
-    const s = seaCowAt(now);
-    cow.position.set(s.x, .55 + Math.sin(t * .45) * .15, s.z);
+    const s = seaCowAt(now, world);
+    cow.position.set(s.x, .4 + Math.sin(t * .45) * .15, s.z);
     cow.rotation.set(-.06 + Math.sin(t * .9 + 1) * .03, s.yaw, Math.sin(t * .3) * .08);
     if (fluke) fluke.rotation.x = .35 + Math.sin(t * .9) * .35;
     for (const f of fronds) { f.rotation.x = Math.sin(t * .7 + f.userData.phase) * .12; f.rotation.z = Math.cos(t * .5 + f.userData.phase) * .1; }
     // rings spread from her back as it breaks the surface
     for (const r of ripples) {
       const age = (t / 3 + r.userData.offset) % 1;
-      if (age < r.userData.age || !r.userData.age) r.position.set(s.x, .08, s.z);
+      if (age < r.userData.age || !r.userData.age) r.position.set(s.x, -.03, s.z);
       r.userData.age = age;
       r.scale.setScalar(1.5 + age * 6); r.material.opacity = .45 * (1 - age);
     }
@@ -167,7 +218,7 @@ export function createForage(spot, label) {
   if (spot.zone === 'salt') {
     const chunk = mesh(new THREE.DodecahedronGeometry(.85), tint, 0, .65, 0);
     chunk.scale.set(1.35, .85, 1); group.add(chunk);
-  } else if (spot.zone === 'bog') {
+  } else if (spot.zone === 'bog' || spot.zone === 'find') {
     for (const [x, z, h] of [[0, 0, .9], [.55, .35, .55], [-.4, .4, .65]]) {
       group.add(mesh(new THREE.CylinderGeometry(.12, .18, h, 6), '#fff1cf', x, h / 2, z),
         mesh(new THREE.ConeGeometry(h * .7, h * .5, 9), tint, x, h, z));
@@ -185,30 +236,33 @@ export function createForage(spot, label) {
   return group;
 }
 
-export function drawTerrain(g, X, Y, k, fences, detail) {
-  for (const zone of zones) {
-    g.fillStyle = zone.ground;
-    g.fillRect(X(zone.x1), Y(zone.z1), (zone.x2 - zone.x1) * k, (zone.z2 - zone.z1) * k);
+// the whole map as one pixel per cell, drawn once and scaled onto the flat view and the minimap
+const atlases = new WeakMap();
+function atlasOf(world) {
+  let cv = atlases.get(world);
+  if (cv) return cv;
+  cv = document.createElement('canvas'); cv.width = cv.height = N;
+  const g = cv.getContext('2d'), img = g.createImageData(N, N), c = { r: 0, g: 0, b: 0 };
+  for (let i = 0; i < N * N; i++) {
+    const hex = cellColour(world, i), e = world.ch[i];
+    let s = 1;
+    if (world.walk[i] && !world.road[i]) s = 1.04 - Math.max(0, e) * .22;
+    c.r = parseInt(hex.slice(1, 3), 16) * s; c.g = parseInt(hex.slice(3, 5), 16) * s; c.b = parseInt(hex.slice(5, 7), 16) * s;
+    img.data.set([c.r, c.g, c.b, 255], i * 4);
   }
-  if (detail) {
-    g.textAlign = 'center'; g.textBaseline = 'middle';
-    for (const p of landmarks) {
-      g.fillStyle = styles[p.zone].ink; g.font = 'bold ' + Math.max(10, 3.2 * k * p.size) + 'px sans-serif';
-      g.fillText(styles[p.zone].glyph, X(p.x), Y(p.z));
-    }
-    g.font = 'bold 12px system-ui, sans-serif'; g.lineWidth = 3;
-    g.strokeStyle = '#fffdf7'; g.fillStyle = '#2b2a28';
-    for (const gate of gates) {
-      const name = zones.find(zone => zone.id === gate.zone).name;
-      const x = X(gate.x), y = Y(gate.z) - 10;
-      g.strokeText(name, x, y); g.fillText(name, x, y);
-    }
-  }
-  g.fillStyle = '#4d8fae'; g.beginPath(); g.arc(X(SEA_COW.x), Y(SEA_COW.z), SEA_COW.r * k, 0, Math.PI * 2); g.fill();
+  g.putImageData(img, 0, 0);
+  atlases.set(world, cv);
+  return cv;
+}
+
+export function drawTerrain(g, X, Y, k, fences, detail, world) {
+  g.imageSmoothingEnabled = !detail;
+  g.drawImage(atlasOf(world), X(-EDGE), Y(-EDGE), EDGE * 2 * k, EDGE * 2 * k);
+  const sc = world.seaCow;
   if (detail) {
     g.fillStyle = '#5b6b2e';
-    for (const p of kelp) { g.beginPath(); g.arc(X(p.x), Y(p.z), Math.max(1.5, .25 * k), 0, Math.PI * 2); g.fill(); }
-    const s = seaCowAt(performance.now() / 1000);
+    for (const p of kelpOf(world)) { g.beginPath(); g.arc(X(p.x), Y(p.z), Math.max(1.5, .25 * k), 0, Math.PI * 2); g.fill(); }
+    const s = seaCowAt(performance.now() / 1000, world);
     g.save(); g.translate(X(s.x), Y(s.z)); g.rotate(-s.yaw); g.scale(k, k);
     g.fillStyle = '#3e3833';
     for (const side of [-1, 1]) { g.beginPath(); g.ellipse(side * 1.6, 2.4, .35, .7, side * .6, 0, Math.PI * 2); g.fill(); }
@@ -219,12 +273,14 @@ export function drawTerrain(g, X, Y, k, fences, detail) {
     g.bezierCurveTo(.6, 4.4, .4, 4.7, 0, 4.7); g.bezierCurveTo(-.4, 4.7, -.6, 4.4, -.8, 3.6);
     g.bezierCurveTo(-1, 3, -1.5, 2, -1.6, 0); g.bezierCurveTo(-1.8, -1, -1.2, -3.6, 0, -4.2); g.fill();
     g.restore();
-    g.font = 'bold 15px system-ui, sans-serif'; g.lineWidth = 3; g.strokeStyle = '#fffdf7'; g.fillStyle = '#2b2a28';
-    const lx = X(SEA_COW.x), ly = Y(SEA_COW.z - SEA_COW.r) - 10;
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 3; g.strokeStyle = '#fffdf7'; g.fillStyle = '#2b2a28';
+    g.font = 'bold 15px system-ui, sans-serif';
+    const lx = X(sc.x), ly = Y(sc.z - sc.r) - 10;
     g.strokeText("steller's sea cow, 1741 to 1768", lx, ly); g.fillText("steller's sea cow, 1741 to 1768", lx, ly);
+    g.font = 'bold 12px system-ui, sans-serif';
+    for (const s of world.sites) if (!s.memorial) { g.strokeText(s.name, X(s.x), Y(s.z) - 8); g.fillText(s.name, X(s.x), Y(s.z) - 8); }
   }
-  g.lineWidth = detail ? 3 : 2; g.strokeStyle = '#825736'; g.beginPath();
+  g.lineWidth = detail ? 3 : 1.5; g.strokeStyle = '#825736'; g.beginPath();
   for (const f of fences) { g.moveTo(X(f.x1), Y(f.z1)); g.lineTo(X(f.x2), Y(f.z2)); }
   g.stroke();
-  g.strokeStyle = '#716c62'; g.strokeRect(X(-EDGE), Y(-EDGE), EDGE * 2 * k, EDGE * 2 * k);
 }

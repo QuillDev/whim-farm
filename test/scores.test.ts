@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { calfAt } from "../lib/calves.mjs";
-import { BARN, EDGE, SEA_COW, fences, travel } from "../lib/world.mjs";
+import { BARN, EDGE, FENCE, SPAWN, fences, worldFor } from "../lib/world.mjs";
 
 process.env.WHIM_FARM_DB = join(mkdtempSync(join(tmpdir(), "whim-farm-")), "test.db");
 const { POST: session } = await import("../app/api/session/route.ts");
@@ -37,6 +37,14 @@ async function cow(name: string, room: string, key = "", { speed = 5, lag = fals
     z: s.z as number,
     bales: s.bales as Bale[],
     forage: s.forage as (Bale & { zone: string })[],
+    world: worldFor(room),
+    // walk the generated world's paths to a spot, the way a player steers round water
+    async travelTo(x: number, z: number) {
+      const path = c.world.route(c.x, c.z, x, z);
+      assert.ok(path, `no way from ${c.x},${c.z} to ${x},${z}`);
+      for (const p of path.slice(1, -1)) await c.walkTo(p.x, p.z);
+      await c.walkTo(x, z);
+    },
     async walkTo(x: number, z: number) {
       const held: object[] = [];
       for (;;) {
@@ -59,7 +67,7 @@ async function cow(name: string, room: string, key = "", { speed = 5, lag = fals
       const position = (await post(move, { session: c.session, seq: ++c.seq, x: c.x, z: c.z })).body;
       c.x = position.x; c.z = position.z;
       const distance = (b: Bale) => {
-        const path = travel(c.x, c.z, b.x + 1.6, b.z);
+        const path = c.world.travel(c.x, c.z, b.x + 1.6, b.z);
         return b.in === 0 && Math.hypot(path.x - b.x - 1.6, path.z - b.z) < .01 ? path.distance : Infinity;
       };
       const i = c.bales.reduce((best, b, index) => distance(b) < distance(c.bales[best]) ? index : best, 0);
@@ -218,41 +226,74 @@ test("BISON1 never picks a cow standing at the brush", async () => {
   }
 });
 
-test("a cow can trot through the east gate, but stops at the edge of the Salt Flats", async () => {
+test("a cow walks out a gate into the room's world, but water stops her like a wall", async () => {
   const c = await cow("rambler", "world-edge");
-  await c.walkTo(40, 0);
+  const outside = c.world.route(SPAWN.x, SPAWN.z, FENCE + 12, 0);
+  assert.ok(outside, "the east gate leads somewhere");
+  await c.travelTo(FENCE + 12, 0);
+  const there = (await post(move, { session: c.session, seq: ++c.seq, x: c.x, z: c.z })).body;
+  assert.deepEqual([there.x, there.z, there.clamped], [FENCE + 12, 0, false]);
+  // a trot into the sea cow's pool stops on its shore, however much walking she has saved up
+  const sc = c.world.seaCow;
+  await c.travelTo(sc.plaque.x, sc.plaque.z);
   tick(5000);
-  const across = await post(move, { session: c.session, seq: ++c.seq, x: 84, z: 0 });
-  assert.deepEqual([across.body.x, across.body.z, across.body.clamped], [84, 0, false]);
-  tick(5000);
-  const edge = await post(move, { session: c.session, seq: ++c.seq, x: 999, z: 0 });
-  assert.deepEqual([edge.body.x, edge.body.z, edge.body.clamped], [89.2, 0, true]);
+  const swim = (await post(move, { session: c.session, seq: ++c.seq, x: sc.x, z: sc.z })).body;
+  assert.equal(swim.clamped, true);
+  assert.notEqual(c.world.biomeAt(swim.x, swim.z).id, "water");
+  assert.ok(Math.hypot(swim.x - sc.x, swim.z - sc.z) > sc.r);
 });
 
-test("each biome pays its own price for reachable forage and refuses distant, repeated or early claims", async () => {
-  for (const [zone, pts, gateX, gateZ] of [
-    ["woods", 3, -50, 0], ["salt", 4, 50, 0], ["ridge", 5, 0, -50], ["bog", 6, 0, 50],
-  ] as const) {
-    const c = await cow("grazer-" + zone, "world-" + zone);
+test("every room grows forage in its own world, each biome at its own price, and refuses distant or repeated claims", async () => {
+  const prices = { woods: 3, salt: 4, ridge: 5, bog: 6, meadow: 3, coast: 4, find: 8 } as Record<string, number>;
+  for (const zone of ["woods", "salt", "ridge", "bog", "meadow", "coast", "find"]) {
+    const room = "world-" + zone;
+    const c = await cow("grazer-" + zone, room);
     const patch = c.forage.find(p => p.zone === zone)!;
+    if (zone !== "find") assert.equal(c.world.biomeAt(patch.x, patch.z).id, zone);
     assert.equal((await c.act("forage", { zone, x: patch.x, z: patch.z })).status, 409);
-    await c.walkTo(0, 0);
-    await c.walkTo(gateX, gateZ);
-    await c.walkTo(patch.x, patch.z);
+    await c.travelTo(patch.x, patch.z);
     assert.equal((await c.act("hay", { bale: 12 })).status, 409);
     const eaten = await c.act("forage", { zone, pts: 999 });
-    assert.equal(eaten.body.awarded, pts);
+    assert.equal(eaten.body.awarded, prices[zone]);
     assert.equal((await post(points, { session: c.session, seq: c.seq, kind: "forage", zone, x: c.x, z: c.z })).status, 409);
     assert.equal((await c.act("forage", { zone })).status, 429);
-    const again = await cow("grazer-" + zone, "world-" + zone, c.key);
+    const again = await cow("grazer-" + zone, room, c.key);
     assert.equal((await again.act("forage", { zone })).status, 429);
+    // it grows back somewhere else in that biome, and pays again once it has
     const regrowing = eaten.body.forage.find((p: { zone: string }) => p.zone === zone);
-    await c.walkTo(regrowing.x, regrowing.z);
-    tick(1500);
-    assert.equal((await c.act("forage", { zone })).status, 409);
-    assert.deepEqual(await boardOf("world-" + zone), [{ name: "grazer-" + zone, pts }]);
+    assert.ok(regrowing.in > 0);
+    assert.deepEqual(await boardOf(room), [{ name: "grazer-" + zone, pts: prices[zone] }]);
     tick(20_000);
-    assert.equal((await c.act("forage", { zone })).body.awarded, pts);
+    await c.travelTo(regrowing.x, regrowing.z);
+    assert.equal((await c.act("forage", { zone })).body.awarded, prices[zone]);
+  }
+});
+
+test("every cow in a room and the farm share one world; other rooms get another", async () => {
+  const a = await cow("same-a", "test-same"), b = await cow("same-b", "test-same"), elsewhere = await cow("other-c", "test-other-world");
+  const shape = (w: ReturnType<typeof worldFor>) => [w.seed, w.sites.map((s: { biome: string; x: number; z: number }) => `${s.biome}@${s.x},${s.z}`).join(" "), w.seaCow.x, w.seaCow.z];
+  assert.deepEqual(shape(a.world), shape(b.world));
+  assert.notDeepEqual(shape(a.world), shape(elsewhere.world));
+  // the forage the farm placed for each cow sits on that room's land
+  for (const c of [a, b, elsewhere]) for (const f of c.forage) assert.notEqual(c.world.biomeAt(f.x, f.z).id, "water");
+});
+
+test("in any room, losing one bridge or gate still leaves a way from the spawn to the brush, the water and every place", () => {
+  const rooms = ["pasture", ...Array.from({ length: 24 }, (_, i) => "test-bridges-" + i)];
+  for (const room of rooms) {
+    const w = worldFor(room);
+    const goals = [{ x: BRUSH.x, z: BRUSH.z + 2 }, ...w.sites];
+    for (const crossing of [null, ...w.crossings]) {
+      const lost = new Set<number>(crossing?.cells ?? []);
+      for (const g of goals) assert.ok(w.routeAvoiding(SPAWN.x, SPAWN.z, g.x, g.z, lost), `${room}: lost a ${crossing?.kind}, cut off ${g.x},${g.z}`);
+      // and some shore she can stand on and look at the water
+      let shore = false;
+      for (let i = 0; i < w.walk.length && !shore; i += 7) {
+        const p = w.centre(i);
+        if (w.reach[i] && !lost.has(i) && w.biomeAt(p.x + 3, p.z).id === "water") shore = !!w.routeAvoiding(SPAWN.x, SPAWN.z, p.x, p.z, lost);
+      }
+      assert.ok(shore, `${room}: lost a ${crossing?.kind}, no way to the water`);
+    }
   }
 });
 
@@ -318,31 +359,32 @@ test("a calf keeps by her dam while she's online, the same spot for every cow, a
     await dam.walkTo(x, z);
     const [a, b] = [await seen(dam), await seen(pal)];
     const now = Date.now();
-    assert.deepEqual(calfAt(a, now), calfAt(b, now));
+    assert.deepEqual(calfAt(a, now, null, worldFor("test-calf-walk")), calfAt(b, now, null, worldFor("test-calf-walk")));
     for (let s = 0; s < 60; s += 3) {
-      const p = calfAt(a, now + s * 1000);
+      const p = calfAt(a, now + s * 1000, null, worldFor("test-calf-walk"));
       assert.ok(Math.hypot(p.x - dam.x, p.z - dam.z) < 4, `calf ${p.x},${p.z} strayed from her dam at ${x},${z}`);
     }
   }
 
   // she doesn't stand still: over a minute she moves around
   const c = await seen(pal);
-  const spots = [0, 20_000, 40_000].map((s) => calfAt(c, Date.now() + s));
+  const spots = [0, 20_000, 40_000].map((s) => calfAt(c, Date.now() + s, null, worldFor("test-calf-walk")));
   assert.ok(spots.some((p) => Math.hypot(p.x - spots[0].x, p.z - spots[0].z) > 0.5));
 
   // with her dam gone she grazes near where she was born; anywhere she goes, she's clear of water, the barn and fences
   tick(15_000);
   const alone = await seen(pal);
   assert.equal(alone.mom, null);
+  const world = worldFor("test-calf-walk"), sc = world.seaCow;
   const solid = (x: number, z: number) =>
-    Math.hypot(x - SEA_COW.x, z - SEA_COW.z) < SEA_COW.r ||
+    world.biomeAt(x, z).id === "water" ||
     (Math.abs(x - BARN.x) < BARN.w / 2 && Math.abs(z - BARN.z) < BARN.d / 2) ||
     fences.some((f) => x >= f.x1 - 0.3 && x <= f.x2 + 0.3 && z >= f.z1 - 0.3 && z <= f.z2 + 0.3) ||
     Math.abs(x) > EDGE;
-  const moms = [null, { x: SEA_COW.x - SEA_COW.r - 1, z: SEA_COW.z }, { x: BARN.x, z: BARN.z + BARN.d / 2 + 1 }, { x: -44, z: 20 }];
+  const moms = [null, { x: sc.plaque.x, z: sc.plaque.z }, { x: BARN.x, z: BARN.z + BARN.d / 2 + 1 }, { x: -44, z: 20 }];
   for (const mom of moms)
     for (let s = 0; s < 3600; s += 7) {
-      const p = calfAt({ ...alone, mom }, Date.now() + s * 1000, null);
+      const p = calfAt({ ...alone, mom }, Date.now() + s * 1000, null, world);
       assert.ok(!solid(p.x, p.z), `calf inside something at ${p.x},${p.z}`);
       if (!mom) assert.ok(Math.hypot(p.x - alone.x, p.z - alone.z) < 8);
     }

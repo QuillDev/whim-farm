@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { BARN, BRUSH_SPOT as BRUSH, COW_RADIUS, EDGE, FENCE, SPAWN, gates, travel } from "./world.mjs";
+import { BARN, BRUSH_SPOT as BRUSH, CELL, COW_RADIUS, EDGE, FENCE, SPAWN, cleanRoom, worldFor } from "./world.mjs";
 import { type Seg, spawnBison, stepBison } from "./bison.ts";
 
 // The server decides what each action is worth and how often it can pay out,
@@ -24,16 +24,29 @@ const BOARD_SIZE = 200;
 
 const BALES = 12;
 // Slots after the original dozen are forage patches. Only the server chooses their
-// locations and prices. A patch grows back near the gate to its biome.
+// locations and prices. A patch grows back by one of its biome's places in the room's
+// generated world; truffles grow somewhere along the long way round.
 const PATCHES = [
   { zone: "woods", name: "blackberries", pts: 3 },
   { zone: "salt", name: "salt lick", pts: 4 },
   { zone: "ridge", name: "snowberries", pts: 5 },
   { zone: "bog", name: "honeycaps", pts: 6 },
+  { zone: "meadow", name: "clover", pts: 3 },
+  { zone: "coast", name: "sea beet", pts: 4 },
+  { zone: "find", name: "truffles", pts: 8 },
 ];
-function patchSpot(index: number) {
-  const gate = gates.find(g => g.zone === PATCHES[index].zone)!;
-  return { x: gate.x * 1.4 + Math.random() * 12 - 6, z: gate.z * 1.4 + Math.random() * 12 - 6 };
+type Spot = { x: number; z: number };
+function patchSpot(index: number, room: string) {
+  const world = worldFor(room);
+  const zone = PATCHES[index].zone;
+  const near: Spot[] = zone === "find" ? world.finds : world.sites.filter((s: Spot & { biome: string; memorial?: boolean }) => s.biome === zone && !s.memorial);
+  const spots = near.length ? near : world.sites;
+  for (let tries = 0; ; tries++) {
+    const s = spots[Math.floor(Math.random() * spots.length)];
+    const x = s.x + Math.random() * 10 - 5, z = s.z + Math.random() * 10 - 5;
+    const i = world.cellOf(x, z);
+    if (tries > 200 || (i >= 0 && world.reach[i] && !world.road[i] && (zone === "find" ? world.biomeAt(x, z).id !== "water" : world.biomeAt(x, z).id === zone))) return tries > 200 ? { x: s.x, z: s.z } : { x, z };
+  }
 }
 const BALE_RESPAWN_MS = 20_000;
 // a trot is 7 m/s, and bumping into cows or the barn can push a cow a bit further
@@ -89,12 +102,16 @@ function db(): DatabaseSync {
       room text not null, n integer not null, dam text not null, x real not null, z real not null, born integer not null,
       primary key (room, n));
   `);
-  // Sessions already in flight when the world expands also get the four new slots.
-  const backfill = d.prepare("insert or ignore into bales select id, ?, ?, ?, 0 from sessions");
-  PATCHES.forEach((_, index) => {
-    const spot = patchSpot(index);
-    backfill.run(BALES + index, spot.x, spot.z);
-  });
+  // Sessions already in flight when the world is regenerated get their forage moved into it.
+  if ((d.prepare("pragma user_version").get() as { user_version: number }).user_version < 1) {
+    const live = d.prepare("select id, room from sessions where last_seen > ?").all(Date.now() - LIVE_MS) as { id: string; room: string }[];
+    const put = d.prepare("insert or replace into bales values (?, ?, ?, ?, 0)");
+    for (const s of live) PATCHES.forEach((_, index) => {
+      const spot = patchSpot(index, s.room);
+      put.run(s.id, BALES + index, spot.x, spot.z);
+    });
+    d.exec("pragma user_version = 1");
+  }
   g.whimFarmDb = d;
   return d;
 }
@@ -105,11 +122,7 @@ export const cleanName = (n: unknown) =>
     .trim()
     .slice(0, 16);
 
-export const cleanRoom = (r: unknown) =>
-  String(r || "pasture")
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, "")
-    .slice(0, 40) || "pasture";
+export { cleanRoom };
 
 const hash = (key: string) => createHash("sha256").update(key).digest("hex");
 
@@ -164,7 +177,7 @@ export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   d.prepare("insert into cows values (?, ?, ?, ?, 0, 0)").run(id, SPAWN.x, SPAWN.z, now);
   const bale = d.prepare("insert into bales values (?, ?, ?, ?, 0)");
   for (let i = 0; i < BALES + PATCHES.length; i++) {
-    const s = i < BALES ? baleSpot() : patchSpot(i - BALES);
+    const s = i < BALES ? baleSpot() : patchSpot(i - BALES, room);
     bale.run(id, i, s.x, s.z);
   }
   d.prepare("insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
@@ -222,7 +235,8 @@ function walk(cow: Cow, xIn: unknown, zIn: unknown, now: number) {
     x = cow.x + ((x - cow.x) * reach) / dist;
     z = cow.z + ((z - cow.z) * reach) / dist;
   }
-  const walked = travel(cow.x, cow.z, x, z);
+  // water stops her like a wall, unless a walk on land within her saved-up trot gets there
+  const walked = worldFor(cow.room).travel(cow.x, cow.z, x, z, COW_RADIUS, reach + CELL);
   Object.assign(cow, { x: walked.x, z: walked.z, at: from + (walked.distance / MAX_SPEED) * 1000 });
   return clamped || Math.hypot(x - cow.x, z - cow.z) > 1e-8;
 }
@@ -313,7 +327,7 @@ export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unkn
       | undefined;
     if (!bale || bale.ready_at > now + 1500) throw new Refusal(409, "no food there");
     if (Math.hypot(bale.x - cow.x, bale.z - cow.z) > EAT_RANGE) throw new Refusal(409, "too far from the food");
-    const s = kind === "hay" ? baleSpot() : patchSpot(i - BALES);
+    const s = kind === "hay" ? baleSpot() : patchSpot(i - BALES, room);
     d.prepare("update bales set x = ?, z = ?, ready_at = ? where session = ? and i = ?").run(
       s.x,
       s.z,
