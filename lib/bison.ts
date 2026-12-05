@@ -17,7 +17,7 @@ export type Seg = {
   calmUntil: number; // no new snort before this
 };
 type Spot = { x: number; z: number };
-export type World = { limit: number; barn: { x: number; z: number; w: number; d: number }; brush: Spot; spawn: Spot };
+export type World = { limit: number; barn: { x: number; z: number; w: number; d: number }; brush: Spot; spawn: Spot; home?: Spot; clear?: (from: Spot, to: Spot) => boolean };
 
 export const BISON = {
   notice: 10,
@@ -41,30 +41,42 @@ const inBarn = (w: World, x: number, z: number, pad: number) =>
   Math.abs(x - w.barn.x) < w.barn.w / 2 + pad && Math.abs(z - w.barn.z) < w.barn.d / 2 + pad;
 const safeGround = (w: World, p: Spot, r: number) => near(p, w.brush, r) || near(p, w.spawn, r);
 
+// The page interpolates a straight segment, not the sliding path of a cow. End
+// the segment before its first obstacle so interpolation cannot cut a corner.
+function clearLength(w: World, from: Spot, dx: number, dz: number, length: number, safeRadius: number) {
+  let prev = from, done = 0;
+  while (done < length) {
+    const next = Math.min(length, done + .5);
+    const p = { x: from.x + dx * next, z: from.z + dz * next };
+    if (inBarn(w, p.x, p.z, 2) || safeGround(w, p, safeRadius) || (w.clear && !w.clear(prev, p))) break;
+    done = next; prev = p;
+  }
+  return done;
+}
+
 function roam(w: World, from: Spot, t: number, calmUntil: number): Seg {
-  for (let i = 0; i < 200; i++) {
-    const x = (Math.random() * 2 - 1) * (w.limit - 8);
-    const z = (Math.random() * 2 - 1) * (w.limit - 8);
+  const home = w.home ?? { x: 0, z: 0 };
+  for (let i = 0; i < 24; i++) {
+    const x = home.x + (Math.random() * 2 - 1) * (w.limit - 8);
+    const z = home.z + (Math.random() * 2 - 1) * (w.limit - 8);
     const d = Math.hypot(x - from.x, z - from.z);
     if (d < 8 || inBarn(w, x, z, 5) || safeGround(w, { x, z }, BISON.keepOut)) continue;
-    return { mode: "roam", x0: from.x, z0: from.z, dx: (x - from.x) / d, dz: (z - from.z) / d, speed: BISON.roamSpeed, t0: t, t1: t + (d / BISON.roamSpeed) * 1000, calmUntil };
+    const dx = (x - from.x) / d, dz = (z - from.z) / d;
+    const len = clearLength(w, from, dx, dz, d, BISON.safe);
+    if (len < 2) continue;
+    return { mode: "roam", x0: from.x, z0: from.z, dx, dz, speed: BISON.roamSpeed, t0: t, t1: t + (len / BISON.roamSpeed) * 1000, calmUntil };
   }
   return { mode: "rest", x0: from.x, z0: from.z, dx: 0, dz: 1, speed: 0, t0: t, t1: t + 3000, calmUntil };
 }
 
 // a straight run toward where the cow stood when the snort began; it stops short of the fence, the barn and safe ground
 function chargeFrom(w: World, from: Spot, dx: number, dz: number, t: number, target: string): Seg {
-  let len = 0;
-  while (len < BISON.chargeMax) {
-    const x = from.x + dx * (len + 0.25), z = from.z + dz * (len + 0.25);
-    if (Math.abs(x) > w.limit - 1.5 || Math.abs(z) > w.limit - 1.5 || inBarn(w, x, z, 2) || safeGround(w, { x, z }, BISON.safe - 2)) break;
-    len += 0.25;
-  }
+  const len = clearLength(w, from, dx, dz, BISON.chargeMax, BISON.safe - 2);
   return { mode: "charge", x0: from.x, z0: from.z, dx, dz, speed: BISON.chargeSpeed, t0: t, t1: t + (len / BISON.chargeSpeed) * 1000, target, calmUntil: 0 };
 }
 
 export function spawnBison(w: World, now: number): Seg {
-  return roam(w, { x: 28, z: -22 }, now, now + 5000);
+  return roam(w, w.home ?? { x: 28, z: -22 }, now, now + 5000);
 }
 
 // move her plan forward to now, using where the online cows are
