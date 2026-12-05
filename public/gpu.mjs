@@ -30,7 +30,9 @@ export function skyGradient(bottomColor) {
       varying vec3 vLocalPos;
       void main() {
         vLocalPos = position;
-        vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        mat4 rotView = modelViewMatrix;
+        rotView[3] = vec4(0.0, 0.0, 0.0, 1.0);
+        vec4 clip = projectionMatrix * rotView * vec4(position, 1.0);
         gl_Position = clip.xyww;
       }
     `,
