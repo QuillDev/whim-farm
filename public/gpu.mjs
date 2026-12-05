@@ -1,5 +1,35 @@
 import * as THREE from 'three';
 
+// Matches the scene's HemisphereLight('#eef7ff', '#9c9b7a', 1.15) + DirectionalLight('#fff4da', 2.05) at (40,60,25).
+const HEMI_SKY = new THREE.Color('#eef7ff').multiplyScalar(1.15);
+const HEMI_GROUND = new THREE.Color('#9c9b7a').multiplyScalar(1.15);
+const SUN_COLOR = new THREE.Color('#fff4da').multiplyScalar(2.05);
+const SUN_DIR = new THREE.Vector3(40, 60, 25).normalize();
+const UP_LIGHT = new THREE.Vector3(
+  (HEMI_SKY.r + SUN_COLOR.r * SUN_DIR.y) * (1 / Math.PI),
+  (HEMI_SKY.g + SUN_COLOR.g * SUN_DIR.y) * (1 / Math.PI),
+  (HEMI_SKY.b + SUN_COLOR.b * SUN_DIR.y) * (1 / Math.PI),
+);
+
+const VERTEX_LAMBERT_GLSL = `
+  uniform vec3 uHemiSky;
+  uniform vec3 uHemiGround;
+  uniform vec3 uSunColor;
+  uniform vec3 uSunDir;
+  vec3 evalLambert(vec3 n) {
+    vec3 hemi = mix(uHemiGround, uHemiSky, n.y * 0.5 + 0.5);
+    vec3 sun = uSunColor * max(0.0, dot(n, uSunDir));
+    return (hemi + sun) * 0.318309886;
+  }
+`;
+
+const LIGHT_UNIFORMS = {
+  uHemiSky: { value: HEMI_SKY },
+  uHemiGround: { value: HEMI_GROUND },
+  uSunColor: { value: SUN_COLOR },
+  uSunDir: { value: SUN_DIR },
+};
+
 export async function createRenderer(makeMapRenderer) {
   try {
     const canvas = document.createElement('canvas');
@@ -55,50 +85,63 @@ export function skyGradient(bottomColor) {
   return { material, top, bottom };
 }
 
-// Seamless world-aligned painterly terrain material.
-// Uses chunk-local XZ divided by 8 (CHUNK=64 is an exact 8x multiple), so textures tile
-// continuously across every chunk border and never drift when scene.position origin-shifts.
+// Lean vertex-lit painterly terrain shader with conditional textureGrad biome splatting.
 export function terrainMaterial(tex, colorMap, splatMap) {
-  const mat = new THREE.MeshLambertMaterial();
-  mat.customProgramCacheKey = () => 'whim-terrain-v1';
-  mat.onBeforeCompile = shader => {
-    shader.uniforms.uColorMap = { value: colorMap };
-    shader.uniforms.uSplatMap = { value: splatMap };
-    shader.uniforms.uGrass = { value: tex.grass };
-    shader.uniforms.uForest = { value: tex.forest };
-    shader.uniforms.uSand = { value: tex.sand };
-    shader.uniforms.uRock = { value: tex.rock };
-    shader.uniforms.uBog = { value: tex.bog };
-    shader.uniforms.uRoad = { value: tex.road };
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>
-        varying vec2 vTerrainUv;
-        varying vec2 vTilePos;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
+  return new THREE.ShaderMaterial({
+    fog: true,
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      ...LIGHT_UNIFORMS,
+      uColorMap: { value: colorMap },
+      uSplatMap: { value: splatMap },
+      uGrass: { value: tex.grass },
+      uForest: { value: tex.forest },
+      uSand: { value: tex.sand },
+      uRock: { value: tex.rock },
+      uBog: { value: tex.bog },
+      uRoad: { value: tex.road },
+    },
+    vertexShader: `
+      ${VERTEX_LAMBERT_GLSL}
+      varying vec2 vTerrainUv;
+      varying vec2 vTileUv;
+      varying vec3 vLight;
+      varying float vFogDepth;
+      void main() {
         vTerrainUv = uv;
-        vTilePos = position.xz;`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>
-        uniform sampler2D uColorMap;
-        uniform sampler2D uSplatMap;
-        uniform sampler2D uGrass;
-        uniform sampler2D uForest;
-        uniform sampler2D uSand;
-        uniform sampler2D uRock;
-        uniform sampler2D uBog;
-        uniform sampler2D uRoad;
-        varying vec2 vTerrainUv;
-        varying vec2 vTilePos;`)
-      .replace('#include <map_fragment>', `
-        vec2 tileUv = vTilePos * 0.125;
-        vec2 ddx = dFdx(tileUv);
-        vec2 ddy = dFdy(tileUv);
+        vTileUv = position.xz * 0.125;
+        float macro = 0.96 + 0.055 * sin(position.x * 0.19634954) * cos(position.z * 0.19634954);
+        vLight = evalLambert(normal) * macro;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vFogDepth = -mvPosition.z;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uColorMap;
+      uniform sampler2D uSplatMap;
+      uniform sampler2D uGrass;
+      uniform sampler2D uForest;
+      uniform sampler2D uSand;
+      uniform sampler2D uRock;
+      uniform sampler2D uBog;
+      uniform sampler2D uRoad;
+      uniform vec3 fogColor;
+      uniform float fogNear;
+      uniform float fogFar;
+      varying vec2 vTerrainUv;
+      varying vec2 vTileUv;
+      varying vec3 vLight;
+      varying float vFogDepth;
+      void main() {
+        vec2 ddx = dFdx(vTileUv);
+        vec2 ddy = dFdy(vTileUv);
         vec4 cSample = texture2D(uColorMap, vTerrainUv);
         vec4 sSample = texture2D(uSplatMap, vTerrainUv);
         float wRoad = cSample.a;
         vec3 withRoad;
         if (wRoad > 0.996) {
-          withRoad = textureGrad(uRoad, tileUv, ddx, ddy).rgb;
+          withRoad = textureGrad(uRoad, vTileUv, ddx, ddy).rgb;
         } else {
           float wForest = sSample.r;
           float wSand = sSample.g;
@@ -106,99 +149,145 @@ export function terrainMaterial(tex, colorMap, splatMap) {
           float wBog = sSample.a;
           float wGrass = clamp(1.0 - (wForest + wSand + wRock + wBog), 0.0, 1.0);
           vec3 ground = vec3(0.0);
-          if (wGrass > 0.004) ground += textureGrad(uGrass, tileUv, ddx, ddy).rgb * wGrass;
-          if (wForest > 0.004) ground += textureGrad(uForest, tileUv, ddx, ddy).rgb * wForest;
-          if (wSand > 0.004) ground += textureGrad(uSand, tileUv, ddx, ddy).rgb * wSand;
-          if (wRock > 0.004) ground += textureGrad(uRock, tileUv, ddx, ddy).rgb * wRock;
-          if (wBog > 0.004) ground += textureGrad(uBog, tileUv, ddx, ddy).rgb * wBog;
-          withRoad = wRoad > 0.004 ? mix(ground, textureGrad(uRoad, tileUv, ddx, ddy).rgb, wRoad) : ground;
+          if (wGrass > 0.004) ground += textureGrad(uGrass, vTileUv, ddx, ddy).rgb * wGrass;
+          if (wForest > 0.004) ground += textureGrad(uForest, vTileUv, ddx, ddy).rgb * wForest;
+          if (wSand > 0.004) ground += textureGrad(uSand, vTileUv, ddx, ddy).rgb * wSand;
+          if (wRock > 0.004) ground += textureGrad(uRock, vTileUv, ddx, ddy).rgb * wRock;
+          if (wBog > 0.004) ground += textureGrad(uBog, vTileUv, ddx, ddy).rgb * wBog;
+          withRoad = wRoad > 0.004 ? mix(ground, textureGrad(uRoad, vTileUv, ddx, ddy).rgb, wRoad) : ground;
         }
-        float macro = 0.96 + 0.055 * sin(vTilePos.x * 0.19634954) * cos(vTilePos.y * 0.19634954);
-        diffuseColor.rgb *= withRoad * cSample.rgb * macro;
-      `);
-  };
-  return mat;
+        vec3 col = withRoad * cSample.rgb * vLight;
+        float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+        gl_FragColor = vec4(mix(col, fogColor, fogFactor), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
 }
 
-// Animated sunlit painterly water surface, seamless across 64m chunks.
+// Lean animated painterly water surface (constant upward normal lighting).
 export function waterMaterial(waterTex, timeUniform, instanced = false) {
-  const mat = new THREE.MeshLambertMaterial(waterTex ? { transparent: true, opacity: 0.92 } : { color: '#4589a8' });
-  mat.customProgramCacheKey = () => `whim-water-${instanced ? 1 : 0}-${waterTex ? 1 : 0}`;
-  mat.onBeforeCompile = shader => {
-    if (instanced) {
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', `#include <common>
-          attribute vec3 iOffset;
-          varying vec2 vWaterUv;`)
-        .replace('#include <begin_vertex>', `
-          vec3 transformed = position + iOffset;
-          vWaterUv = vec2(position.x, -position.z) * 0.125;`);
-    } else if (waterTex) {
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', `#include <common>
-          varying vec2 vWaterUv;`)
-        .replace('#include <begin_vertex>', `#include <begin_vertex>
-          vWaterUv = position.xy * 0.125;`);
-    }
-    if (waterTex) {
-      shader.uniforms.uWaterTex = { value: waterTex };
-      shader.uniforms.uTime = timeUniform;
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', `#include <common>
-          uniform sampler2D uWaterTex;
-          uniform float uTime;
-          varying vec2 vWaterUv;`)
-        .replace('#include <map_fragment>', `
+  const tint = new THREE.Vector3(UP_LIGHT.x * 0.95, UP_LIGHT.y * 1.0, UP_LIGHT.z * 1.03);
+  const flatColor = new THREE.Color('#4589a8');
+  return new THREE.ShaderMaterial({
+    fog: true,
+    transparent: !!waterTex,
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      uWaterTex: { value: waterTex },
+      uTime: timeUniform,
+      uWaterLight: { value: tint },
+      uFlatColor: { value: new THREE.Vector3(flatColor.r * UP_LIGHT.x, flatColor.g * UP_LIGHT.y, flatColor.b * UP_LIGHT.z) },
+    },
+    vertexShader: `
+      ${instanced ? 'attribute vec3 iOffset;' : ''}
+      varying vec2 vWaterUv;
+      varying float vFogDepth;
+      void main() {
+        vec3 p = ${instanced ? 'position + iOffset' : 'position'};
+        vWaterUv = ${instanced ? 'vec2(position.x, -position.z)' : 'position.xy'} * 0.125;
+        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+        vFogDepth = -mvPosition.z;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      ${waterTex ? 'uniform sampler2D uWaterTex; uniform float uTime; uniform vec3 uWaterLight;' : 'uniform vec3 uFlatColor;'}
+      uniform vec3 fogColor;
+      uniform float fogNear;
+      uniform float fogFar;
+      varying vec2 vWaterUv;
+      varying float vFogDepth;
+      void main() {
+        ${waterTex ? `
           vec2 uv1 = vWaterUv + vec2(uTime * 0.018, uTime * 0.012);
           vec2 uv2 = vWaterUv * 0.75 + vec2(uTime * -0.014, uTime * 0.016);
-          vec3 c1 = texture2D(uWaterTex, uv1).rgb;
-          vec3 c2 = texture2D(uWaterTex, uv2).rgb;
-          diffuseColor.rgb *= mix(c1, c2, 0.45) * vec3(0.95, 1.0, 1.03);
-        `);
-    }
-  };
-  return mat;
+          vec3 col = mix(texture2D(uWaterTex, uv1).rgb, texture2D(uWaterTex, uv2).rgb, 0.45) * uWaterLight;
+          float alpha = 0.92;
+        ` : `
+          vec3 col = uFlatColor;
+          float alpha = 1.0;
+        `}
+        float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+        gl_FragColor = vec4(mix(col, fogColor, fogFactor), alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
 }
 
-// Vertex-attribute instanced Lambert material shared across all chunks.
+// Lean vertex-lit instanced material for landmarks, bridge planks, and grass tufts.
 export function instancedLambert(params) {
-  const { keepFrontNormal, grassCull, ...matParams } = params || {};
-  const mat = new THREE.MeshLambertMaterial(matParams);
-  mat.customProgramCacheKey = () =>
-    `whim-inst-${matParams.vertexColors ? 1 : 0}-${matParams.map ? 1 : 0}-${keepFrontNormal ? 1 : 0}-${grassCull ? 1 : 0}`;
-  mat.onBeforeCompile = shader => {
-    if (grassCull) shader.uniforms.uGrassCull = grassCull;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>
-        attribute vec4 iTransform;
-        attribute vec2 iRot;
-        ${grassCull ? 'uniform vec3 uGrassCull;' : ''}`)
-      .replace('#include <beginnormal_vertex>', `
-        vec3 objectNormal = vec3(
+  const { keepFrontNormal, grassCull, map, color, vertexColors, side } = params || {};
+  const baseColor = new THREE.Color(color ?? '#ffffff');
+  return new THREE.ShaderMaterial({
+    fog: true,
+    vertexColors: !!vertexColors,
+    side: side ?? THREE.FrontSide,
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      ...LIGHT_UNIFORMS,
+      uColor: { value: baseColor },
+      ...(map ? { uMap: { value: map } } : {}),
+      ...(grassCull ? { uGrassCull: grassCull } : {}),
+    },
+    vertexShader: `
+      ${VERTEX_LAMBERT_GLSL}
+      attribute vec4 iTransform;
+      attribute vec2 iRot;
+      uniform vec3 uColor;
+      uniform float fogNear;
+      uniform float fogFar;
+      ${grassCull ? 'uniform vec3 uGrassCull;' : ''}
+      varying vec3 vLitColor;
+      varying float vFog;
+      ${map ? 'varying vec2 vUv;' : ''}
+      void main() {
+        ${grassCull ? `
+        vec2 gDelta = iTransform.xz - uGrassCull.xy;
+        if (dot(gDelta, gDelta) > uGrassCull.z) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          vLitColor = vec3(0.0);
+          vFog = 0.0;
+          ${map ? 'vUv = vec2(0.0);' : ''}
+          return;
+        }` : ''}
+        vec3 n = ${keepFrontNormal ? 'vec3(0.0, 1.0, 0.0)' : `vec3(
           normal.x * iRot.x + normal.z * iRot.y,
           normal.y,
           normal.z * iRot.x - normal.x * iRot.y
-        );`)
-      .replace('#include <begin_vertex>', `
-        vec3 transformed = vec3(
+        )`};
+        vec3 p = vec3(
           position.x * iRot.x + position.z * iRot.y,
           position.y,
           position.z * iRot.x - position.x * iRot.y
-        ) * iTransform.w + iTransform.xyz;`);
-    if (grassCull) {
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <project_vertex>',
-        `#include <project_vertex>
-        vec2 gDelta = iTransform.xz - uGrassCull.xy;
-        if (dot(gDelta, gDelta) > uGrassCull.z) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`
-      );
-    }
-    if (keepFrontNormal) {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <normal_fragment_begin>',
-        '#include <normal_fragment_begin>\nnormal = normalize( vNormal );'
-      );
-    }
-  };
-  return mat;
+        ) * iTransform.w + iTransform.xyz;
+        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        vec3 vcol = uColor;
+        #ifdef USE_COLOR_ALPHA
+          vcol *= color.rgb;
+        #elif defined(USE_COLOR)
+          vcol *= color;
+        #endif
+        vLitColor = vcol * evalLambert(n);
+        vFog = smoothstep(fogNear, fogFar, -mvPosition.z);
+        ${map ? 'vUv = uv;' : ''}
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 fogColor;
+      ${map ? 'uniform sampler2D uMap; varying vec2 vUv;' : ''}
+      varying vec3 vLitColor;
+      varying float vFog;
+      void main() {
+        vec3 col = ${map ? 'texture2D(uMap, vUv).rgb * vLitColor' : 'vLitColor'};
+        gl_FragColor = vec4(mix(col, fogColor, vFog), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
 }

@@ -524,7 +524,7 @@ const seaCow = makeSeaCow(!flat, world, art); scene.add(seaCow);
 const clouds = [];
 let cloudInst = null;
 {
-  const puffGeo = new THREE.IcosahedronGeometry(1, 2);
+  const puffGeo = new THREE.IcosahedronGeometry(1, 1);
   const pos = puffGeo.attributes.position, cols = new Float32Array(pos.count * 3);
   const topC = new THREE.Color('#fffdf8'), botC = new THREE.Color('#cfe4f6'), tmpC = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
