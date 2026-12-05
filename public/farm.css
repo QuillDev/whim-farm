@@ -1,0 +1,45 @@
+/* whim.farm shared ink, paper and type. every page links this first. */
+@font-face {
+  font-family: "Fraunces";
+  src: url(fonts/fraunces.woff2) format("woff2");
+  font-weight: 400 800;
+  font-display: swap;
+}
+:root {
+  --ink: #3b2a20;
+  --ink-soft: rgb(59 42 32 / .72);
+  --line: rgb(59 42 32 / .16);
+  --paper: #fbf4e2;
+  --paper-deep: #f2e6c8;
+  --card: #fffaf0;
+  --sage: #6f8f5c;
+  --meadow: #8ab562;
+  --meadow-deep: #5f8a45;
+  --hay: #ecbd4f;
+  --hay-deep: #c58f26;
+  --barn: #a63b2b;
+  --barn-deep: #7c291e;
+  --display: "Fraunces", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --body: ui-rounded, "SF Pro Rounded", "Nunito", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* masthead and buttons for the paper pages (home, herd board) */
+.mast { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 1040px; margin: 0 auto; padding: 16px 20px; }
+.mast .mark { font: 700 1.2rem var(--display); color: var(--ink); text-decoration: none; letter-spacing: -.01em; }
+.mast nav { display: flex; gap: 18px; font-size: .92rem; font-weight: 600; }
+.mast nav a { color: var(--ink); text-decoration: none; padding: 4px 0; border-bottom: 1.5px solid transparent; }
+.mast nav a:hover, .mast nav a:focus-visible { border-color: currentColor; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font: 700 1.05rem var(--body); color: var(--ink); text-decoration: none; cursor: pointer;
+  padding: 11px 22px; border-radius: 999px; border: 2px solid var(--ink); background: var(--card);
+  box-shadow: 0 3px 0 var(--ink); transition: transform .08s, box-shadow .08s, filter .15s;
+}
+.btn:hover { filter: brightness(1.04); transform: translateY(-1px); box-shadow: 0 4px 0 var(--ink); }
+.btn:active { transform: translateY(3px); box-shadow: 0 0 0 var(--ink); }
+.btn:focus-visible { outline: 3px solid var(--hay); outline-offset: 3px; }
+.btn.hay { background: var(--hay); }
+.btn.barn { background: var(--barn); color: var(--card); border-color: var(--barn-deep); box-shadow: 0 3px 0 var(--barn-deep); }
+.btn.barn:hover { box-shadow: 0 4px 0 var(--barn-deep); }
+.btn.barn:active { box-shadow: 0 0 0 var(--barn-deep); }
+.eyebrow { font: 700 .72rem var(--body); letter-spacing: .14em; text-transform: uppercase; color: var(--sage); margin: 0; }

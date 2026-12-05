@@ -1,0 +1,157 @@
+/* the simulator's HUD, join card and touch controls. colors and type come from farm.css. */
+:root {
+  --glass: rgb(255 250 240 / .84);
+  --glass-line: rgb(59 42 32 / .2);
+  --glass-shadow: 0 8px 22px -12px rgb(40 28 18 / .6);
+  --map: 112px;
+  --edge: 12px;
+  --prompt: 18%;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #9fd0ff; }
+body { font-family: var(--body); color: var(--ink); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-font-smoothing: antialiased; }
+canvas { display: block; }
+
+/* shared surfaces */
+.hud, .board, .back, .toast {
+  background: var(--glass); border: 1px solid var(--glass-line); border-radius: 12px; box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(8px) saturate(1.2); backdrop-filter: blur(8px) saturate(1.2);
+}
+button {
+  font: 700 1rem var(--body); color: var(--ink); cursor: pointer; padding: 10px 20px; border-radius: 999px;
+  border: 2px solid var(--ink); background: var(--hay); box-shadow: 0 3px 0 var(--ink); transition: transform .08s, box-shadow .08s, filter .15s;
+}
+button:hover { filter: brightness(1.05); }
+button:active { transform: translateY(3px); box-shadow: 0 0 0 var(--ink); }
+button:focus-visible, .back:focus-visible, .card input:focus-visible, .notes summary:focus-visible { outline: 3px solid var(--hay); outline-offset: 2px; }
+kbd {
+  display: inline-grid; place-items: center; min-width: 1.75em; height: 1.75em; padding: 0 .45em; font: 700 .78em var(--body);
+  color: var(--ink); background: var(--card); border: 1.5px solid var(--ink); border-radius: 6px; box-shadow: 0 2px 0 var(--ink); white-space: nowrap;
+}
+
+/* stats, top left */
+.hud { position: fixed; top: var(--edge); left: var(--edge); max-width: 280px; padding: 9px 13px 10px; font-size: .8rem; line-height: 1.55; color: var(--ink-soft); pointer-events: none; font-variant-numeric: tabular-nums; }
+.hud b { font-weight: 700; color: var(--ink); }
+.hud b:first-child { font: 700 1.08rem/1.2 var(--display); letter-spacing: -.01em; }
+.hud .fresh { font-weight: 700; color: var(--meadow-deep); }
+
+/* the map */
+.atlas { position: fixed; left: var(--edge); bottom: var(--edge); margin: 0; pointer-events: none; display: grid; justify-items: center; }
+.atlas canvas { width: var(--map); height: var(--map); border-radius: 50%; border: 3px solid var(--card); box-shadow: 0 0 0 1px var(--glass-line), var(--glass-shadow); }
+.atlas figcaption { margin-top: -9px; padding: 2px 10px; border-radius: 999px; background: var(--ink); color: var(--card); font-size: .68rem; font-weight: 700; letter-spacing: .02em; white-space: nowrap; }
+.atlas figcaption:empty { display: none; }
+
+/* way out and the herd board, top right */
+.back { position: fixed; top: var(--edge); right: var(--edge); padding: 6px 13px; border-radius: 999px; color: var(--ink); text-decoration: none; font-size: .8rem; font-weight: 700; }
+.back::before { content: '←'; margin-right: 6px; }
+.back:hover { background: var(--card); }
+.board { position: fixed; top: 52px; right: var(--edge); width: 212px; padding: 9px 12px 8px; font-size: .8rem; line-height: 1.3; pointer-events: none; font-variant-numeric: tabular-nums; }
+.board h2 { margin: 0 0 5px; font: 700 .64rem var(--body); letter-spacing: .13em; text-transform: uppercase; color: var(--sage); }
+.board ol { margin: 0 -6px; padding: 0; list-style: none; counter-reset: rank; }
+.board li { counter-increment: rank; display: flex; align-items: baseline; gap: 6px; padding: 2px 6px; border-radius: 6px; }
+.board li::before { content: counter(rank); flex: none; width: 1.3em; font-size: .72rem; font-weight: 700; color: var(--ink-soft); text-align: right; }
+.board li span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board li span:last-child { font-weight: 700; }
+.board li.me { background: rgb(236 189 79 / .42); font-weight: 700; }
+.board li.on span:first-child::after { content: ''; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: #3f9a48; vertical-align: 1px; }
+.board ol:not(:empty) + .net { margin-top: 6px; padding-top: 5px; border-top: 1px dashed var(--glass-line); }
+.board .note, .board .net { font-size: .68rem; line-height: 1.35; color: var(--ink-soft); }
+.board .note { margin-top: 2px; }
+
+/* centre of the screen */
+.cross { position: fixed; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; background: rgb(255 255 255 / .9); box-shadow: 0 0 0 1.5px rgb(40 28 18 / .35); pointer-events: none; }
+.prompt { position: fixed; left: 50%; bottom: var(--prompt); transform: translateX(-50%); padding: 7px 16px; border-radius: 999px; background: var(--hay); border: 1.5px solid var(--ink); box-shadow: 0 3px 0 rgb(59 42 32 / .45); font-size: .92rem; font-weight: 700; display: none; pointer-events: none; white-space: nowrap; }
+.prompt.show { display: block; }
+.toast { position: fixed; left: 50%; top: 20%; transform: translate(-50%, -6px); padding: 6px 18px; border-radius: 999px; font: 700 1.3rem var(--display); opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none; white-space: nowrap; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* join card */
+.overlay { position: fixed; inset: 0; z-index: 5; display: flex; overflow-y: auto; padding: 16px; background: radial-gradient(ellipse at center, rgb(40 32 18 / .3), rgb(30 26 14 / .62)); }
+.overlay.hidden { display: none; }
+.card { margin: auto; width: 100%; max-width: 400px; padding: 26px 26px 18px; text-align: center; background: var(--card); border: 2px solid var(--ink); border-radius: 22px; box-shadow: 0 5px 0 var(--ink), 0 30px 60px -20px rgb(20 14 8 / .7); }
+.card h1 { margin: 6px 0 6px; font: 700 2.3rem/1 var(--display); letter-spacing: -.03em; }
+.card p { margin: 0; }
+.card .lede { color: var(--ink-soft); font-size: .95rem; line-height: 1.45; }
+.card label { display: block; margin: 18px 0 5px; text-align: left; font-size: .72rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-soft); }
+.card input { font: 600 1.1rem var(--body); color: var(--ink); width: 100%; padding: 11px 14px; border: 2px solid var(--ink); border-radius: 12px; background: #fff; user-select: text; -webkit-user-select: text; }
+.card input::placeholder { color: rgb(59 42 32 / .45); font-weight: 500; }
+.card #join { display: block; width: 100%; margin-top: 12px; padding: 13px 20px; font-size: 1.1rem; }
+.card .flat-note { margin-top: 12px; padding: 8px 12px; text-align: left; font-size: .85rem; line-height: 1.4; background: rgb(236 189 79 / .3); border-radius: 10px; }
+.card .keys { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 14px; margin: 18px 0 0; padding: 0; list-style: none; font-size: .8rem; color: var(--ink-soft); }
+.card .keys li { display: flex; align-items: center; gap: 5px; }
+.notes { margin-top: 16px; border-top: 1.5px dashed var(--line); text-align: left; font-size: .86rem; line-height: 1.45; }
+.notes summary { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 12px 0 4px; cursor: pointer; list-style: none; font-weight: 700; color: var(--ink-soft); border-radius: 8px; }
+.notes summary::-webkit-details-marker { display: none; }
+.notes summary::after { content: ''; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); transition: transform .15s; }
+.notes[open] summary::after { transform: translateY(2px) rotate(225deg); }
+.notes summary:hover { color: var(--ink); }
+.notes h2 { margin: 12px 0 4px; font: 700 .68rem var(--body); letter-spacing: .13em; text-transform: uppercase; color: var(--sage); }
+.notes dl { display: grid; grid-template-columns: 1fr auto; margin: 0; }
+.notes dt, .notes dd { margin: 0; padding: 4px 0; border-top: 1px solid var(--line); }
+.notes dt:first-of-type, .notes dd:first-of-type { border-top: 0; }
+.notes dt small { display: block; font-size: .78rem; color: var(--ink-soft); }
+.notes dd { padding-left: 12px; font-weight: 700; color: var(--barn); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.notes p { color: var(--ink-soft); }
+.notes p + p { margin-top: 6px; }
+.notes p b { color: var(--ink); }
+
+/* which controls to show */
+.is-flat .cross { display: none; }
+.touch { display: none; }
+.card .keys.touch { display: none; }
+.is-touch .touch { display: block; }
+.is-touch span.touch { display: inline; }
+.is-touch .card .keys.touch { display: flex; }
+.is-touch .cross, .is-touch .desk, .is-touch .card .keys.desk { display: none; }
+
+/* thumbs */
+.stick { position: fixed; left: 22px; bottom: 22px; width: 116px; height: 116px; border-radius: 50%; background: rgb(255 250 240 / .22); border: 1.5px solid rgb(255 250 240 / .7); box-shadow: 0 0 0 1px rgb(59 42 32 / .25), inset 0 0 18px rgb(59 42 32 / .12); }
+.knob { position: absolute; left: 50%; top: 50%; width: 50px; height: 50px; margin: -25px 0 0 -25px; border-radius: 50%; background: var(--glass); border: 1.5px solid var(--ink); box-shadow: 0 3px 8px -2px rgb(40 28 18 / .5); }
+.tbtns { position: fixed; right: 18px; bottom: 22px; display: grid; grid-template-columns: auto auto; align-items: center; gap: 10px; }
+.tbtns button { margin: 0; padding: 0; width: 62px; height: 62px; border-radius: 50%; border-width: 1.5px; font-size: .9rem; background: var(--glass); box-shadow: 0 3px 0 rgb(59 42 32 / .55); }
+.tbtns #teat { background: var(--hay); }
+.tbtns #ttrot { grid-row: span 2; width: 84px; height: 84px; font-size: 1rem; background: #f08a5d; }
+.tbtns #ttrot.on { transform: translateY(3px); box-shadow: 0 0 0 var(--ink); filter: brightness(.94); }
+.is-touch { --prompt: 176px; }
+
+/* phones and touch screens: the map and board stack under the way out, thumbs get the bottom */
+.is-touch .atlas { left: auto; bottom: auto; right: var(--edge); top: 50px; }
+.is-touch .board { top: calc(var(--map) + 88px); }
+@media (max-width: 560px) {
+  :root { --map: 76px; --edge: 8px; }
+  .hud { top: 72px; max-width: 212px; padding: 7px 10px 8px; font-size: .74rem; line-height: 1.5; }
+  .hud b:first-child { font-size: 1rem; }
+  .back { padding: 5px 11px; font-size: .76rem; }
+  .atlas, .is-touch .atlas { left: auto; bottom: auto; right: var(--edge); top: 44px; justify-items: end; }
+  .atlas canvas { margin-right: 37px; }
+  .atlas figcaption { max-width: 150px; white-space: normal; text-align: center; line-height: 1.25; border-radius: 10px; }
+  .board, .is-touch .board { top: calc(var(--map) + 84px); width: 164px; padding: 7px 10px 6px; font-size: .72rem; }
+  .board h2 { font-size: .58rem; letter-spacing: .08em; }
+  .board li:nth-child(n+6):not(.me), .board .note { display: none; }
+  .toast { top: 44%; font-size: 1.05rem; white-space: normal; width: max-content; max-width: 88vw; text-align: center; border-radius: 16px; }
+  .card { padding: 22px 20px 14px; }
+  .card h1 { font-size: 2rem; }
+}
+/* short landscape: one row along the top, nothing taller than the thumbs allow */
+@media (max-height: 520px) {
+  :root { --map: 60px; --edge: 8px; }
+  .hud { top: var(--edge); width: 204px; max-width: none; padding: 6px 10px 7px; font-size: .72rem; line-height: 1.45; }
+  .hud b:first-child { font-size: .95rem; }
+  .atlas, .is-touch .atlas { left: 220px; right: auto; top: var(--edge); bottom: auto; }
+  .back { padding: 5px 11px; font-size: .76rem; }
+  .board, .is-touch .board { top: 42px; width: 168px; padding: 6px 10px; font-size: .72rem; }
+  .board h2 { font-size: .58rem; letter-spacing: .08em; }
+  .board li:nth-child(n+6):not(.me), .board .note { display: none; }
+  .toast { top: 30%; font-size: 1.05rem; }
+  :root, .is-touch { --prompt: 72px; }
+  .stick { left: 16px; bottom: 14px; width: 104px; height: 104px; }
+  .tbtns { right: 14px; bottom: 14px; gap: 8px; }
+  .tbtns button { width: 54px; height: 54px; }
+  .tbtns #ttrot { width: 76px; height: 76px; }
+  .card { max-width: 560px; padding: 16px 22px 12px; }
+  .card h1 { font-size: 1.7rem; margin-top: 2px; }
+  .card label { margin-top: 10px; }
+  .card .keys { margin-top: 12px; }
+  .notes { margin-top: 10px; }
+}
+@media (prefers-reduced-motion: reduce) { .toast, button { transition: none; } }
