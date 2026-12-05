@@ -6,7 +6,7 @@ import { pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
 import { initChunkChanges, localChanges, harvest, applyStormDamage, repairChange } from "./chunk-changes.ts";
 import { closedCells, scorched } from "../public/chunk-changes.mjs";
-import { type Seg, spawnBison, stepBison } from "./bison.ts";
+import { type Seg, at as bisonAt, spawnBison, stepBison } from "./bison.ts";
 
 // The server decides what each action is worth and how often it can pay out,
 // so a client can only claim actions, never a score. It also keeps where each
@@ -27,9 +27,7 @@ const ONLINE_MS = 10_000; // a cow in the pasture reports where she is every sec
 const BOARD_SIZE = 200;
 
 const BALES = 12;
-// Slots after the original dozen are forage patches. Only the server chooses their
-// locations and prices. A patch grows back by one of its biome's places in the room's
-// generated world; truffles grow somewhere along the long way round.
+// All cows see the same food. Only a harvest changes the seeded world.
 const PATCHES = [
   { zone: "woods", name: "blackberries", pts: 3 },
   { zone: "salt", name: "salt lick", pts: 4 },
@@ -129,6 +127,9 @@ function db(): DatabaseSync {
   if ((d.prepare("pragma user_version").get() as { user_version: number }).user_version < 2) {
     d.exec(`drop table if exists bales; delete from bison; pragma user_version = 2`);
   }
+  if ((d.prepare("pragma user_version").get() as { user_version: number }).user_version < 3) {
+    d.exec("alter table cows add column chunk_world integer not null default 0; pragma user_version = 3");
+  }
   g.whimFarmDb = d;
   return d;
 }
@@ -224,21 +225,30 @@ export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   const now = Date.now();
   const d = db();
   d.prepare("insert into sessions values (?, ?, ?, ?, ?)").run(id, room, name, now, now);
-  d.prepare("insert into cows values (?, ?, ?, ?, 0, 0)").run(id, SPAWN.x, SPAWN.z, now);
+  d.prepare("insert into cows values (?, ?, ?, ?, 0, 0, 1)").run(id, SPAWN.x, SPAWN.z, now);
   d.prepare("insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
   return { session: id, name, room, key, pts: ptsOf(room, name), ...SPAWN, ...foodOf(now, room, SPAWN), now, bison: bisonOf(room, now), calves: calvesOf(room) };
 }
 
-type Cow = { session: string; room: string; name: string; x: number; z: number; at: number; seq: number; seen: number };
+type Cow = { session: string; room: string; name: string; x: number; z: number; at: number; seq: number; seen: number; recovered?: boolean };
 
 function cowOf(id: unknown): Cow {
   const session = String(id ?? "");
   const row = db()
     .prepare(
-      "select s.room, s.name, c.x, c.z, c.at, c.seq, c.seen from sessions s join cows c on c.session = s.id where s.id = ?",
+      "select s.room, s.name, c.x, c.z, c.at, c.seq, c.seen, c.chunk_world from sessions s join cows c on c.session = s.id where s.id = ?",
     )
-    .get(session) as Omit<Cow, "session"> | undefined;
+    .get(session) as (Omit<Cow, "session"> & { chunk_world: number }) | undefined;
   if (!row) throw new Refusal(404, "unknown session");
+  if (!row.chunk_world) {
+    // A legacy land coordinate may now be deep water. Try a nearby exit once;
+    // only these pre-chunk saves may return to spawn if none exists.
+    const w = worldFor(row.room), p = w.travel(row.x, row.z, row.x, row.z);
+    const valid = w.free(p.x, p.z) ? p : SPAWN;
+    row.recovered = row.x !== valid.x || row.z !== valid.z;
+    row.x = valid.x; row.z = valid.z;
+    db().prepare("update cows set x=?,z=?,chunk_world=1 where session=?").run(row.x,row.z,session);
+  }
   db().prepare("update sessions set last_seen = ? where id = ?").run(Date.now(), session);
   return { session, ...row };
 }
@@ -267,12 +277,18 @@ const activeBales = (w: Land, changes: Changes) => hayOf(w).filter(b => !readyAt
 // position is not a route: a saved-up trot must hit exactly the same obstacles.
 function walk(cow: Cow, x: unknown, z: unknown, now: number) {
   if (typeof x !== "number" || typeof z !== "number" || !Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > Number.MAX_SAFE_INTEGER || Math.abs(z) > Number.MAX_SAFE_INTEGER) throw new Refusal(400, "position required");
+  if (cow.recovered) { cow.at = now; return true; }
   const from = Math.min(now, Math.max(cow.at, now - SAVED_WALK_MS));
   const reach = MAX_SPEED * (now - from) / 1000;
   const dx = x - cow.x, dz = z - cow.z, dist = Math.hypot(dx, dz);
-  if (!dist || !reach) return !!dist;
   const w = worldFor(cow.room), { e } = weatherOf(cow.room, now);
   const changes = localChanges(db(), cow.room, cow.x, cow.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
+  if (!w.free(cow.x, cow.z, COW_RADIUS, avoid, extras)) {
+    const p = w.travel(cow.x, cow.z, cow.x, cow.z, COW_RADIUS, 0, avoid, extras);
+    cow.x = p.x; cow.z = p.z; cow.at = now;
+    return true;
+  }
+  if (!dist || !reach) return !!dist;
   let left = reach, remaining = dist, spent = 0;
   const active = e?.stage === "active";
   while (left > 1e-8 && remaining > 1e-8) {
@@ -441,19 +457,36 @@ function bisonWorld(room: string, now: number) {
   }
   const changes = localChanges(db(), room, home.x, home.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
   return { limit: FENCE - COW_RADIUS, barn: BARN, brush: BRUSH, spawn: SPAWN, home,
+    obstacles: [...avoid, ...extras.map(b => b.id)].sort().join("|"),
     clear(from: Spot, to: Spot) {
       const p = w.travel(from.x, from.z, to.x, to.z, 1.5, 0, avoid, extras);
       return Math.hypot(p.x - to.x, p.z - to.z) < 1e-8;
     },
   };
 }
+const checkedObstacles = new WeakMap<Land, string>();
+function clearSegment(world: ReturnType<typeof bisonWorld>, s: Seg): boolean {
+  const end = bisonAt(s, s.t1), from = { x: s.x0, z: s.z0 };
+  const steps = Math.max(1, Math.ceil(Math.hypot(end.x-from.x, end.z-from.z) / .5));
+  if (!Number.isFinite(steps) || steps > 512) return false;
+  let last = from;
+  for (let i = 1; i <= steps; i++) {
+    const p = { x: from.x + (end.x-from.x)*i/steps, z: from.z + (end.z-from.z)*i/steps };
+    if (!world.clear(last,p)) return false;
+    last = p;
+  }
+  return !s.charge || clearSegment(world, s.charge);
+}
 function bisonOf(room: string, now: number): Seg {
   const world = bisonWorld(room, now);
   const d = db();
   const row = d.prepare("select seg from bison where room = ?").get(room) as { seg: string } | undefined;
-  const before = row ? (JSON.parse(row.seg) as Seg) : spawnBison(world, now);
+  const land = worldFor(room), stored = row ? (JSON.parse(row.seg) as Seg) : null;
+  const invalid = stored && checkedObstacles.get(land) !== world.obstacles && !clearSegment(world, stored);
+  const before = !stored || invalid ? spawnBison(world, now) : stored;
+  checkedObstacles.set(land, world.obstacles);
   const seg = stepBison(world, before, now, cowsOnline(room, now));
-  if (!row || seg !== before) d.prepare("insert into bison values (?, ?) on conflict do update set seg = excluded.seg").run(room, JSON.stringify(seg));
+  if (!stored || seg !== stored) d.prepare("insert into bison values (?, ?) on conflict do update set seg = excluded.seg").run(room, JSON.stringify(seg));
   return seg;
 }
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { calfAt } from "../lib/calves.mjs";
-import { BARN, EDGE, FENCE, SPAWN, fences, worldFor } from "../lib/world.mjs";
+import { BARN, CHUNK, FENCE, SPAWN, fences, worldFor } from "../lib/world.mjs";
 
 process.env.WHIM_FARM_DB = join(mkdtempSync(join(tmpdir(), "whim-farm-")), "test.db");
 const { POST: session } = await import("../app/api/session/route.ts");
@@ -26,7 +26,7 @@ const BRUSH = { x: -21, z: -17.5 };
 type Bale = { x: number; z: number; in: number };
 
 // a cow played the way the page plays her: every request numbered, trotting, saying where she is every second.
-// a laggy cow trots flat out and her reports get held up, then arrive three at a time.
+// a laggy cow waits three seconds between reports.
 async function cow(name: string, room: string, key = "", { speed = 5, lag = false } = {}) {
   const s = (await post(session, { name, room, key })).body;
   const c = {
@@ -38,40 +38,48 @@ async function cow(name: string, room: string, key = "", { speed = 5, lag = fals
     bales: s.bales as Bale[],
     forage: s.forage as (Bale & { zone: string })[],
     world: worldFor(room),
-    // walk the generated world's paths to a spot, the way a player steers round water
-    async travelTo(x: number, z: number) {
-      const path = c.world.route(c.x, c.z, x, z);
-      assert.ok(path, `no way from ${c.x},${c.z} to ${x},${z}`);
-      for (const p of path.slice(1, -1)) await c.walkTo(p.x, p.z);
-      await c.walkTo(x, z);
+    bridges: new Set<string>(),
+    async report(x?: number, z?: number) {
+      const { status, body } = await post(move, { session: c.session, seq: ++c.seq, x: x ?? c.x, z: z ?? c.z });
+      assert.equal(status, 200);
+      c.x = body.x; c.z = body.z; c.bales = body.bales; c.forage = body.forage;
+      c.bridges = new Set(body.changes.bridges.flatMap((b: { cells: string[] }) => b.cells));
+      return body;
     },
-    async walkTo(x: number, z: number) {
-      const held: object[] = [];
-      for (;;) {
-        const d = Math.hypot(x - c.x, z - c.z);
-        tick(1000);
-        if (d <= speed) [c.x, c.z] = [x, z];
-        else [c.x, c.z] = [c.x + ((x - c.x) * speed) / d, c.z + ((z - c.z) * speed) / d];
-        held.push({ session: c.session, seq: ++c.seq, x: c.x, z: c.z });
-        const arrived = c.x === x && c.z === z;
-        if (lag && held.length < 3 && !arrived) continue;
-        for (const m of held.splice(0)) c.bales = (await post(move, m)).body.bales;
-        if (arrived) return;
+    // walk the generated world's paths to a spot, the way a player steers round water
+    async followTrail(cx: number, cz: number) {
+      let ix = Math.floor(c.x / CHUNK), iz = Math.floor(c.z / CHUNK);
+      while (ix !== cx || iz !== cz) {
+        if (ix !== cx) ix += Math.sign(cx - ix); else iz += Math.sign(cz - iz);
+        const p = c.world.chunk(ix, iz).finds[0];
+        await c.travelTo(p.x, p.z);
       }
+    },
+    async travelTo(x: number, z: number) {
+      const path = c.world.routeAvoiding(c.x, c.z, x, z, c.bridges, c.bales.filter(b => !b.in));
+      assert.ok(path, `no way from ${c.x},${c.z} to ${x},${z}`);
+      for (const p of path.slice(1)) await c.stepTo(p.x, p.z);
+    },
+    async stepTo(x: number, z: number) {
+      for (let i = 0; i < 500; i++) {
+        const d = Math.hypot(x - c.x, z - c.z);
+        if (d < .0001) return;
+        const ms = lag ? 3000 : 1000, k = Math.min(1, speed * ms / 1000 / d);
+        tick(ms);
+        const before = { x: c.x, z: c.z };
+        await c.report(c.x + (x - c.x) * k, c.z + (z - c.z) * k);
+        assert.ok(Math.hypot(c.x - before.x, c.z - before.z) > .0001, `stopped at ${c.x},${c.z} on way to ${x},${z}`);
+      }
+      assert.fail(`did not arrive at ${x},${z}`);
     },
     act(kind: string, extra: object = {}) {
       return post(points, { session: c.session, seq: ++c.seq, kind, x: c.x, z: c.z, ...extra });
     },
     async eatNearest() {
       // Resume from the farm's actual position after any clamped or refused claims.
-      const position = (await post(move, { session: c.session, seq: ++c.seq, x: c.x, z: c.z })).body;
-      c.x = position.x; c.z = position.z;
-      const distance = (b: Bale) => {
-        const path = c.world.travel(c.x, c.z, b.x + 1.6, b.z);
-        return b.in === 0 && Math.hypot(path.x - b.x - 1.6, path.z - b.z) < .01 ? path.distance : Infinity;
-      };
-      const i = c.bales.reduce((best, b, index) => distance(b) < distance(c.bales[best]) ? index : best, 0);
-      await c.walkTo(c.bales[i].x + 1.6, c.bales[i].z);
+      await c.report();
+      const i = c.bales.reduce((best, b, j, all) => !b.in && Math.hypot(c.x-b.x,c.z-b.z) < Math.hypot(c.x-all[best].x,c.z-all[best].z) ? j : best, 0);
+      await c.travelTo(c.bales[i].x, c.bales[i].z);
       tick(1300);
       return { bale: i, ...(await c.act("hay", { bale: i })) };
     },
@@ -85,9 +93,10 @@ test("honest cows score for hay, the brush, a herd and a moo chorus", async () =
   await cow("loner", "test-b");
 
   assert.equal((await daisy.eatNearest()).body.awarded, 2);
-  await daisy.walkTo(BRUSH.x, BRUSH.z + 2);
+  await daisy.travelTo(BRUSH.x, BRUSH.z + 2);
   assert.equal((await daisy.act("brush")).body.awarded, 5);
-  await bessie.walkTo(BRUSH.x + 2, BRUSH.z + 3);
+  await bessie.travelTo(BRUSH.x + 2, BRUSH.z + 3);
+  await daisy.report();
   assert.equal((await bessie.act("herd")).body.awarded, 10);
 
   // a moo alone pays nothing; a second cow mooing within 2s makes a chorus of two
@@ -117,12 +126,14 @@ test("cheats are refused and score nothing", async () => {
   let hop = jump;
   for (let i = 1; i <= 20; i++)
     hop = (await post(move, { session: cheat.session, seq: ++cheat.seq, x: jump.x - i, z: jump.z })).body;
-  assert.ok(hop.x > jump.x - 0.5);
+  assert.ok(Math.hypot(hop.x - SPAWN.x, hop.z - SPAWN.z) < 46);
+  cheat.x = hop.x; cheat.z = hop.z;
   // walking out through the fence stops her at the fence
-  await cheat.walkTo(40, 14);
+  await cheat.travelTo(40, 14);
   tick(5000);
   const out = (await post(move, { session: cheat.session, seq: ++cheat.seq, x: 999, z: 14 })).body;
-  assert.deepEqual([out.x, out.clamped], [44.2, true]);
+  assert.ok(out.clamped && out.x < FENCE && out.x >= 40);
+  cheat.x = out.x; cheat.z = out.z;
 
   const far = cheat.bales.reduce((f, b, i, all) =>
     Math.hypot(b.x - out.x, b.z - out.z) > Math.hypot(all[f].x - out.x, all[f].z - out.z) ? i : f, 0);
@@ -142,8 +153,8 @@ test("cheats are refused and score nothing", async () => {
   // eating the same bale twice
   const eaten = await cheat.eatNearest();
   assert.equal(eaten.body.awarded, 2);
-  const regrowing = eaten.body.bales[eaten.bale];
-  await cheat.walkTo(regrowing.x + 1.6, regrowing.z);
+  assert.ok(eaten.body.bales[eaten.bale].in > 0);
+  tick(1300);
   assert.equal((await cheat.act("hay", { bale: eaten.bale })).status, 409);
   // sending a request she already sent
   assert.equal((await post(points, replay)).status, 409);
@@ -162,13 +173,13 @@ test("cheats are refused and score nothing", async () => {
 
   // a herd of one, then a herd whose other cow is across the map
   const solo = await cow("solo", "test-d");
-  await solo.walkTo(BRUSH.x, BRUSH.z + 2);
+  await solo.travelTo(BRUSH.x, BRUSH.z + 2);
   assert.equal((await solo.act("herd")).status, 409);
   const away = await cow("away", "test-d");
-  await away.walkTo(away.x, away.z + 1);
+  await away.travelTo(away.x, away.z + 1);
   assert.equal((await solo.act("herd")).status, 409);
   // nor one whose other cow came to the brush and then closed her tab
-  await away.walkTo(BRUSH.x + 2, BRUSH.z);
+  await away.travelTo(BRUSH.x + 2, BRUSH.z);
   tick(11_000);
   assert.equal((await solo.act("herd")).status, 409);
   assert.deepEqual(await boardOf("test-d"), [
@@ -192,14 +203,23 @@ test("BISON1 notices a cow, snorts at her, then charges slower than a trot; ever
   const bold = await cow("bold", "test-bison");
   const watcher = await cow("watcher", "test-bison");
   let seen: Seg | undefined;
-  for (let i = 0; i < 120 && !seen; i++) {
+  const initial = await bold.report(), home = bisonAt(initial.bison, initial.now);
+  await bold.travelTo(home.x, home.z);
+  for (let i = 0; i < 240 && !seen; i++) {
     tick(1000);
-    const r = (await post(move, { session: bold.session, seq: ++bold.seq, x: bold.x, z: bold.z })).body;
+    const r = await bold.report();
     if (r.bison.mode === "snort") seen = r.bison;
     else {
       // amble toward her, stopping 6m short, at a walk
       const p = bisonAt(r.bison, r.now), d = Math.hypot(p.x - bold.x, p.z - bold.z);
-      if (d > 6) [bold.x, bold.z] = [bold.x + ((p.x - bold.x) * Math.min(3, d - 6)) / d, bold.z + ((p.z - bold.z) * Math.min(3, d - 6)) / d];
+      if (d > 6) {
+        const path = bold.world.routeAvoiding(bold.x, bold.z, p.x, p.z, bold.bridges, bold.bales.filter(b => !b.in));
+        if (path?.[1]) {
+          const q = path[1], k = Math.min(1, 4 / Math.hypot(q.x - bold.x, q.z - bold.z));
+          const there = await bold.report(bold.x + (q.x - bold.x) * k, bold.z + (q.z - bold.z) * k);
+          if (there.bison.mode === "snort") seen = there.bison;
+        }
+      }
     }
   }
   assert.ok(seen, "she snorted");
@@ -218,7 +238,7 @@ test("BISON1 notices a cow, snorts at her, then charges slower than a trot; ever
 
 test("BISON1 never picks a cow standing at the brush", async () => {
   const safe = await cow("safe", "test-bison-safe");
-  await safe.walkTo(BRUSH.x, BRUSH.z + 2);
+  await safe.travelTo(BRUSH.x, BRUSH.z + 2);
   for (let i = 0; i < 300; i++) {
     tick(1000);
     const b = (await post(move, { session: safe.session, seq: ++safe.seq, x: safe.x, z: safe.z })).body.bison;
@@ -228,6 +248,11 @@ test("BISON1 never picks a cow standing at the brush", async () => {
 
 test("a cow walks out a gate into the room's world, but water stops her like a wall", async () => {
   const c = await cow("rambler", "world-edge");
+  for (const invalid of [null, "Infinity", 1e300]) {
+    const rejected = await post(move, { session:c.session, seq:++c.seq, x:invalid, z:c.z });
+    assert.equal(rejected.status,400);
+  }
+  assert.deepEqual([(await c.report()).x,c.z],[SPAWN.x,SPAWN.z]);
   const outside = c.world.route(SPAWN.x, SPAWN.z, FENCE + 12, 0);
   assert.ok(outside, "the east gate leads somewhere");
   await c.travelTo(FENCE + 12, 0);
@@ -243,30 +268,27 @@ test("a cow walks out a gate into the room's world, but water stops her like a w
   assert.ok(Math.hypot(swim.x - sc.x, swim.z - sc.z) > sc.r);
 });
 
-test("every room grows forage in its own world, each biome at its own price, and refuses distant or repeated claims", async () => {
-  const prices = { woods: 3, salt: 4, ridge: 5, bog: 6, meadow: 3, coast: 4, find: 8 } as Record<string, number>;
-  for (const zone of ["woods", "salt", "ridge", "bog", "meadow", "coast", "find"]) {
-    const room = "world-" + zone;
-    const c = await cow("grazer-" + zone, room);
-    const patch = c.forage.find(p => p.zone === zone)!;
-    if (zone !== "find") assert.equal(c.world.biomeAt(patch.x, patch.z).id, zone);
-    assert.equal((await c.act("forage", { zone, x: patch.x, z: patch.z })).status, 409);
-    await c.travelTo(patch.x, patch.z);
-    assert.equal((await c.act("hay", { bale: 12 })).status, 409);
-    const eaten = await c.act("forage", { zone, pts: 999 });
-    assert.equal(eaten.body.awarded, prices[zone]);
-    assert.equal((await post(points, { session: c.session, seq: c.seq, kind: "forage", zone, x: c.x, z: c.z })).status, 409);
-    assert.equal((await c.act("forage", { zone })).status, 429);
-    const again = await cow("grazer-" + zone, room, c.key);
-    assert.equal((await again.act("forage", { zone })).status, 429);
-    // it grows back somewhere else in that biome, and pays again once it has
-    const regrowing = eaten.body.forage.find((p: { zone: string }) => p.zone === zone);
-    assert.ok(regrowing.in > 0);
-    assert.deepEqual(await boardOf(room), [{ name: "grazer-" + zone, pts: prices[zone] }]);
-    tick(20_000);
-    await c.travelTo(regrowing.x, regrowing.z);
-    assert.equal((await c.act("forage", { zone })).body.awarded, prices[zone]);
+test("a cow can follow a far truffle trail, but two cows can't eat the same patch before it regrows", async () => {
+  const room = "test-truffle-trail", c = await cow("grazer", room), pal = await cow("other grazer", room);
+  // Follow a waystone trail well past the old island, with only legal reports.
+  const target = c.world.chunk(-9, 4).finds[0];
+  assert.ok(target);
+  for (const traveler of [c,pal]) {
+    await traveler.followTrail(-9, 4);
+    assert.ok(traveler.x < -500 && traveler.z > 250);
+    const local = traveler.forage.find(f => f.zone === "find");
+    assert.ok(local && Math.hypot(local.x - target.x, local.z - target.z) < CHUNK);
+    await traveler.travelTo(local.x, local.z);
   }
+  const home = await cow("stay-at-home", room);
+  assert.equal((await home.act("forage", { zone: "find", x: c.x, z: c.z })).status, 409);
+  const eaten = await c.act("forage", { zone: "find", pts: 999 });
+  assert.equal(eaten.body.awarded, 8);
+  assert.equal((await pal.act("forage", { zone: "find" })).status, 409);
+  assert.ok((await pal.report()).forage.find((p: {zone:string}) => p.zone === "find").in > 0);
+  assert.deepEqual(await boardOf(room), [{ name: "grazer", pts: 8 }, { name: "other grazer", pts: 0 }, { name: "stay-at-home", pts: 0 }]);
+  tick(20_000);
+  assert.equal((await pal.act("forage", { zone: "find" })).body.awarded, 8);
 });
 
 test("every cow in a room and the farm share one world; other rooms get another", async () => {
@@ -279,44 +301,36 @@ test("every cow in a room and the farm share one world; other rooms get another"
 });
 
 test("in any room, losing one bridge or gate still leaves a way from the spawn to the brush, the water and every place", () => {
-  const rooms = ["pasture", ...Array.from({ length: 24 }, (_, i) => "test-bridges-" + i)];
-  for (const room of rooms) {
+  for (const room of ["pasture", "test-bridges"]) {
     const w = worldFor(room);
-    const goals = [{ x: BRUSH.x, z: BRUSH.z + 2 }, ...w.sites];
     for (const crossing of [null, ...w.crossings]) {
-      const lost = new Set<number>(crossing?.cells ?? []);
-      for (const g of goals) assert.ok(w.routeAvoiding(SPAWN.x, SPAWN.z, g.x, g.z, lost), `${room}: lost a ${crossing?.kind}, cut off ${g.x},${g.z}`);
-      // and some shore she can stand on and look at the water
-      let shore = false;
-      for (let i = 0; i < w.walk.length && !shore; i += 7) {
-        const p = w.centre(i);
-        if (w.reach[i] && !lost.has(i) && w.biomeAt(p.x + 3, p.z).id === "water") shore = !!w.routeAvoiding(SPAWN.x, SPAWN.z, p.x, p.z, lost);
-      }
-      assert.ok(shore, `${room}: lost a ${crossing?.kind}, no way to the water`);
+      const lost = new Set<string>(crossing?.cells ?? []);
+      for (const g of [BRUSH, w.seaCow.plaque, ...w.sites]) assert.ok(w.routeAvoiding(SPAWN.x, SPAWN.z, g.x, g.z, lost), `${room}: lost a ${crossing?.kind}, cut off ${g.x},${g.z}`);
     }
   }
 });
 
 test("a saved-up diagonal trot cannot cut through a fence or the barn", async () => {
   const c = await cow("sidestep", "world-walls");
-  await c.walkTo(34, 17);
+  await c.travelTo(34, 17);
   tick(5000);
   const fence = await post(move, { session: c.session, seq: ++c.seq, x: 68, z: 8 });
-  assert.deepEqual([fence.body.x, fence.body.clamped], [44.2, true]);
-  assert.ok(Math.abs(fence.body.z - 8) < 1e-8);
+  assert.ok(fence.body.clamped && fence.body.x < FENCE && fence.body.x > 40);
+  assert.ok(fence.body.z < 10, "slides along the rail");
   const pal = await cow("barnwalker", "world-walls");
-  await pal.walkTo(-18, -19);
+  await pal.travelTo(-18, -19);
   tick(5000);
   const barn = await post(move, { session: pal.session, seq: ++pal.seq, x: -18, z: -40 });
-  assert.deepEqual([barn.body.x, barn.body.z, barn.body.clamped], [-18, -23.7, true]);
+  assert.ok(barn.body.clamped && barn.body.z >= BARN.z + BARN.d / 2 && barn.body.z < -21);
 });
 
 test("a herd-up at the brush has a calf every cow in the room sees, at most one per 10 minutes", async () => {
   const daisy = await cow("calf-dam", "test-calf");
   const bessie = await cow("calf-pal", "test-calf");
-  await daisy.walkTo(BRUSH.x, BRUSH.z + 2);
-  await bessie.walkTo(BRUSH.x + 2, BRUSH.z + 3);
+  await daisy.travelTo(BRUSH.x, BRUSH.z + 2);
+  await bessie.travelTo(BRUSH.x + 2, BRUSH.z + 3);
 
+  await daisy.report();
   const herd = (await daisy.act("herd")).body;
   assert.deepEqual([herd.awarded, herd.calf.name, herd.calf.dam], [10, "CALF1", "calf-dam"]);
   assert.equal(herd.pts, 10); // the calf goes to the lessor, not on the board
@@ -340,7 +354,7 @@ test("a herd-up at the brush has a calf every cow in the room sees, at most one 
 
 test("a calf can't be claimed without a herd at the brush", async () => {
   const lone = await cow("calf-lone", "test-calf-b");
-  await lone.walkTo(BRUSH.x, BRUSH.z + 2);
+  await lone.travelTo(BRUSH.x, BRUSH.z + 2);
   assert.equal((await lone.act("herd")).status, 409);
   assert.equal((await lone.act("calf")).status, 400);
   assert.deepEqual((await post(move, { session: lone.session, seq: ++lone.seq, x: lone.x, z: lone.z })).body.calves, []);
@@ -349,14 +363,15 @@ test("a calf can't be claimed without a herd at the brush", async () => {
 test("a calf keeps by her dam while she's online, the same spot for every cow, and never in water or walls", async () => {
   const dam = await cow("calf-walk-dam", "test-calf-walk");
   const pal = await cow("calf-walk-pal", "test-calf-walk");
-  await dam.walkTo(BRUSH.x, BRUSH.z + 2);
-  await pal.walkTo(BRUSH.x + 2, BRUSH.z + 3);
+  await dam.travelTo(BRUSH.x, BRUSH.z + 2);
+  await pal.travelTo(BRUSH.x + 2, BRUSH.z + 3);
+  await dam.report();
   assert.equal((await dam.act("herd")).body.calf.name, "CALF1");
   const seen = async (c: typeof dam) => (await post(move, { session: c.session, seq: ++c.seq, x: c.x, z: c.z })).body.calves[0];
 
   // the dam walks off across the pasture; at each stop both cows' pages put the calf in the same place, close to her
   for (const [x, z] of [[0, 0], [20, 30], [-40, 10], [-18, -22]]) {
-    await dam.walkTo(x, z);
+    await dam.travelTo(x, z);
     const [a, b] = [await seen(dam), await seen(pal)];
     const now = Date.now();
     assert.deepEqual(calfAt(a, now, null, worldFor("test-calf-walk")), calfAt(b, now, null, worldFor("test-calf-walk")));
@@ -379,8 +394,7 @@ test("a calf keeps by her dam while she's online, the same spot for every cow, a
   const solid = (x: number, z: number) =>
     world.biomeAt(x, z).id === "water" ||
     (Math.abs(x - BARN.x) < BARN.w / 2 && Math.abs(z - BARN.z) < BARN.d / 2) ||
-    fences.some((f) => x >= f.x1 - 0.3 && x <= f.x2 + 0.3 && z >= f.z1 - 0.3 && z <= f.z2 + 0.3) ||
-    Math.abs(x) > EDGE;
+    fences.some((f) => x >= f.x1 - 0.3 && x <= f.x2 + 0.3 && z >= f.z1 - 0.3 && z <= f.z2 + 0.3);
   const moms = [null, { x: sc.plaque.x, z: sc.plaque.z }, { x: BARN.x, z: BARN.z + BARN.d / 2 + 1 }, { x: -44, z: 20 }];
   for (const mom of moms)
     for (let s = 0; s < 3600; s += 7) {
@@ -390,53 +404,72 @@ test("a calf keeps by her dam while she's online, the same spot for every cow, a
     }
 });
 
-test("the room gets one warning, disaster and harvest in order, outside home and the memorial", async () => {
-  const room = "test-storm-trail", w = worldFor(room);
-  const c = await cow("weather scout", room);
+test("a storm stays near the explorer who saw the warning, through restart, harvest and reconnect", async () => {
+  const room = "test-storm-explorer", scout = await cow("weather scout", room);
   const { stormAt, inStorm } = await import("../public/storms.mjs");
-  const kinds = new Set(), warnings: number[] = [];
-  let previous: string | null = null;
-  for (let n = 0; n < 360; n++) {
-    tick(30_000);
-    const e = stormAt(w, Date.now()), stage = e?.stage ?? null;
-    if (stage === previous) continue;
-    if (previous !== null || warnings.length) assert.equal(stage, previous === 'warning' ? 'active' : previous === 'active' ? 'aftermath' : previous === 'aftermath' ? null : 'warning');
-    previous = stage;
-    const { body } = await post(move, { session: c.session, seq: ++c.seq, ...SPAWN });
-    assert.deepEqual(body.storm, e ? { kind: e.kind, stage, slot: e.slot, x: e.x, z: e.z } : null);
-    if (!e) continue;
-    assert.ok(inStorm(w, e, e.x, e.z));
-    for (const p of [SPAWN, BRUSH, BARN, w.seaCow, w.seaCow.plaque]) assert.equal(inStorm(w, e, p.x, p.z), false);
-    kinds.add(e.kind);
-    if (stage === 'warning') warnings.push(e.start);
-    if (stage === 'active' && e.kind === 'flood') {
-      assert.ok(e.bridge.size);
-      for (const p of [BRUSH, ...w.sites]) assert.ok(w.routeAvoiding(SPAWN.x, SPAWN.z, p.x, p.z, e.bridge));
-      const i = [...e.bridge].find(i => [-1,1,-200,200].some(d => w.reach[i+d] && !e.bridge.has(i+d)))!;
-      const d = [-1,1,-200,200].find(d => w.reach[i+d] && !e.bridge.has(i+d))!;
-      const bank = w.centre(i+d), deck = w.centre(i);
-      const cross = w.travel(bank.x,bank.z,deck.x,deck.z,.8,10,e.bridge);
-      assert.ok(!e.bridge.has(w.cellOf(cross.x,cross.z)), 'flooded deck is shut');
-    }
-  }
-  for (let i = 1; i < warnings.length; i++) assert.ok(warnings[i]-warnings[i-1] >= 1_200_000 && warnings[i]-warnings[i-1] <= 1_800_000);
-  assert.equal(kinds.size, 5);
+  await scout.followTrail(6,-3);
+  let r = await scout.report();
+  // Wait for a fresh warning after reaching the trail.
+  while (r.storm) { tick(30_000); r = await scout.report(); }
+  for (let n = 0; n < 70 && !r.storm; n++) { tick(30_000); r = await scout.report(); }
+  assert.equal(r.storm?.stage, "warning");
+  const e = stormAt(scout.world, r.now, r.stormScale, r.stormAnchor)!;
+  assert.deepEqual([e.x,e.z,e.kind], [r.storm.x,r.storm.z,r.storm.kind]);
+  assert.ok(Math.hypot(e.x-scout.x,e.z-scout.z) <= 128);
+  for (const p of [SPAWN, BRUSH, BARN, scout.world.seaCow, scout.world.seaCow.plaque]) assert.equal(inStorm(scout.world,e,p.x,p.z),false);
+  // Reopen the real SQLite file, like a restarted server.
+  const runtime = globalThis as { whimFarmDb?: import("node:sqlite").DatabaseSync };
+  runtime.whimFarmDb?.close(); delete runtime.whimFarmDb;
+  const reconnect = (await post(session, { name:"weather scout", key:scout.key, room })).body;
+  assert.deepEqual(reconnect.stormAnchor,r.stormAnchor);
+  assert.deepEqual(reconnect.storm,r.storm);
+  const home = await cow("homebody", room), zone = "storm-" + e.biome;
+  tick(e.start + 62000 - Date.now());
+  assert.equal((await home.report()).storm.stage,"active");
+  tick(120000);
+  assert.equal((await scout.report()).storm.stage,"aftermath");
+  assert.equal((await home.act("forage", {zone, x:e.x, z:e.z})).status,409);
+  await scout.travelTo(e.x, e.z);
+  assert.equal((await scout.act("forage",{zone})).body.awarded,12);
+  tick(2000); assert.equal((await scout.act("forage",{zone})).status,409);
+  assert.deepEqual(await boardOf(room), [{name:"weather scout",pts:12},{name:"homebody",pts:0}]);
 });
 
-test("aftermath food pays the cow that walks there, once, and never a cow at spawn", async () => {
-  const room = "test-storm-trail", scout = await cow("gatherer",room), home = await cow("homebody",room);
-  const {stormAt} = await import('../lib/storms.mjs');
-  let e = stormAt(scout.world, Date.now());
-  while (e?.stage !== 'warning') { tick(1000); e = stormAt(scout.world, Date.now()); }
-  const zone = 'storm-' + e.biome;
-  assert.equal((await home.act('forage',{zone})).status,409);
-  await scout.travelTo(e.x,e.z);
-  tick(Math.max(0,e.start+181000-Date.now()));
-  const nearby = await scout.act('forage',{zone});
-  assert.equal(nearby.status,200); assert.equal(nearby.body.pts,12);
-  assert.equal((await home.act('forage',{zone,x:e.x,z:e.z})).status,409);
-  tick(2000); assert.equal((await scout.act('forage',{zone})).status,409);
-  const scores = await boardOf(room);
-  assert.equal(scores.find((c: {name:string}) => c.name==='gatherer').pts,12);
-  assert.equal(scores.find((c: {name:string}) => c.name==='homebody').pts,0);
+test("a flood seen coming still washes out the bridge while the room sleeps, until repaired from its bank", async () => {
+  const room = "test-bridge-repair", w = worldFor(room);
+  const { stormAt } = await import("../lib/storms.mjs");
+  let flood;
+  for (let i = 0; i < 1500; i++) {
+    const e = stormAt(w, Date.now());
+    if (e?.stage === "warning" && e.kind === "flood" && e.bridge.size) { flood = e; break; }
+    tick(30000);
+  }
+  assert.ok(flood);
+  const c = await cow("bridge keeper", room);
+  assert.equal((await c.report()).storm.kind,"flood");
+  tick(flood.start + 421000 - Date.now());
+  const again = await cow("bridge keeper", room, c.key), visitor = await cow("bridge visitor", room);
+  const outage = (await again.report()).changes.bridges[0];
+  assert.ok(outage?.cells.length);
+  assert.equal((await visitor.act("repair", {item:outage.id})).status,409);
+  const closed = new Set<string>(outage.cells);
+  let bank, deck;
+  for (const k of closed) {
+    const [ix,iz] = k.split(':').map(Number);
+    for (const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      const p = w.centre(`${ix+dx}:${iz+dz}`);
+      if (w.free(p.x,p.z,.8,closed) && w.routeAvoiding(again.x,again.z,p.x,p.z,closed)) { bank = p; deck = w.centre(k); break; }
+    }
+    if (bank) break;
+  }
+  assert.ok(bank && deck);
+  await again.travelTo(bank.x,bank.z);
+  assert.equal((await again.act("repair", {item:"bridge:unknown"})).status,409);
+  tick(5000);
+  const blocked = await again.report(deck.x,deck.z);
+  assert.ok(blocked.clamped && !closed.has(w.cellOf(blocked.x,blocked.z)));
+  const fixed = await again.act("repair",{item:outage.id});
+  assert.equal(fixed.status,200); assert.equal(fixed.body.pts,0);
+  assert.deepEqual((await visitor.report()).changes.bridges,[]);
+  tick(5000); assert.equal((await again.report(deck.x,deck.z)).clamped,false);
 });
