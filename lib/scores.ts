@@ -2,14 +2,17 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { inStorm, pace, stormAt } from "./storms.mjs";
-import { BARN, BRUSH_SPOT as BRUSH, CELL, COW_RADIUS, EDGE, FENCE, SPAWN, cleanRoom, worldFor } from "./world.mjs";
+import { pace, stormAt, stormClock } from "./storms.mjs";
+import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
+import { initChunkChanges, localChanges, harvest, applyStormDamage, repairChange } from "./chunk-changes.ts";
+import { closedCells, scorched } from "../public/chunk-changes.mjs";
 import { type Seg, spawnBison, stepBison } from "./bison.ts";
 
 // The server decides what each action is worth and how often it can pay out,
 // so a client can only claim actions, never a score. It also keeps where each
 // cow is and where her hay is, so a claim only pays if she could have done it.
 const RULES = {
+  repair: { pts: 0, cooldownMs: 0 },
   hay: { pts: 2, cooldownMs: 1200 }, // eating a bale takes 1.3s
   forage: { pts: 0, cooldownMs: 1200 }, // price comes from the patch below
   brush: { pts: 5, cooldownMs: 19_000 }, // the sim pays once per 20s
@@ -37,17 +40,37 @@ const PATCHES = [
   { zone: "find", name: "truffles", pts: 8 },
 ];
 type Spot = { x: number; z: number };
-function patchSpot(index: number, room: string) {
-  const world = worldFor(room);
-  const zone = PATCHES[index].zone;
-  const near: Spot[] = zone === "find" ? world.finds : world.sites.filter((s: Spot & { biome: string; memorial?: boolean }) => s.biome === zone && !s.memorial);
-  const spots = near.length ? near : world.sites;
-  for (let tries = 0; ; tries++) {
-    const s = spots[Math.floor(Math.random() * spots.length)];
-    const x = s.x + Math.random() * 10 - 5, z = s.z + Math.random() * 10 - 5;
-    const i = world.cellOf(x, z);
-    if (tries > 200 || (i >= 0 && world.reach[i] && !world.road[i] && (zone === "find" ? world.biomeAt(x, z).id !== "water" : world.biomeAt(x, z).id === zone))) return tries > 200 ? { x: s.x, z: s.z } : { x, z };
+type Land = ReturnType<typeof worldFor>;
+type Food = Spot & { id: string };
+type Patch = Food & { i: number };
+const localPatches = new WeakMap<Land, Map<string, Patch[]>>();
+// Pick the nearest supply of each kind around this chunk. Returning to a trail
+// shows the same food; a cow can keep following it across a chunk boundary.
+function patchesAt(w: Land, x: number, z: number) {
+  const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK), key = `${cx}:${cz}`;
+  let cache = localPatches.get(w);
+  if (!cache) localPatches.set(w, cache = new Map());
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const found = new Map<number, Patch>();
+  const mx = (cx + .5) * CHUNK, mz = (cz + .5) * CHUNK;
+  function offer(zone: string, s: Spot) {
+    const i = PATCHES.findIndex(p => p.zone === zone), old = found.get(i);
+    if (i < 0 || (old && Math.hypot(mx - old.x, mz - old.z) <= Math.hypot(mx - s.x, mz - s.z))) return;
+    for (const [dx, dz] of [[0,0], [2,0], [-2,0], [0,2], [0,-2], [3,3], [-3,-3]]) {
+      const x = s.x + dx, z = s.z + dz;
+      if ((zone === "find" || w.biomeAt(x, z).id === zone) && w.free(x, z)) {
+        found.set(i, { i, x, z, id: `${zone}:${w.cellOf(s.x, s.z)}` }); break;
+      }
+    }
   }
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+    const ch = w.chunk(cx + dx, cz + dz);
+    for (const s of ch.sites) if (!s.memorial) offer(s.biome, s);
+    for (const s of ch.finds) offer("find", s);
+  }
+  if (cache.size >= 64) cache.delete(cache.keys().next().value!);
+  const patches = [...found.values()]; cache.set(key, patches); return patches;
 }
 const BALE_RESPAWN_MS = 20_000;
 // a trot is 7 m/s, and bumping into cows or the barn can push a cow a bit further
@@ -90,9 +113,6 @@ function db(): DatabaseSync {
     create table if not exists cows (
       session text primary key, x real not null, z real not null, at integer not null,
       seq integer not null, seen integer not null);
-    create table if not exists bales (
-      session text not null, i integer not null, x real not null, z real not null, ready_at integer not null,
-      primary key (session, i));
     create table if not exists cooldowns (
       room text not null, name text not null, kind text not null, at integer not null,
       primary key (room, name, kind));
@@ -103,15 +123,11 @@ function db(): DatabaseSync {
       room text not null, n integer not null, dam text not null, x real not null, z real not null, born integer not null,
       primary key (room, n));
   `);
-  // Sessions already in flight when the world is regenerated get their forage moved into it.
-  if ((d.prepare("pragma user_version").get() as { user_version: number }).user_version < 1) {
-    const live = d.prepare("select id, room from sessions where last_seen > ?").all(Date.now() - LIVE_MS) as { id: string; room: string }[];
-    const put = d.prepare("insert or replace into bales values (?, ?, ?, ?, 0)");
-    for (const s of live) PATCHES.forEach((_, index) => {
-      const spot = patchSpot(index, s.room);
-      put.run(s.id, BALES + index, spot.x, spot.z);
-    });
-    d.exec("pragma user_version = 1");
+  d.exec(`create table if not exists storm_anchors (room text primary key, slot integer not null, x real not null, z real not null, due real)`);
+  initChunkChanges(d);
+  // Food now grows at shared, seeded positions. Names and scores carry over.
+  if ((d.prepare("pragma user_version").get() as { user_version: number }).user_version < 2) {
+    d.exec(`drop table if exists bales; delete from bison; pragma user_version = 2`);
   }
   g.whimFarmDb = d;
   return d;
@@ -144,37 +160,58 @@ function ownName(name: string, keyIn: unknown) {
 const inBarn = (x: number, z: number, pad: number) =>
   Math.abs(x - BARN.x) < BARN.w / 2 + pad && Math.abs(z - BARN.z) < BARN.d / 2 + pad;
 
-function baleSpot() {
-  for (;;) {
-    const x = (Math.random() * 2 - 1) * (FENCE - 4);
-    const z = (Math.random() * 2 - 1) * (FENCE - 4);
-    if (!inBarn(x, z, 3) && Math.hypot(x - BRUSH.x, z - BRUSH.z) > 4 && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 6) return { x, z };
+const hayByWorld = new WeakMap<Land, Food[]>();
+function hayOf(w: Land) {
+  const cached = hayByWorld.get(w);
+  if (cached) return cached;
+  const random = rng(w.seed ^ 0x62616c65), hay: Food[] = [];
+  for (let j = 0; j < BALES * 100 && hay.length < BALES; j++) {
+    const x = (random() * 2 - 1) * (FENCE - 4), z = (random() * 2 - 1) * (FENCE - 4);
+    if (!inBarn(x, z, 3) && Math.hypot(x - BRUSH.x, z - BRUSH.z) > 5 && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 6 && w.free(x, z, 2, undefined, hay)) hay.push({ id: `hay:${hay.length}`, x, z });
   }
+  hayByWorld.set(w, hay); return hay;
 }
 
 const stormScaleOf = (room: string) => room.startsWith("test-") && process.env.WHIM_FAST_WEATHER === "1" ? 5 : 1;
-const weatherOf = (room: string, now: number) => stormAt(worldFor(room), now, stormScaleOf(room));
-function burned(room: string, e: ReturnType<typeof weatherOf>, x: number, z: number) {
-  return e?.kind === "wildfire" && e.stage === "active" && inStorm(worldFor(room), e, x, z);
+function weatherOf(room: string, now: number) {
+  const d = db(), w = worldFor(room), scale = stormScaleOf(room), clock = stormClock(w, now, scale);
+  type Plan = Spot & { slot: number; due: number | null };
+  const get = () => d.prepare("select slot,x,z,due from storm_anchors where room=?").get(room) as Plan | undefined;
+  let plan = get();
+  function finish(p: Plan | undefined) {
+    if (!p || p.due === null || p.due > now) return;
+    const e = stormAt(w, p.due + 1, scale, p);
+    if (e) applyStormDamage(d, room, w, e);
+    d.prepare("update storm_anchors set due=null where room=? and slot=?").run(room, p.slot);
+  }
+  // If the room slept through a storm it saw coming, keep the damage. Don't
+  // invent weather for all the slots nobody visited while it was asleep.
+  finish(plan);
+  if (!clock) return { anchor: null, e: null, scale };
+  if (plan?.slot !== clock.slot) {
+    const near = (d.prepare(`select c.x,c.z from sessions s join cows c on c.session=s.id
+      where s.room=? and s.last_seen>? order by (c.x!=? or c.z!=?) desc,s.last_seen desc,s.id limit 1`)
+      .get(room, now - ONLINE_MS, SPAWN.x, SPAWN.z) as Spot | undefined) ?? SPAWN;
+    d.prepare(`insert into storm_anchors values(?,?,?,?,?) on conflict(room) do update set
+      slot=excluded.slot,x=excluded.x,z=excluded.z,due=excluded.due where storm_anchors.slot!=excluded.slot`)
+      .run(room, clock.slot, near.x, near.z, clock.start + 60000 / scale);
+    plan = get()!; finish(plan);
+  }
+  const anchor = plan.x === SPAWN.x && plan.z === SPAWN.z ? null : { x: plan.x, z: plan.z };
+  return { anchor, e: stormAt(w, now, scale, anchor), scale };
 }
-function foodOf(session: string, now: number, room: string, name: string) {
-  const rows = db().prepare("select i, x, z, ready_at from bales where session = ? order by i").all(session) as {
-    i: number;
-    x: number;
-    z: number;
-    ready_at: number;
-  }[];
-  const e = weatherOf(room, now), scale = stormScaleOf(room);
-  const spot = (b: typeof rows[number]) => {
-    const regrows = e && burned(room, e, b.x, b.z) ? e.start + 180000 / scale : 0;
-    return { x: b.x, z: b.z, in: Math.max(0, b.ready_at - now, regrows - now) };
-  };
-  const harvest = e?.stage === "aftermath" && !db().prepare("select 1 from cooldowns where room=? and name=? and kind='harvest' and at>=?").get(room, name, e.start);
+type Changes = ReturnType<typeof localChanges>;
+const readyAt = (changes: Changes, id: string) => changes.harvests.find(h => h.id === id)?.readyAt ?? 0;
+function foodOf(now: number, room: string, position: Spot) {
+  const { anchor, e, scale } = weatherOf(room, now), w = worldFor(room);
+  const changes = localChanges(db(), room, position.x, position.z, now);
+  const spot = (p: Food) => ({ x: p.x, z: p.z, in: Math.max(0, readyAt(changes, p.id) - now) });
+  const reward = e?.stage === "aftermath" && !readyAt(changes, `storm:${e.slot}`);
   return {
-    stormScale: scale, storm: e ? { slot: e.slot, kind: e.kind, stage: e.stage, x: e.x, z: e.z } : null,
-    reward: harvest ? { x: e.x, z: e.z, zone: "storm-" + e.biome, name: e.food, pts: 12, in: 0 } : null,
-    bales: rows.filter(b => b.i < BALES).map(spot),
-    forage: rows.filter(b => b.i >= BALES).map(b => ({ ...PATCHES[b.i - BALES], ...spot(b) })),
+    changes, stormScale: scale, stormAnchor: anchor, storm: e ? { slot: e.slot, kind: e.kind, stage: e.stage, x: e.x, z: e.z } : null,
+    reward: reward ? { x: e.x, z: e.z, zone: "storm-" + e.biome, name: e.food, pts: 12, in: 0 } : null,
+    bales: hayOf(w).map(spot),
+    forage: patchesAt(w, position.x, position.z).filter(p => !scorched(changes, p.x, p.z)).map(p => ({ ...PATCHES[p.i], ...spot(p) })),
   };
 }
 
@@ -188,13 +225,8 @@ export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   const d = db();
   d.prepare("insert into sessions values (?, ?, ?, ?, ?)").run(id, room, name, now, now);
   d.prepare("insert into cows values (?, ?, ?, ?, 0, 0)").run(id, SPAWN.x, SPAWN.z, now);
-  const bale = d.prepare("insert into bales values (?, ?, ?, ?, 0)");
-  for (let i = 0; i < BALES + PATCHES.length; i++) {
-    const s = i < BALES ? baleSpot() : patchSpot(i - BALES, room);
-    bale.run(id, i, s.x, s.z);
-  }
   d.prepare("insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
-  return { session: id, name, room, key, pts: ptsOf(room, name), ...SPAWN, ...foodOf(id, now, room, name), now, bison: bisonOf(room, now), calves: calvesOf(room) };
+  return { session: id, name, room, key, pts: ptsOf(room, name), ...SPAWN, ...foodOf(now, room, SPAWN), now, bison: bisonOf(room, now), calves: calvesOf(room) };
 }
 
 type Cow = { session: string; room: string; name: string; x: number; z: number; at: number; seq: number; seen: number };
@@ -229,41 +261,29 @@ function takeSeq(cow: Cow, seqIn: unknown) {
   return false;
 }
 
-// a cow goes where she says, as far as her saved-up walking time takes her at a trot;
-// a jump further than that (or past the fence) stops where the trot runs out.
-// cow.at is how far her walking time is spent: walking moves it forward, standing still lets it fall behind now.
-function walk(cow: Cow, xIn: unknown, zIn: unknown, now: number) {
-  let x = Number(xIn);
-  let z = Number(zIn);
-  if (!Number.isFinite(x) || !Number.isFinite(z)) throw new Refusal(400, "position required");
-  const limit = EDGE - COW_RADIUS;
-  let clamped = Math.abs(x) > limit || Math.abs(z) > limit;
-  x = Math.max(-limit, Math.min(limit, x));
-  z = Math.max(-limit, Math.min(limit, z));
+const activeBales = (w: Land, changes: Changes) => hayOf(w).filter(b => !readyAt(changes, b.id));
+
+// Clamp the requested step before querying any destination chunk. A reported
+// position is not a route: a saved-up trot must hit exactly the same obstacles.
+function walk(cow: Cow, x: unknown, z: unknown, now: number) {
+  if (typeof x !== "number" || typeof z !== "number" || !Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > Number.MAX_SAFE_INTEGER || Math.abs(z) > Number.MAX_SAFE_INTEGER) throw new Refusal(400, "position required");
   const from = Math.min(now, Math.max(cow.at, now - SAVED_WALK_MS));
-  const reach = (MAX_SPEED * (now - from)) / 1000;
-  const dist = Math.hypot(x - cow.x, z - cow.z);
-  const w = worldFor(cow.room), e = weatherOf(cow.room, now);
-  // Charge the saved walking time at local speed all along the reported step, not just at its endpoints.
-  let allowed = Math.min(dist, reach), speed = MAX_SPEED;
-  if (e?.stage === "active" && allowed > 0) {
-    let left = reach, d = 0, spent = 0;
-    while (d < allowed && left > 1e-8) {
-      const p = pace(w, e, cow.x + (x - cow.x) * d / dist, cow.z + (z - cow.z) * d / dist);
-      const step = Math.min(1, allowed - d, left * p);
-      d += step; spent += step / p; left -= step / p;
-    }
-    allowed = d; speed *= d / spent;
+  const reach = MAX_SPEED * (now - from) / 1000;
+  const dx = x - cow.x, dz = z - cow.z, dist = Math.hypot(dx, dz);
+  if (!dist || !reach) return !!dist;
+  const w = worldFor(cow.room), { e } = weatherOf(cow.room, now);
+  const changes = localChanges(db(), cow.room, cow.x, cow.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
+  let left = reach, remaining = dist, spent = 0;
+  const active = e?.stage === "active";
+  while (left > 1e-8 && remaining > 1e-8) {
+    const p = active ? pace(w, e, cow.x, cow.z) : 1;
+    const step = Math.min(remaining, left * p, active ? 1 : Infinity);
+    const walked = w.travel(cow.x, cow.z, cow.x + dx / dist * step, cow.z + dz / dist * step, COW_RADIUS, 0, avoid, extras);
+    cow.x = walked.x; cow.z = walked.z; spent += walked.distance / p;
+    remaining -= step; left -= step / p;
   }
-  if (dist > allowed) {
-    clamped = true;
-    x = cow.x + ((x - cow.x) * allowed) / dist;
-    z = cow.z + ((z - cow.z) * allowed) / dist;
-  }
-  // water stops her like a wall, unless a walk on land within her saved-up trot gets there
-  const walked = w.travel(cow.x, cow.z, x, z, COW_RADIUS, reach * speed / MAX_SPEED + CELL, e?.stage === "active" ? e.bridge : undefined);
-  Object.assign(cow, { x: walked.x, z: walked.z, at: from + (walked.distance / speed) * 1000 });
-  return clamped || Math.hypot(x - cow.x, z - cow.z) > 1e-8;
+  cow.at = from + Math.min(reach, spent) * 1000 / MAX_SPEED;
+  return Math.hypot(x - cow.x, z - cow.z) > 1e-8;
 }
 
 function save(cow: Cow) {
@@ -277,7 +297,7 @@ export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown) {
   const now = Date.now();
   const clamped = takeSeq(cow, seq) ? walk(cow, x, z, now) : false;
   save(cow);
-  return { x: cow.x, z: cow.z, clamped, ...foodOf(cow.session, now, cow.room, cow.name), now, bison: bisonOf(cow.room, now), calves: calvesOf(cow.room) };
+  return { x: cow.x, z: cow.z, clamped, ...foodOf(now, cow.room, cow), now, bison: bisonOf(cow.room, now), calves: calvesOf(cow.room) };
 }
 
 function liveCows(room: string) {
@@ -324,50 +344,46 @@ export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unkn
   if (typeof kindIn !== "string" || !Object.hasOwn(RULES, kindIn)) throw new Refusal(400, "unknown action");
   const kind = kindIn as Kind;
   const cow = cowOf(sessionId);
-  const { room, name } = cow;
   const d = db();
   const now = Date.now();
   if (takeSeq(cow, seq)) walk(cow, x, z, now);
   save(cow);
 
+  weatherOf(cow.room, now); // settle any storm before validating a stationary claim
+  d.exec("begin immediate");
+  try {
+    const result = award(d, cow, now, kind, item);
+    d.exec("commit"); return result;
+  } catch (error) {
+    d.exec("rollback"); throw error;
+  }
+}
+function award(d: DatabaseSync, cow: Cow, now: number, kind: Kind, item: unknown) {
+  const { room, name } = cow;
   const last = d.prepare("select at from cooldowns where room = ? and name = ? and kind = ?").get(room, name, kind) as
     | { at: number }
     | undefined;
   if (last && now - last.at < RULES[kind].cooldownMs) throw new Refusal(429, "too soon");
 
   let pts: number = RULES[kind].pts;
-  const edible = kind === "hay" || kind === "forage";
-  if (kind === "forage" && typeof item === "string" && item.startsWith("storm-")) {
-    const e = weatherOf(room, now);
-    if (e?.stage !== "aftermath" || item !== "storm-" + e.biome) throw new Refusal(409, "nothing growing here yet");
-    if (Math.hypot(e.x - cow.x, e.z - cow.z) > EAT_RANGE) throw new Refusal(409, "too far from the food");
-    const paid = d.prepare("insert into cooldowns values (?, ?, 'harvest', ?) on conflict do update set at=excluded.at where cooldowns.at<?").run(room, name, now, e.start);
-    if (!paid.changes) throw new Refusal(409, "already picked");
-    pts = 12;
-  } else if (edible) {
-    let i = Number(item);
-    if (kind === "forage") {
-      const patch = PATCHES.findIndex(p => p.zone === item);
-      if (patch < 0) throw new Refusal(409, "unknown forage");
-      i = BALES + patch;
-      pts = PATCHES[patch].pts;
-    } else if (!Number.isInteger(i) || i < 0 || i >= BALES) {
-      throw new Refusal(409, "no hay there");
-    }
-    const bale = d.prepare("select x, z, ready_at from bales where session = ? and i = ?").get(cow.session, i) as
-      | { x: number; z: number; ready_at: number }
-      | undefined;
-    if (!bale || bale.ready_at > now + 1500) throw new Refusal(409, "no food there");
-    if (kind === "forage" && burned(room, weatherOf(room, now), bale.x, bale.z)) throw new Refusal(409, "burned away");
-    if (Math.hypot(bale.x - cow.x, bale.z - cow.z) > EAT_RANGE) throw new Refusal(409, "too far from the food");
-    const s = kind === "hay" ? baleSpot() : patchSpot(i - BALES, room);
-    d.prepare("update bales set x = ?, z = ?, ready_at = ? where session = ? and i = ?").run(
-      s.x,
-      s.z,
-      now + BALE_RESPAWN_MS,
-      cow.session,
-      i,
-    );
+  const w = worldFor(room);
+  if (kind === "repair") {
+    const changes = localChanges(d, room, cow.x, cow.z, now);
+    if (typeof item !== "string" || !repairChange(d, room, w, cow, item, activeBales(w, changes))) throw new Refusal(409, "no broken bridge in reach");
+  }
+  if (kind === "hay" || kind === "forage") {
+    let food: Food | undefined, ready = now + BALE_RESPAWN_MS, aftermath = false;
+    if (kind === "forage" && typeof item === "string" && item.startsWith("storm-")) {
+      const { e, scale } = weatherOf(room, now);
+      if (e?.stage !== "aftermath" || item !== "storm-" + e.biome) throw new Refusal(409, "nothing growing here yet");
+      food = { x: e.x, z: e.z, id: `storm:${e.slot}` }; ready = e.start + 420000 / scale; aftermath = true; pts = 12;
+    } else if (kind === "forage") {
+      const p = patchesAt(w, cow.x, cow.z).find(p => PATCHES[p.i].zone === item);
+      if (p) { food = p; pts = PATCHES[p.i].pts; }
+    } else if (typeof item === "number" && Number.isInteger(item)) food = hayOf(w)[item];
+    if (!food) throw new Refusal(409, "no food there");
+    if (Math.hypot(food.x - cow.x, food.z - cow.z) > EAT_RANGE) throw new Refusal(409, "too far from the food");
+    if (!harvest(d, room, food, now, ready, aftermath)) throw new Refusal(409, "already picked or burned");
   }
   if (kind === "brush" && Math.hypot(cow.x - BRUSH.x, cow.z - BRUSH.z) > BRUSH_RANGE)
     throw new Refusal(409, "too far from the brush");
@@ -395,7 +411,7 @@ export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unkn
   d.prepare(
     "insert into scores values (?, ?, ?) on conflict do update set pts = pts + excluded.pts",
   ).run(room, name, pts);
-  return { awarded: pts, pts: ptsOf(room, name), ...(edible ? foodOf(cow.session, now, cow.room, cow.name) : {}), ...(calf ? { calf } : {}) };
+  return { awarded: pts, pts: ptsOf(room, name), ...foodOf(now, room, cow), ...(calf ? { calf } : {}) };
 }
 
 export function board(roomIn: unknown, sessionId?: unknown) {
@@ -408,12 +424,35 @@ export function board(roomIn: unknown, sessionId?: unknown) {
 }
 
 // BISON1: no points either way, she just makes the pasture livelier. see lib/bison.ts
-const WORLD = { limit: FENCE - COW_RADIUS, barn: BARN, brush: BRUSH, spawn: SPAWN };
+const bisonHomes = new WeakMap<Land, Spot>();
+function bisonWorld(room: string, now: number) {
+  const w = worldFor(room);
+  let home = bisonHomes.get(w);
+  if (!home) {
+    for (const s of w.sites) {
+      if (s.memorial || Math.hypot(s.x - SPAWN.x, s.z - SPAWN.z) < 15) continue;
+      for (const [dx, dz] of [[3,0], [-3,0], [0,3], [0,-3]]) {
+        const x = s.x + dx, z = s.z + dz;
+        if (w.free(x, z, 1.5)) { home = { x, z }; break; }
+      }
+      if (home) break;
+    }
+    home ??= { x: 28, z: -22 }; bisonHomes.set(w, home);
+  }
+  const changes = localChanges(db(), room, home.x, home.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
+  return { limit: FENCE - COW_RADIUS, barn: BARN, brush: BRUSH, spawn: SPAWN, home,
+    clear(from: Spot, to: Spot) {
+      const p = w.travel(from.x, from.z, to.x, to.z, 1.5, 0, avoid, extras);
+      return Math.hypot(p.x - to.x, p.z - to.z) < 1e-8;
+    },
+  };
+}
 function bisonOf(room: string, now: number): Seg {
+  const world = bisonWorld(room, now);
   const d = db();
   const row = d.prepare("select seg from bison where room = ?").get(room) as { seg: string } | undefined;
-  const before = row ? (JSON.parse(row.seg) as Seg) : spawnBison(WORLD, now);
-  const seg = stepBison(WORLD, before, now, cowsOnline(room, now));
+  const before = row ? (JSON.parse(row.seg) as Seg) : spawnBison(world, now);
+  const seg = stepBison(world, before, now, cowsOnline(room, now));
   if (!row || seg !== before) d.prepare("insert into bison values (?, ?) on conflict do update set seg = excluded.seg").run(room, JSON.stringify(seg));
   return seg;
 }
