@@ -64,7 +64,12 @@
   @media (max-width: 560px) { .toast { font-size: 1.1rem; white-space: normal; width: max-content; max-width: 88vw; text-align: center; } }
 </style>
 <script type="importmap">
-{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.webgpu.min.js",
+  "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.webgpu.min.js",
+  "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.tsl.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.184.0/examples/jsm/"
+} }
 </script>
 </head>
 <body>
@@ -109,6 +114,7 @@
 
 <script type="module">
 import * as THREE from 'three';
+import { createRenderer, skyGradient } from './gpu.mjs';
 import { BARN, BRUSH_SPOT, COW_RADIUS, FENCE, SPAWN, fences, worldFor } from './world.mjs';
 import { stormAt, pace } from './storms.mjs';
 import { weatherScene, paintWeather } from './weather.mjs';
@@ -273,11 +279,8 @@ function brushSound() {
 }
 
 // ---------- scene ----------
-// no webgl (headless bots, locked-down browsers): same game, drawn as a flat top-down map instead
-let renderer, flat = false;
-const hasGL = (() => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { return false; } })();
-try { if (!hasGL) throw new Error('no webgl'); renderer = new THREE.WebGLRenderer({ antialias: true }); }
-catch (e) { flat = true; renderer = makeMapRenderer(); }
+const { renderer, backend } = await createRenderer(makeMapRenderer);
+const flat = backend === '2d';
 if (flat) {
   document.body.classList.add('is-flat');
   document.getElementById('join').insertAdjacentHTML('beforebegin', '<p class="flat-note">no 3d in this browser, so you get the map view. same herd, same points. arrows or wasd move you around the map.</p>');
@@ -359,21 +362,18 @@ const SKY = new THREE.Color('#bfe3ff');
 scene.fog = new THREE.Fog(SKY, 60, 190);
 
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, range);
+if (!flat) { camera.coordinateSystem = renderer.coordinateSystem; camera.updateProjectionMatrix(); }
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
 // sky dome, kept centred on the cow so the far side never falls past the camera's reach
+const gradient = skyGradient(SKY);
 const sky = scene.add(new THREE.Mesh(
   new THREE.SphereGeometry(1, 16, 8),
-  new THREE.ShaderMaterial({
-    side: THREE.BackSide, fog: false, depthWrite: false,
-    uniforms: { top: { value: new THREE.Color('#5fa8f0') }, bottom: { value: SKY } },
-    vertexShader: 'varying vec3 p; void main(){ p = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying vec3 p; void main(){ gl_FragColor = vec4(mix(bottom, top, clamp(p.y*1.6,0.0,1.0)),1.0); }',
-  })
+  gradient.material
 )).children.at(-1);
 
-const updateWeather = weatherScene(scene,sky,world,flat);
+const updateWeather = weatherScene(scene,gradient,world,flat);
 scene.add(new THREE.HemisphereLight('#dff1ff', '#5d8a3c', 1.1));
 const sun = new THREE.DirectionalLight('#fff4dc', 2.2);
 sun.position.set(40, 60, 25);
@@ -1067,10 +1067,14 @@ const fwd = new THREE.Vector3(), right = new THREE.Vector3(), step = new THREE.V
 // Admit whole drawables before rendering, including all legacy hub/cow meshes.
 // Hidden for this pass only: visibility in the simulation (notably hay) never changes.
 const frustum=new THREE.Frustum(), projection=new THREE.Matrix4(), sphere=new THREE.Sphere();
+const cameraWorld = new THREE.Vector3();
 const visibleDraws=[], skipped=[];
 function drawBudgeted() {
-  scene.updateMatrixWorld(); camera.updateMatrixWorld();
-  frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+  // Keep GPU coordinates and the admission frustum close to zero even far from spawn.
+  scene.position.set(-camera.position.x, 0, -camera.position.z);
+  scene.updateMatrixWorld();
+  cameraWorld.setFromMatrixPosition(camera.matrixWorld);
+  frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse),camera.coordinateSystem);
   visibleDraws.length=skipped.length=0;
   scene.traverseVisible(o=>{
     if(!o.isMesh && !o.isSprite) return;
@@ -1082,7 +1086,7 @@ function drawBudgeted() {
       if(!owner.boundingSphere)owner.computeBoundingSphere();
       sphere.copy(owner.boundingSphere).applyMatrix4(o.matrixWorld);
     }
-    const d=Math.max(0,camera.position.distanceTo(sphere.center)-sphere.radius);
+    const d=Math.max(0,cameraWorld.distanceTo(sphere.center)-sphere.radius);
     if(d>range || !frustum.intersectsSphere(sphere) || (o.userData.grass && d>(detail===0?9:20))) { skipped.push(o);return; }
     const geo=o.geometry, mats=Array.isArray(o.material)?o.material:[o.material];
     let n=0,cost=0;
@@ -1095,13 +1099,14 @@ function drawBudgeted() {
     visibleDraws.push({o,rank,d,n,cost});
   });
   visibleDraws.sort((a,b)=>a.rank-b.rank || a.d-b.d);
-  let usedCalls=0,usedTriangles=0;
+  // Three converts the output to sRGB with one full-screen triangle.
+  let usedCalls=1,usedTriangles=1;
   for(const {o,n,cost} of visibleDraws) {
     if(usedCalls+n>cap.calls || usedTriangles+cost>cap.triangles) skipped.push(o);
     else {usedCalls+=n;usedTriangles+=cost;}
   }
   for(const o of skipped)o.visible=false;
-  try {renderer.render(scene,camera); calls=renderer.info.render.calls; triangles=renderer.info.render.triangles;}
+  try {renderer.info.reset(); renderer.render(scene,camera); calls=renderer.info.render.drawCalls; triangles=renderer.info.render.triangles;}
   finally {for(const o of skipped)o.visible=true;}
 }
 function frame() {
@@ -1373,7 +1378,7 @@ function nextFrame() {
 }
 document.addEventListener('visibilitychange', () => { frameGen++; frameQueued = false; nextFrame(); });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.cow1 = { get diagnostics(){return Object.freeze({fps,calls,triangles,cap,detail,distance:range,chunks});}, trail, player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow, world, get storm() { return storm; } }; // handy for poking at from the console
+window.cow1 = { get diagnostics(){return Object.freeze({backend,fps,calls,triangles,cap,detail,distance:range,chunks});}, trail, player, bales, forage, herd, calves, brush: BRUSH, net, board: () => board, flat, bison, knock, serverNow, world, get storm() { return storm; } }; // handy for poking at from the console
 frame();
 </script>
 </body>

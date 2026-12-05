@@ -18,7 +18,7 @@ export function paintWeather(g, X, Y, k, w, e) {
 }
 
 // One batch for the weather. No lights or shadows per flake.
-export function weatherScene(scene, sky, w, flat) {
+export function weatherScene(scene, gradient, w, flat) {
   const n = 160, dummy = new THREE.Object3D();
   const motes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0), new THREE.MeshBasicMaterial(), n);
   motes.visible = false; if (!flat) scene.add(motes);
@@ -30,8 +30,8 @@ export function weatherScene(scene, sky, w, flat) {
     if (key !== last) {
       last = key;
       const haze = e?.stage === 'warning' || blowing;
-      sky.material.uniforms.top.value.set(haze ? e.tint : '#5fa8f0');
-      sky.material.uniforms.bottom.value.set(blowing ? e.tint : '#bfe3ff');
+      gradient.top.value.set(haze ? e.tint : '#5fa8f0');
+      gradient.bottom.value.set(blowing ? e.tint : '#bfe3ff');
       scene.fog.color.set(blowing ? e.tint : '#bfe3ff');
       scene.fog.far = Math.min(range*.78, sand ? 20 : blowing ? 58 : Infinity); scene.fog.near = blowing ? 3 : scene.fog.far*.42;
       if(e) motes.material.color.set(e.tint);
