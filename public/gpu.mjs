@@ -24,12 +24,14 @@ export function skyGradient(bottomColor) {
     side: THREE.BackSide,
     fog: false,
     depthWrite: false,
+    depthFunc: THREE.LessEqualDepth,
     uniforms: { uTop: top, uBottom: bottom, uHorizon: horizon },
     vertexShader: `
       varying vec3 vLocalPos;
       void main() {
         vLocalPos = position;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position = clip.xyww;
       }
     `,
     fragmentShader: `
@@ -87,22 +89,28 @@ export function terrainMaterial(tex, colorMap, splatMap) {
         varying vec2 vTilePos;`)
       .replace('#include <map_fragment>', `
         vec2 tileUv = vTilePos * 0.125;
+        vec2 ddx = dFdx(tileUv);
+        vec2 ddy = dFdy(tileUv);
         vec4 cSample = texture2D(uColorMap, vTerrainUv);
         vec4 sSample = texture2D(uSplatMap, vTerrainUv);
-        float wForest = sSample.r;
-        float wSand = sSample.g;
-        float wRock = sSample.b;
-        float wBog = sSample.a;
         float wRoad = cSample.a;
-        float wGrass = clamp(1.0 - (wForest + wSand + wRock + wBog), 0.0, 1.0);
-        vec3 gTex = texture2D(uGrass, tileUv).rgb;
-        vec3 fTex = texture2D(uForest, tileUv).rgb;
-        vec3 sTex = texture2D(uSand, tileUv).rgb;
-        vec3 rTex = texture2D(uRock, tileUv).rgb;
-        vec3 bTex = texture2D(uBog, tileUv).rgb;
-        vec3 roadTex = texture2D(uRoad, tileUv).rgb;
-        vec3 ground = gTex * wGrass + fTex * wForest + sTex * wSand + rTex * wRock + bTex * wBog;
-        vec3 withRoad = mix(ground, roadTex, wRoad);
+        vec3 withRoad;
+        if (wRoad > 0.996) {
+          withRoad = textureGrad(uRoad, tileUv, ddx, ddy).rgb;
+        } else {
+          float wForest = sSample.r;
+          float wSand = sSample.g;
+          float wRock = sSample.b;
+          float wBog = sSample.a;
+          float wGrass = clamp(1.0 - (wForest + wSand + wRock + wBog), 0.0, 1.0);
+          vec3 ground = vec3(0.0);
+          if (wGrass > 0.004) ground += textureGrad(uGrass, tileUv, ddx, ddy).rgb * wGrass;
+          if (wForest > 0.004) ground += textureGrad(uForest, tileUv, ddx, ddy).rgb * wForest;
+          if (wSand > 0.004) ground += textureGrad(uSand, tileUv, ddx, ddy).rgb * wSand;
+          if (wRock > 0.004) ground += textureGrad(uRock, tileUv, ddx, ddy).rgb * wRock;
+          if (wBog > 0.004) ground += textureGrad(uBog, tileUv, ddx, ddy).rgb * wBog;
+          withRoad = wRoad > 0.004 ? mix(ground, textureGrad(uRoad, tileUv, ddx, ddy).rgb, wRoad) : ground;
+        }
         float macro = 0.96 + 0.055 * sin(vTilePos.x * 0.19634954) * cos(vTilePos.y * 0.19634954);
         diffuseColor.rgb *= withRoad * cSample.rgb * macro;
       `);

@@ -404,6 +404,8 @@ const sky = scene.add(new THREE.Mesh(
   new THREE.SphereGeometry(1, 16, 8),
   gradient.material
 )).children.at(-1);
+sky.renderOrder = 999;
+sky.frustumCulled = false;
 
 const updateWeather = weatherScene(scene,gradient,world,flat);
 scene.add(new THREE.HemisphereLight('#eef7ff', '#9c9b7a', 1.15));
