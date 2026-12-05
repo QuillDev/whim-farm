@@ -27,7 +27,7 @@ export function grazingUI(send, notify) {
   const bank = document.createElement('button'); bank.id = 'graze-bank'; bank.className = 'slab'; bank.hidden = true; bank.innerHTML = 'bank at the barn <kbd>B</kbd>';
   const death = document.createElement('div'); death.id = 'graze-death'; death.hidden = true; death.setAttribute('role','status');
   document.body.append(strip, picker, bank, death);
-  let run = null, healthBefore = null, lastOffer = '', busy = false, deathTimer;
+  let run = null, healthBefore = null, lastOffer = '', busy = false, deathTimer, steering = null;
   async function act(body) {
     if (busy) return;
     busy = true;
@@ -70,10 +70,16 @@ export function grazingUI(send, notify) {
             b.querySelector('small').textContent = info.description;
             b.onclick = () => act({ action:'pick', level, id }); return b;
           }));
-          if (document.pointerLockElement) document.exitPointerLock();
+          steering = document.pointerLockElement;
+          if (steering) document.exitPointerLock();
           if (!picker.open) picker.showModal();
           choices.firstElementChild.focus();
-        } else if (picker.open) picker.close();
+        } else if (picker.open) {
+          picker.close();
+          // hand the mouse back to the cow that was steering before the cards came up
+          if (run && steering) { try { steering.requestPointerLock()?.catch?.(() => {}); } catch (e) {} }
+          steering = null;
+        }
       }
       if (died) {
         death.textContent = `rounded up by ${d.deathCause || d.cause || 'the farm'} · back at the barn`;
