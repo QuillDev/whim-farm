@@ -98,7 +98,7 @@
 <div class="overlay" id="overlay">
   <div class="card">
     <h1>join the herd</h1>
-    <p>you're a cow at whim.farm. head out any gate to explore. every room has its own world, and forage dots show on your map.</p>
+    <p>eat hay or forage to start a build. three hay bales earn your first pick. choose a buff, then keep grazing to level it up.</p>
     <label for="cow-name">your cow name</label>
     <input id="cow-name" name="cow-name" aria-label="your cow name" maxlength="16" autocomplete="off" spellcheck="false">
     <button id="join" type="button">join the herd</button>
@@ -106,8 +106,8 @@
       <p class="desk">wasd or arrows walk, mouse looks (or drag), shift trots, e eats hay or forage, space or m moos.</p>
       <p class="touch">left stick walks, hold trot to run, drag looks, buttons eat and moo.</p>
       <p>points: hay bale +2. cow brush +5 (walk into it, once per 20s). moo chorus: moo within 2s of another cow's moo for +2 per cow in the chorus. whole herd at the brush +10, and now and then a calf.</p>
-      <p>watch out for BISON1, cow1's cousin. if she snorts, her charge lane lights up on the ground. trot out of it (shift, or hold trot). a hit bonks you for 2s but never costs points. the brush and the spawn are safe ground.</p>
-      <p>points only go up. the board is all-time.</p>
+      <p>watch out for BISON1, cow1's cousin. if she snorts, her charge lane lights up on the ground. trot out of it (shift, or hold trot). charges and storms hurt. at zero health you wake at the barn without your buffs. your points stay. spawn and the sea cow memorial are safe.</p>
+      <p>bank your cargo at the barn door. points only go up. the board is all-time.</p>
     </div>
   </div>
 </div>
@@ -118,6 +118,7 @@ import { createRenderer, skyGradient } from './gpu.mjs';
 import { BARN, BRUSH_SPOT, COW_RADIUS, FENCE, SPAWN, fences, worldFor } from './world.mjs';
 import { stormAt, pace } from './storms.mjs';
 import { weatherScene, paintWeather } from './weather.mjs';
+import { grazingUI } from './grazing-ui.mjs';
 import { closedCells, repairTarget } from './chunk-changes.mjs';
 import { trailWalk } from './trail-guide.mjs';
 import { CALF_RADIUS, calfAt } from './calves.mjs';
@@ -159,7 +160,7 @@ const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const cleanName = n => String(n || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 16);
 const NAME_KEY = 'whimfarm-name';
 let myName = cleanName(localStorage.getItem(NAME_KEY));
-let board = {}, session = null, seq = 0, latestMove = 0, latestSnapshot = 0;
+let board = {}, session = null, seq = 0, latestRev = 0, positionSeq = 0, life = 0, opening = null;
 const calves = new Map(); // CALF names to their models, newest first
 let calfList = [];
 const myPts = () => (myName && board[myName]?.pts) || 0;
@@ -172,19 +173,60 @@ async function api(path, body) {
 // the server keeps a key per name, so only this browser can play as myName
 const KEY_PREFIX = 'whimfarm-key:';
 async function startSession() {
-  const s = await api('session', { name: myName, room: ROOM, key: localStorage.getItem(KEY_PREFIX + myName) || '' });
-  localStorage.setItem(KEY_PREFIX + myName, s.key);
-  session = s.session; seq = latestMove = latestSnapshot = 0; board[myName] = { pts: s.pts };
-  player.pos.set(s.x, 0, s.z); stormScale = s.stormScale || 1; stormAnchor = s.stormAnchor ?? SPAWN; syncFood(s); syncBison(s.bison, s.now); syncCalves(s.calves);
+  if (!opening) opening = api('session', { name: myName, room: ROOM, key: localStorage.getItem(KEY_PREFIX + myName) || '' }).then(s => {
+    localStorage.setItem(KEY_PREFIX + myName, s.key);
+    session = s.session; seq = positionSeq = 0; latestRev = s.rev ?? 0; life = s.life ?? 0;
+    board[myName] = { pts: s.pts };
+    player.pos.set(s.x, 0, s.z); stormScale = s.stormScale || 1; stormAnchor = s.stormAnchor ?? SPAWN; syncFood(s); syncBison(s.bison, s.now); syncCalves(s.calves); grazing.update(s, s.reason === 'death');
+  }).finally(() => { opening = null; });
+  return opening;
 }
-// every request says where this cow is and carries the next number, so the server can check it
-const report = (path, body) => api(path, { session, seq: ++seq, x: +player.pos.x.toFixed(2), z: +player.pos.z.toFixed(2), ...body });
+// A move, bite or pick may all carry a newer copy of the same personal build.
+async function report(path, body) {
+  const token = session, n = ++seq, x = +player.pos.x.toFixed(2), z = +player.pos.z.toFixed(2);
+  let d;
+  try { d = await api(path, { session:token, seq:n, life, x, z, ...body }); }
+  catch (e) {
+    if (session !== token) return;
+    if (e.status === 410) {
+      session = null; playing = false; grazing.update({}); keys.clear();
+      document.exitPointerLock?.(); overlay.classList.remove('hidden'); toast('this cow joined in another tab.', 3000); return;
+    }
+    throw e;
+  }
+  const rev = d.rev;
+  if (session !== token) return;
+  // An older food snapshot cannot rewind the world, but its booked hay still counts locally.
+  if (rev <= latestRev) return path === 'points' ? { awarded:d.awarded } : undefined;
+  latestRev = rev;
+  const died = d.life !== undefined && life !== d.life;
+  life = d.life ?? life;
+  if (d.home || died) {
+    player.pos.set(d.x, 0, d.z); knock.until = knock.stunUntil = 0; keys.clear(); setTrot(false);
+    if (player.eating) { player.eating.userData.eaten = 0; player.eating.scale.setScalar(1); player.eating = null; }
+  }
+  syncFood(d);
+  if (!d.home && !died && n > positionSeq && Math.hypot(d.x - x, d.z - z) > .1) {
+    const next = travel(d.x, d.z, d.x + player.pos.x - x, d.z + player.pos.z - z);
+    player.pos.set(next.x, 0, next.z);
+  }
+  positionSeq = Math.max(positionSeq, n);
+  grazing.update(d, died);
+  if (d.bison) syncBison(d.bison, d.now);
+  if (d.calves) syncCalves(d.calves);
+  if (Number.isFinite(d.pts) && d.pts !== myPts()) { board[myName] = { pts:d.pts }; renderHud(); renderBoard(); }
+  return d;
+}
 async function loadBoard() {
+  const token = session, rev = latestRev;
   try {
     const d = await api('board?room=' + encodeURIComponent(ROOM) + (session ? '&session=' + session : ''));
+    if (token !== session) return;
+    const localPts = myPts();
     board = Object.fromEntries(d.board.map(r => [r.name, { pts: r.pts }]));
+    if (rev !== latestRev) board[myName] = { pts:localPts };
     renderBoard(); renderHud();
-  } catch (e) { if (e.status === 404 && session) { session = null; startSession().catch(() => {}); } }
+  } catch (e) { if (e.status === 404 && session && token === session) { session = null; startSession().catch(() => {}); } }
 }
 const hud = document.getElementById('hud');
 function renderHud() {
@@ -717,8 +759,10 @@ const snout = new THREE.Group();
 const keys = new Set();
 const overlay = document.getElementById('overlay');
 let playing = false, locked = false;
+const grazing = grazingUI(body => report('graze', body), toast);
 addEventListener('keydown', e => {
-  if (!playing) return;
+  if (!playing || grazing.blocked) return;
+  if (e.code === 'KeyB' && !e.repeat) grazing.bankKey();
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
   keys.add(e.code);
   if ((e.code === 'Space' || e.code === 'KeyM') && !e.repeat) moo();
@@ -755,12 +799,12 @@ nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') join(); });
 document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === renderer.domElement; });
 let drag = null;
 renderer.domElement.addEventListener('mousedown', e => {
-  if (!playing || isTouch) return;
+  if (!playing || isTouch || grazing.blocked) return;
   if (!locked) { try { const r = renderer.domElement.requestPointerLock(); r?.catch?.(() => {}); } catch (e) {} drag = { x: e.clientX, y: e.clientY }; }
 });
 addEventListener('mouseup', () => (drag = null));
 addEventListener('mousemove', e => {
-  if (!playing) return;
+  if (!playing || grazing.blocked) return;
   if (locked) look(e.movementX, e.movementY, 0.0022);
   else if (drag) { look(e.clientX - drag.x, e.clientY - drag.y, 0.005); drag = { x: e.clientX, y: e.clientY }; }
 });
@@ -796,7 +840,7 @@ const setTrot = on => { trotHeld = on; trotBtn.classList.toggle('on', on); };
 trotBtn.addEventListener('touchstart', e => { e.preventDefault(); e.stopPropagation(); setTrot(true); }, { passive: false });
 trotBtn.addEventListener('touchend', e => { e.preventDefault(); setTrot(false); });
 trotBtn.addEventListener('touchcancel', () => setTrot(false));
-document.getElementById('tmoo').addEventListener('click', () => playing && moo());
+document.getElementById('tmoo').addEventListener('click', () => playing && !grazing.blocked && moo());
 document.getElementById('teat').addEventListener('click', () => playing && tryEat());
 
 // ---------- points ----------
@@ -807,13 +851,9 @@ async function award(kind, why, extra) {
   for (let tries = 0; tries < 2; tries++) {
     try {
       if (!session) await startSession();
-      const sentSeq = seq+1, sentSession=session;
       const d = await report('points', { kind, ...extra });
-      if (session!==sentSession) return;
-      board[myName] = { pts: Math.max(d.pts,myPts()) };
-      if(sentSeq>=latestSnapshot){latestSnapshot=sentSeq; syncFood(d); }
-      renderHud(); renderBoard();
-      if (why) toast(d.awarded ? `${why} +${d.awarded}` : why,1600);
+      if (!d) return;
+      if (why && !d.home && !d.cause) toast(d.awarded ? `${why} +${d.awarded}` : why,1600);
       return d;
     } catch (e) {
       if (e.status === 404) { session = null; continue; }
@@ -874,7 +914,7 @@ function cowMoo(c, vol = 0.2) {
   mooSound(0.85 + Math.random() * 0.35, vol);
 }
 function nearestFood() {
-  let best = null, bd = 2.8;
+  let best = null, bd = 2.8 + grazing.reach;
   for (const b of [...bales, ...forage.values()]) {
     if (!b.visible || b.userData.eaten) continue;
     const d = Math.hypot(b.position.x - player.pos.x, b.position.z - player.pos.z);
@@ -883,7 +923,7 @@ function nearestFood() {
   return best;
 }
 function tryEat() {
-  if (player.eating) return;
+  if (player.eating || grazing.blocked) return;
   const id=repairTarget(world,changes,player.pos,activeBales);
   if(id){award('repair','repaired.',{item:id}); return;}
   const b = nearestFood();
@@ -1122,7 +1162,7 @@ function frame() {
   // walk
   let mx = 0, mz = 0;
   const stunned = performance.now() < knock.stunUntil;
-  if (playing && !player.eating && !stunned) {
+  if (playing && !player.eating && !stunned && !grazing.blocked) {
     if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
     if (keys.has('KeyS') || keys.has('ArrowDown')) mz -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
@@ -1167,8 +1207,8 @@ function frame() {
     }
   }
 
-  const repair=playing && !player.eating && repairTarget(world,changes,player.pos,activeBales);
-  const near = repair || (playing && !player.eating && nearestFood());
+  const repair=playing && !grazing.blocked && !player.eating && repairTarget(world,changes,player.pos,activeBales);
+  const near = repair || (playing && !grazing.blocked && !player.eating && nearestFood());
   if (repair) promptEl.textContent = isTouch ? 'tap eat · repair' : 'press e to repair';
   else if (near) promptEl.textContent = (isTouch ? 'tap eat · ' : 'press e to eat ') + (near.userData.name || 'hay');
   promptEl.classList.toggle('show', !!near);
@@ -1329,23 +1369,14 @@ function frame() {
     lastMap=performance.now(); drawMinimap();
     if(playing){const text=trail.update(player.pos,closed,activeBales); if(text!==trailText){trailText=text;renderHud();}}
   }
+  grazing.position(allowed.x, allowed.z);
   if (performance.now() - (net.lastPush ?? 0) > 100) { net.lastPush = performance.now(); net.pushState(); }
   // tell the server where we are once a second; it only pays for things a cow could have walked to
   // twice as often while BISON1 is close, so her snort shows up quickly on every page
   const bisonNear = bison.seg && Math.hypot(bison.x - player.pos.x, bison.z - player.pos.z) < 25;
   if (playing && session && performance.now() - lastReport > (bisonNear ? 500 : 1000)) {
     lastReport = performance.now();
-    const sentX = player.pos.x, sentZ = player.pos.z, sentSession = session, sentSeq = seq + 1;
-    report('move').then(d => {
-      if (session !== sentSession || sentSeq < latestMove) return;
-      latestMove = sentSeq;
-      if(sentSeq>=latestSnapshot){latestSnapshot=sentSeq;syncFood(d);}
-      syncBison(d.bison, d.now); syncCalves(d.calves);
-      if (d.clamped && Math.hypot(d.x - sentX, d.z - sentZ) > .1) {
-        const next = travel(d.x, d.z, d.x + player.pos.x - sentX, d.z + player.pos.z - sentZ);
-        player.pos.set(next.x, 0, next.z);
-      }
-    }).catch(e => { if (session===sentSession && e.status === 404) { session = null; startSession().catch(() => {}); } });
+    report('move').catch(e => { if (e.status === 404) { session = null; startSession().catch(() => {}); } });
   }
   // whole herd at the brush (2+ cows online, all within 6m): +10, once a minute
   if (playing && net.peers.size >= 1 && performance.now() - lastHerdUp > 60000) {
