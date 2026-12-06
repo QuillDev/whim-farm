@@ -1,0 +1,1239 @@
+import * as THREE from 'three';
+import { loadArtAssets } from '../assets.mjs';
+import { addBiomes, createForage, makeSeaCow, pushOffSeaCow, tickWater } from '../biomes.mjs';
+import { CALF_RADIUS, calfAt } from '../calves.mjs';
+import { closedCells, repairTarget } from '../chunk-changes.mjs';
+import { createRenderer, skyGradient } from '../gpu.mjs';
+import { grazingUI } from '../grazing-ui.mjs';
+import { pace, stormAt } from '../storms.mjs';
+import { trailWalk } from '../trail-guide.mjs';
+import { weatherScene } from '../weather.mjs';
+import { BARN, COW_RADIUS, FENCE, SPAWN, worldFor } from '../world.mjs';
+import { BISON_R, createAnimalSystem } from './animals.mjs';
+import { createFarmClient } from './api.mjs';
+import { playBonk, playBrush, playCrunch, playMoo, playSnort, resumeAudio } from './audio.mjs';
+import { cleanName, escapeHtml } from './format.mjs';
+import { createInput } from './input.mjs';
+import { createLabelTexture, disposeCow } from './labels.mjs';
+import { LEASE_MONTHS, MONTHLY_PAYMENT, formatUsd, leaseLiability } from './lease.mjs';
+import { createMinimap } from './minimap.mjs';
+import { createMultiplayer } from './multiplayer.mjs';
+import {
+  buildBarn,
+  buildClouds,
+  buildCowBrush,
+  buildFence,
+  buildHayProps,
+  buildSnout,
+} from './pasture.mjs';
+import { VIEW_PRESETS, createFrameLoop, createRenderPipeline } from './render-pipeline.mjs';
+
+const HAY_KEY = 'cow1-hay';
+const BRUSH_KEY = 'cow1-brushed';
+const NAME_KEY = 'whimfarm-name';
+const EYE_HEIGHT = 1.55;
+
+function showWebGlNeeded() {
+  document.body.innerHTML =
+    '<main class="webgl-error" role="alert">' +
+    '<h1>3D graphics needed</h1>' +
+    '<p>whim.farm needs WebGL 2 to run the 3D pasture. enable hardware acceleration or try a browser with WebGL 2 support.</p>' +
+    '<a class="slab dark" href="./">back to the farm</a>' +
+    '</main>';
+}
+
+async function boot() {
+  const gpu = createRenderer();
+  if (!gpu) {
+    showWebGlNeeded();
+    return;
+  }
+
+  const { renderer, backend } = gpu;
+  const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+  if (isTouch) document.body.classList.add('is-touch');
+  const phone = isTouch || innerWidth < 640;
+
+  const roomName = new URLSearchParams(location.search).get('room') || 'pasture';
+  const world = worldFor(roomName);
+  const trail = trailWalk(world);
+
+  // DOM references
+  const hudEl = document.getElementById('hud');
+  const boardListEl = document.getElementById('board-list');
+  const netStatusEl = document.getElementById('net-status');
+  const toastEl = document.getElementById('toast');
+  const promptEl = document.getElementById('prompt');
+  const overlayEl = document.getElementById('overlay');
+  const zoneNameEl = document.getElementById('zone-name');
+  const minimapEl = document.getElementById('minimap');
+  const nameInputEl = document.getElementById('cow-name');
+  const viewSelectEl = document.getElementById('view');
+
+  // Toast notifications
+  let toastTimer = null;
+  function toast(text, ms = 1200) {
+    toastEl.innerHTML = escapeHtml(text).replace(/\+\d+/g, '<em>$&</em>');
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+  }
+
+  // Local counters & state
+  let myName = cleanName(localStorage.getItem(NAME_KEY));
+  let hayCount = Number(localStorage.getItem(HAY_KEY) || 0);
+  let brushedCount = Number(localStorage.getItem(BRUSH_KEY) || 0);
+  let freshUntil = 0;
+  let lastBrushPts = -1e9;
+  let playing = false;
+  let trailText = '';
+
+  let storm = null;
+  let stormScale = 1;
+  let stormAnchor = null;
+  let sand = false;
+  let activeBales = [];
+  let changes = { bridges: [], burns: [], harvests: [] };
+  let closed = new Set();
+  let overlayKey = '';
+  let overlayVersion = 0;
+
+  const calves = new Map();
+  let calfList = [];
+  const forage = new Map();
+  const knock = { vx: 0, vz: 0, until: 0, stunUntil: 0 };
+  const player = {
+    pos: new THREE.Vector3(SPAWN.x, 0, SPAWN.z),
+    yaw: 0,
+    pitch: -0.1,
+    bob: 0,
+    eating: null,
+    eatT: 0,
+  };
+
+  const travel = (x, z, nx, nz, r = COW_RADIUS) =>
+    world.travel(x, z, nx, nz, r, 0, closed, activeBales);
+  function walkTo(pos, x, z, r) {
+    const p = travel(pos.x, pos.z, x, z, r);
+    pos.x = p.x;
+    pos.z = p.z;
+  }
+
+  // Scene & camera setup
+  renderer.setPixelRatio(Math.min(devicePixelRatio, phone ? 1 : 1.5));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = false;
+  document.body.prepend(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.matrixWorldAutoUpdate = false;
+  const skyColor = new THREE.Color('#bfe3ff');
+  scene.fog = new THREE.Fog(skyColor, 60, 190);
+
+  const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, phone ? 80 : 128);
+  if (renderer.coordinateSystem) {
+    camera.coordinateSystem = renderer.coordinateSystem;
+    camera.updateProjectionMatrix();
+  }
+  camera.rotation.order = 'YXZ';
+  scene.add(camera);
+
+  const gradient = skyGradient(skyColor);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 8), gradient.material);
+  sky.renderOrder = 999;
+  sky.frustumCulled = false;
+  sky.matrixAutoUpdate = false;
+  sky.updateMatrix();
+  scene.add(sky);
+
+  const updateWeather = weatherScene(scene, gradient, world);
+
+  scene.add(new THREE.HemisphereLight('#eef7ff', '#9c9b7a', 1.15));
+  const sun = new THREE.DirectionalLight('#fff4da', 2.05);
+  sun.position.set(40, 60, 25);
+  sun.matrixAutoUpdate = false;
+  sun.updateMatrix();
+  sun.target.matrixAutoUpdate = false;
+  sun.target.updateMatrix();
+  scene.add(sun, sun.target);
+
+  // Load 3D art assets
+  const art = await loadArtAssets();
+
+  // Build pasture hub, world chunks, sea cow, clouds, snout, and animals
+  const pastureGroup = new THREE.Group();
+  pastureGroup.matrixAutoUpdate = false;
+  pastureGroup.updateMatrix();
+  scene.add(pastureGroup);
+
+  buildFence(art, pastureGroup);
+  buildBarn(art, pastureGroup);
+  const hayProps = buildHayProps(art, pastureGroup);
+  const { bales } = hayProps;
+  const { group: brushGroup, roll: brushRoll, state: brushState } = buildCowBrush(art, pastureGroup);
+  const streamChunks = addBiomes(scene, createLabelTexture, world, art, renderer);
+  const seaCow = makeSeaCow(world, art);
+  scene.add(seaCow);
+  buildClouds(scene);
+  const snout = buildSnout(art, camera);
+
+  const renderPipeline = createRenderPipeline({
+    renderer,
+    backend,
+    scene,
+    camera,
+    sky,
+    snout,
+    phone,
+  });
+  camera.far = renderPipeline.range;
+  camera.updateProjectionMatrix();
+
+  const {
+    makeCow,
+    herd,
+    syncHerdInstances,
+    bison,
+    lane,
+    serverNow,
+    segAt,
+    syncBison,
+    bisonSeg,
+    updateChargeLane,
+  } = createAnimalSystem(art, world, pastureGroup, scene);
+
+  // Cancel any in-progress bite and restore the bale or forage patch cleanly
+  function cancelEating() {
+    const food = player.eating;
+    if (!food) return;
+    food.userData.eaten = 0;
+    food.scale.setScalar(1);
+    if (food.userData.zone) {
+      food.updateMatrixWorld(true);
+    } else {
+      food.position.y = 0.75;
+      hayProps.markDirty();
+    }
+    player.eating = null;
+  }
+
+  function syncBales(list) {
+    if (!list) return;
+    activeBales = list.filter(s => s.in <= 0);
+    list.forEach((s, i) => {
+      const b = bales[i];
+      if (!b) return;
+      if (player.eating === b && s.in === 0) return;
+      if (player.eating === b) player.eating = null;
+      b.userData.spot = s;
+      if (s.in > 0) {
+        if (b.visible) hayProps.markDirty();
+        b.visible = false;
+        b.userData.respawn = s.in / 1000;
+      } else if (!b.visible || Math.hypot(b.position.x - s.x, b.position.z - s.z) > 0.3) {
+        hayProps.placeBale(b, s);
+      }
+    });
+    hayProps.syncInstances();
+  }
+
+  function syncFood(data) {
+    if ('stormAnchor' in data) stormAnchor = data.stormAnchor ?? SPAWN;
+    if (data.stormScale) stormScale = data.stormScale;
+    if (data.changes) {
+      changes = data.changes;
+      const key = JSON.stringify([data.changes.bridges, data.changes.burns]);
+      if (key !== overlayKey) {
+        overlayKey = key;
+        overlayVersion++;
+        closed = closedCells(changes);
+      }
+    }
+    syncBales(data.bales);
+    if (!data.forage && !('reward' in data)) return;
+
+    const local = new Set((data.forage || []).map(s => s.zone));
+    if (data.reward) local.add(data.reward.zone);
+
+    for (const [id, patch] of forage) {
+      if (!local.has(id) && (data.forage || id.startsWith('storm-'))) {
+        if (player.eating === patch) player.eating = null;
+        scene.remove(patch);
+        forage.delete(id);
+        patch.traverse(o => {
+          if (o.isMesh && !o.userData.sharedGeo) o.geometry.dispose();
+          o.material?.map?.dispose();
+          o.material?.dispose();
+        });
+      }
+    }
+
+    for (const spot of [...(data.forage || []), ...(data.reward ? [data.reward] : [])]) {
+      let patch = forage.get(spot.zone);
+      if (!patch) {
+        patch = createForage(spot, createLabelTexture, art);
+        forage.set(spot.zone, patch);
+        scene.add(patch);
+      }
+      if (player.eating === patch && spot.in === 0) continue;
+      if (player.eating === patch) player.eating = null;
+      patch.position.set(spot.x, world.groundY(spot.x, spot.z), spot.z);
+      patch.scale.setScalar(1);
+      patch.visible = spot.in === 0;
+      patch.userData.eaten = 0;
+      patch.updateMatrixWorld(true);
+    }
+  }
+
+  function syncCalves(list) {
+    if (!list) return;
+    calfList = list;
+    const keep = new Set(list.map(c => c.name));
+    for (const [name, calfMesh] of calves) {
+      if (!keep.has(name)) {
+        scene.remove(calfMesh);
+        disposeCow(calfMesh);
+        calves.delete(name);
+      }
+    }
+    for (const c of list) {
+      if (calves.has(c.name)) continue;
+      const m = makeCow(c.name);
+      m.scale.setScalar(0.55);
+      m.userData.sprite.scale.multiplyScalar(1.6);
+      const anchor = c.mom ?? c;
+      m.visible = Math.hypot(anchor.x - player.pos.x, anchor.z - player.pos.z) <= renderPipeline.range + 16;
+      const p = m.visible ? calfAt(c, serverNow(), null, world, closed, activeBales) : anchor;
+      m.position.set(p.x, 0, p.z);
+      m.rotation.y = Math.atan2(brushState.x - c.x, brushState.z - c.z);
+      calves.set(c.name, m);
+      scene.add(m);
+    }
+    for (const c of list) calves.get(c.name).userData.calf = c;
+
+    const ordered = [...calves.entries()].sort((a, b) => Number(b[0].slice(4)) - Number(a[0].slice(4)));
+    calves.clear();
+    for (const [n, m] of ordered) calves.set(n, m);
+    renderHud();
+  }
+
+  // HUD & leaderboard rendering
+  function renderHud() {
+    const paid = Math.min(hayCount, LEASE_MONTHS);
+    const pts = farm.myPts().toLocaleString();
+    const ptsClass = pts.length > 5 ? ' class="long"' : pts.length > 3 ? ' class="mid"' : '';
+    const newestCalf = calves.size ? [...calves.keys()][0] : '';
+    hudEl.innerHTML =
+      `<div class="tag"><small>${escapeHtml(myName || 'cow1')}</small><b${ptsClass}>${pts}</b><i>points</i></div>` +
+      '<div class="side">' +
+      `<div>lease liability <b>${formatUsd(leaseLiability(hayCount))}</b></div>` +
+      (paid >= LEASE_MONTHS
+        ? '<div>lease paid off. still leased somehow.</div>'
+        : `<div>${paid} of ${LEASE_MONTHS} hay payments made</div>`) +
+      `<div>hay eaten <b>${hayCount.toLocaleString()}</b> · brushed <b>${brushedCount.toLocaleString()}</b></div>` +
+      (trailText ? `<div>${escapeHtml(trailText)}</div>` : '') +
+      (newestCalf ? `<div>${escapeHtml(newestCalf)}: lessor's calf, $0.00 booked</div>` : '') +
+      (performance.now() < freshUntil ? '<div class="fresh">✨ freshly brushed</div>' : '') +
+      '</div>';
+  }
+
+  function renderBoard() {
+    const online = new Set([myName, ...[...net.peers.values()].map(p => p.name)]);
+    const rows = Object.entries(farm.board)
+      .sort((a, b) => b[1].pts - a[1].pts)
+      .slice(0, 10);
+    if (myName && !rows.some(([n]) => n === myName)) {
+      rows.push([myName, farm.board[myName] || { pts: 0 }]);
+    }
+    boardListEl.replaceChildren(
+      ...rows.map(([n, v]) => {
+        const li = document.createElement('li');
+        if (n === myName) li.classList.add('me');
+        if (online.has(n)) li.classList.add('on');
+        const nameSpan = document.createElement('span');
+        const ptsSpan = document.createElement('span');
+        nameSpan.textContent = n;
+        ptsSpan.textContent = v.pts.toLocaleString();
+        li.append(nameSpan, ptsSpan);
+        return li;
+      }),
+    );
+  }
+
+  // Farm score server client & grazing HUD
+  let input;
+  const farm = createFarmClient({
+    room: roomName,
+    getName: () => myName,
+    getPlayerPos: () => player.pos,
+    onSessionOpen(s) {
+      player.pos.set(s.x, 0, s.z);
+      stormScale = s.stormScale || 1;
+      stormAnchor = s.stormAnchor ?? SPAWN;
+      syncFood(s);
+      syncBison(s.bison, s.now);
+      syncCalves(s.calves);
+      grazing.update(s, s.reason === 'death');
+    },
+    onSnapshot(d, { died, sentX, sentZ, shouldReconcilePos }) {
+      if (d.home || died) {
+        player.pos.set(d.x, 0, d.z);
+        knock.until = 0;
+        knock.stunUntil = 0;
+        input.clear();
+        cancelEating();
+      }
+      syncFood(d);
+      if (shouldReconcilePos) {
+        const next = travel(d.x, d.z, d.x + player.pos.x - sentX, d.z + player.pos.z - sentZ);
+        player.pos.set(next.x, 0, next.z);
+      }
+      grazing.update(d, died);
+      if (d.bison) syncBison(d.bison, d.now);
+      if (d.calves) syncCalves(d.calves);
+    },
+    onSessionTaken() {
+      playing = false;
+      cancelEating();
+      grazing.update({});
+      input.clear();
+      document.exitPointerLock?.();
+      overlayEl.classList.remove('hidden');
+      toast('this cow joined in another tab.', 3000);
+    },
+    onBoardUpdate() {
+      renderBoard();
+      renderHud();
+    },
+    onPointsUpdate() {
+      renderHud();
+      renderBoard();
+    },
+    toast,
+  });
+
+  const grazing = grazingUI(body => farm.report('graze', body), toast);
+
+  // Moo chorus & cow reactions
+  const chorus = [];
+  function noteMoo(who) {
+    const now = performance.now();
+    if (chorus.length && now - chorus[chorus.length - 1].t > 2000) chorus.length = 0;
+    chorus.push({ who, t: now });
+    return new Set(chorus.map(m => m.who)).size;
+  }
+
+  function cowMoo(c, vol = 0.2) {
+    const u = c.userData;
+    u.mooTex ||= createLabelTexture('moo!', '#e8c25a');
+    u.sprite.material.map = u.mooTex;
+    u.mooT = 1.6;
+    playMoo(0.85 + Math.random() * 0.35, vol);
+  }
+
+  let lastMoo = 0;
+  function moo() {
+    if (performance.now() - lastMoo < 500) return;
+    lastMoo = performance.now();
+    const words = ['moo', 'mooo', 'MOO', 'moo?', 'mooooo'];
+    toast(words[Math.floor(Math.random() * words.length)]);
+    net.send({ t: 'moo' });
+    noteMoo(net.selfId);
+    farm.award('moo').then(d => {
+      if (d?.awarded) toast(`moo chorus x${d.awarded / 2}! +${d.awarded}`, 1600);
+    });
+    playMoo(1, 0.35);
+
+    let best = null;
+    let bestDist = Infinity;
+    for (const c of herd) {
+      const d = c.position.distanceTo(player.pos);
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    if (best && bestDist < 35) {
+      setTimeout(() => cowMoo(best, Math.max(0.05, 0.3 - bestDist / 140)), 600 + Math.random() * 700);
+    }
+  }
+
+  function nearestFood() {
+    let best = null;
+    let bestDist = 2.8 + grazing.reach;
+    for (const b of [...bales, ...forage.values()]) {
+      if (!b.visible || b.userData.eaten) continue;
+      const d = Math.hypot(b.position.x - player.pos.x, b.position.z - player.pos.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  function tryEat() {
+    if (player.eating || grazing.blocked) return;
+    const repairId = repairTarget(world, changes, player.pos, activeBales);
+    if (repairId) {
+      farm.award('repair', 'repaired.', { item: repairId });
+      return;
+    }
+    const food = nearestFood();
+    if (!food) {
+      toast('get closer to hay or a forage patch.');
+      return;
+    }
+    player.eating = food;
+    player.eatT = 0;
+    food.userData.eaten = 1;
+    playCrunch();
+  }
+
+  // Multiplayer
+  const net = createMultiplayer({
+    roomName,
+    scene,
+    world,
+    player,
+    netStatusEl,
+    makeCow,
+    getMyName: () => myName,
+    isPlaying: () => playing,
+    getRange: () => renderPipeline.range,
+    travel,
+    walkTo,
+    cowMoo,
+    noteMoo,
+    toast,
+    onPeersChange: renderBoard,
+    onRemoteAction: () => farm.loadBoard(),
+  });
+
+  // Input & view controls
+  viewSelectEl.value = renderPipeline.view;
+  viewSelectEl.addEventListener('change', () => renderPipeline.setView(viewSelectEl.value, viewSelectEl));
+
+  input = createInput({
+    canvas: renderer.domElement,
+    player,
+    isTouch,
+    grazing,
+    isPlaying: () => playing,
+    onMoo: moo,
+    onEat: tryEat,
+    onCycleView() {
+      const names = Object.keys(VIEW_PRESETS);
+      const next = names[(names.indexOf(renderPipeline.view) + 1) % names.length];
+      renderPipeline.setView(next, viewSelectEl);
+      toast('view distance: ' + next, 1500);
+    },
+  });
+
+  // Join card
+  const defaultName = 'cow-' + Math.random().toString(36).slice(2, 6);
+  nameInputEl.value = myName;
+  nameInputEl.placeholder = defaultName;
+
+  function join() {
+    resumeAudio();
+    myName = cleanName(nameInputEl.value) || defaultName;
+    localStorage.setItem(NAME_KEY, myName);
+    farm.ensureLocalRow(myName);
+
+    farm
+      .startSession()
+      .then(() => farm.loadBoard())
+      .catch(e => {
+        console.warn('score server:', e);
+        if (e.status === 403) {
+          playing = false;
+          input.clear();
+          document.exitPointerLock?.();
+          overlayEl.classList.remove('hidden');
+          toast('that name belongs to another cow. pick another.', 3000);
+        }
+      });
+
+    nameInputEl.blur();
+    playing = true;
+    overlayEl.classList.add('hidden');
+    renderHud();
+    renderBoard();
+    input.requestLock();
+    net.start();
+  }
+
+  document.getElementById('join').addEventListener('click', join);
+  nameInputEl.addEventListener('keydown', e => {
+    if (e.key === 'Enter') join();
+  });
+
+  renderHud();
+  renderBoard();
+  farm.loadBoard();
+  setInterval(() => farm.loadBoard(), 10000);
+
+  // Minimap
+  const drawMinimap = createMinimap({
+    canvas: minimapEl,
+    world,
+    phone,
+    trail,
+    onZoneChange(name) {
+      if (playing) toast(name, 1500);
+    },
+  });
+
+  // Pasture obstacle helpers
+  const SAFE_SPOTS = [
+    [brushState.x, brushState.z],
+    [SPAWN.x, SPAWN.z],
+  ];
+  const onSafeGround = (x, z) => SAFE_SPOTS.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 7);
+  const randomPastureSpot = (margin = 6) =>
+    new THREE.Vector3(
+      (Math.random() * 2 - 1) * (FENCE - margin),
+      0,
+      (Math.random() * 2 - 1) * (FENCE - margin),
+    );
+  const inBarn = (x, z, pad) =>
+    Math.abs(x - BARN.x) < BARN.w / 2 + pad && Math.abs(z - BARN.z) < BARN.d / 2 + pad;
+  const nearBrush = (x, z, pad) =>
+    Math.hypot(x - brushState.x, z - brushState.z) < brushState.r + pad ||
+    Math.hypot(x - brushState.postX, z - brushState.z) < brushState.postR + pad;
+  const isBlockedSpot = (x, z, pad) => inBarn(x, z, pad) || nearBrush(x, z, pad);
+
+  // Simulation loop state & scratch vectors
+  let lastFrameMs = performance.now();
+  let elapsedTime = 0;
+  const fwd = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const stepVec = new THREE.Vector3();
+
+  let lastMap = -Infinity;
+  let lastHerdUp = -1e9;
+  let lastReport = 0;
+  let lastStormCheck = -Infinity;
+  let lastStormAnchor = null;
+  let lastBioX = Infinity;
+  let lastBioZ = Infinity;
+  let lastWeatherLabel = '';
+  let herdAccum = 0;
+  let lastGroundX = Infinity;
+  let lastGroundZ = Infinity;
+  let lastGroundY = 0;
+  let lastPromptCheck = -Infinity;
+  let lastPromptX = Infinity;
+  let lastPromptZ = Infinity;
+  let lastPromptOverlay = -1;
+  let lastPromptShow = false;
+  let lastTravelX = Infinity;
+  let lastTravelZ = Infinity;
+  let lastTravelBales = null;
+  let lastTravelOverlay = -1;
+  let cachedAllowed = { x: SPAWN.x, z: SPAWN.z };
+
+  function frame(scheduleNext) {
+    const now = performance.now();
+    const rawDt = Math.max(0, (now - lastFrameMs) / 1000);
+    lastFrameMs = now;
+    const dt = Math.min(rawDt, 0.05);
+    elapsedTime += rawDt;
+    const t = elapsedTime;
+
+    renderPipeline.adjustDetail(now);
+    const range = renderPipeline.range;
+
+    const anchor = stormAnchor ?? SPAWN;
+    if (now - lastStormCheck >= 250 || anchor !== lastStormAnchor) {
+      lastStormCheck = now;
+      lastStormAnchor = anchor;
+      storm = stormAt(world, serverNow(), stormScale, anchor);
+    }
+
+    const weatherLabel = storm
+      ? ' · ' + storm.kind + (storm.stage === 'active' ? '' : ' ' + storm.stage)
+      : '';
+    const bxCell = Math.floor(player.pos.x * 0.5);
+    const bzCell = Math.floor(player.pos.z * 0.5);
+    if (bxCell !== lastBioX || bzCell !== lastBioZ || weatherLabel !== lastWeatherLabel) {
+      lastBioX = bxCell;
+      lastBioZ = bzCell;
+      lastWeatherLabel = weatherLabel;
+      const caption = world.biomeAt(player.pos.x, player.pos.z).name + weatherLabel;
+      if (zoneNameEl.textContent !== caption) zoneNameEl.textContent = caption;
+    }
+
+    sand = updateWeather(storm, player.pos.x, player.pos.z, serverNow() / 1000, range);
+
+    const frameX = player.pos.x;
+    const frameZ = player.pos.z;
+
+    // Player movement
+    let mx = 0;
+    let mz = 0;
+    const stunned = now < knock.stunUntil;
+    if (playing && !player.eating && !stunned && !grazing.blocked) {
+      if (input.keys.has('KeyW') || input.keys.has('ArrowUp')) mz += 1;
+      if (input.keys.has('KeyS') || input.keys.has('ArrowDown')) mz -= 1;
+      if (input.keys.has('KeyD') || input.keys.has('ArrowRight')) mx += 1;
+      if (input.keys.has('KeyA') || input.keys.has('ArrowLeft')) mx -= 1;
+      mx += input.move.x;
+      mz -= input.move.y;
+    }
+
+    const mag = Math.min(1, Math.hypot(mx, mz));
+    if (mag > 0.05) {
+      const speed = (input.isTrotting ? 7 : 3.6) * mag * pace(world, storm, frameX, frameZ);
+      fwd.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
+      right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+      stepVec
+        .copy(fwd)
+        .multiplyScalar(mz)
+        .addScaledVector(right, mx)
+        .normalize()
+        .multiplyScalar(speed * dt);
+      walkTo(player.pos, frameX + stepVec.x, frameZ + stepVec.z, COW_RADIUS);
+      player.bob += dt * speed * 2.2;
+    }
+
+    const walkedX = player.pos.x;
+    const walkedZ = player.pos.z;
+    const nearPasture = Math.hypot(player.pos.x, player.pos.z) <= range + FENCE + 16;
+
+    if (Math.hypot(player.pos.x - world.seaCow.x, player.pos.z - world.seaCow.z) < world.seaCow.r + 12) {
+      pushOffSeaCow(player.pos, COW_RADIUS, now / 1000, world);
+    }
+    if (nearPasture) {
+      for (const c of herd) {
+        const dx = player.pos.x - c.position.x;
+        const dz = player.pos.z - c.position.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 1.6 && d > 0.001) {
+          player.pos.x += (dx / d) * (1.6 - d);
+          player.pos.z += (dz / d) * (1.6 - d);
+        }
+      }
+    }
+
+    // Eating animation & completion
+    let dip = 0;
+    if (player.eating) {
+      const b = player.eating;
+      player.eatT += dt;
+      const k = Math.min(1, player.eatT / 1.3);
+      dip = Math.sin(k * Math.PI) * 0.35 + Math.sin(player.eatT * 18) * 0.03;
+      b.scale.setScalar(Math.max(0.05, 1 - k));
+      if (!b.userData.zone) {
+        b.position.y = 0.75 * b.scale.x;
+        hayProps.markDirty();
+      }
+      if (k >= 1) {
+        b.visible = false;
+        b.userData.respawn = 20;
+        player.eating = null;
+        if (!b.userData.zone) hayProps.markDirty();
+        if (b.userData.zone) {
+          farm.award('forage', b.userData.name, { zone: b.userData.zone });
+        } else {
+          const msg =
+            (hayCount + 1) % 10 === 0
+              ? hayCount + 1 + ' bales!'
+              : 'nom. ' + formatUsd(MONTHLY_PAYMENT) + ' hay payment made.';
+          farm.award('hay', msg, { bale: bales.indexOf(b) }).then(d => {
+            if (d?.awarded) {
+              hayCount++;
+              localStorage.setItem(HAY_KEY, String(hayCount));
+              renderHud();
+            }
+          });
+        }
+        net.send({ t: 'eat' });
+      }
+    }
+
+    // Interaction prompt (eat / repair)
+    const canPrompt = playing && !grazing.blocked && !player.eating;
+    if (!canPrompt) {
+      if (lastPromptShow) {
+        lastPromptShow = false;
+        promptEl.classList.remove('show');
+      }
+    } else if (
+      now - lastPromptCheck >= 80 ||
+      Math.abs(player.pos.x - lastPromptX) > 0.1 ||
+      Math.abs(player.pos.z - lastPromptZ) > 0.1 ||
+      overlayVersion !== lastPromptOverlay
+    ) {
+      lastPromptCheck = now;
+      lastPromptX = player.pos.x;
+      lastPromptZ = player.pos.z;
+      lastPromptOverlay = overlayVersion;
+      const repair = repairTarget(world, changes, player.pos, activeBales);
+      const near = repair || nearestFood();
+      const doing = repair ? 'repair' : near ? 'eat ' + (near.userData.name || 'hay') : '';
+      if (doing && promptEl.dataset.doing !== doing) {
+        promptEl.dataset.doing = doing;
+        promptEl.innerHTML = (isTouch ? 'tap eat · ' : '<kbd>E</kbd>') + escapeHtml(doing);
+      }
+      const show = !!near;
+      if (show !== lastPromptShow) {
+        lastPromptShow = show;
+        promptEl.classList.toggle('show', show);
+      }
+    }
+
+    camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.012);
+    snout.position.y = -0.5 + Math.sin(player.bob) * 0.015;
+
+    // NPC pasture herd (throttled when far outside the pasture)
+    herdAccum += dt;
+    const stepHerd = nearPasture || herdAccum >= 0.2;
+    const hdt = nearPasture ? dt : herdAccum;
+    if (stepHerd) herdAccum = 0;
+
+    for (const c of herd) {
+      if (c.visible !== nearPasture) c.visible = nearPasture;
+      if (!stepHerd) continue;
+      const u = c.userData;
+      if (u.mooT > 0 && (u.mooT -= hdt) <= 0) u.sprite.material.map = u.nameTex;
+      if (nearPasture) u.tail.rotation.z = Math.sin(t * 2 + u.phase) * 0.3;
+
+      if (!u.target) {
+        if ((u.wait -= hdt) <= 0) {
+          do u.target = randomPastureSpot();
+          while (isBlockedSpot(u.target.x, u.target.z, 2.5));
+          u.chk = null;
+        }
+        if (nearPasture) u.head.position.y = 1.35 + Math.sin(t * 1.5 + u.phase) * 0.05;
+        if (nearPasture && Math.random() < hdt * 0.02) cowMoo(c, 0.06);
+        continue;
+      }
+
+      const dx = u.target.x - c.position.x;
+      const dz = u.target.z - c.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.5) {
+        u.target = null;
+        u.chk = null;
+        u.wait = 3 + Math.random() * 8;
+        continue;
+      }
+
+      // Unstick if pinned for >2.5s without advancing 0.5m
+      if (!u.chk) {
+        u.chk = { x: c.position.x, z: c.position.z, t };
+      } else if (Math.hypot(c.position.x - u.chk.x, c.position.z - u.chk.z) > 0.5) {
+        u.chk = { x: c.position.x, z: c.position.z, t };
+      } else if (t - u.chk.t > 2.5) {
+        const back = c.rotation.y + Math.PI + (Math.random() - 0.5) * 1.2;
+        let tgt = null;
+        for (let i = 0; i < 20 && !tgt; i++) {
+          const dist = 6 + Math.random() * 8;
+          const x = c.position.x + Math.sin(back) * dist;
+          const z = c.position.z + Math.cos(back) * dist;
+          const lim = FENCE - 6;
+          if (Math.abs(x) < lim && Math.abs(z) < lim && !isBlockedSpot(x, z, 2.5)) {
+            tgt = new THREE.Vector3(x, 0, z);
+          }
+        }
+        if (!tgt) {
+          do tgt = randomPastureSpot();
+          while (isBlockedSpot(tgt.x, tgt.z, 2.5));
+        }
+        u.target = tgt;
+        c.rotation.y = back;
+        walkTo(c.position, c.position.x + Math.sin(back) * 0.3, c.position.z + Math.cos(back) * 0.3, 1.2);
+        u.chk = { x: c.position.x, z: c.position.z, t };
+        continue;
+      }
+
+      const want = Math.atan2(dx, dz);
+      let diff = want - c.rotation.y;
+      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+      c.rotation.y += diff * Math.min(1, hdt * 2);
+      walkTo(
+        c.position,
+        c.position.x + Math.sin(c.rotation.y) * u.speed * hdt,
+        c.position.z + Math.cos(c.rotation.y) * u.speed * hdt,
+        1.2,
+      );
+
+      if (nearPasture) {
+        const pdx = c.position.x - player.pos.x;
+        const pdz = c.position.z - player.pos.z;
+        const pd = Math.hypot(pdx, pdz);
+        if (pd < 1.6 && pd > 0.001) {
+          walkTo(
+            c.position,
+            c.position.x + (pdx / pd) * (1.6 - pd),
+            c.position.z + (pdz / pd) * (1.6 - pd),
+            1.2,
+          );
+        }
+        u.head.position.y = 1.55;
+        const warn = storm?.stage === 'warning';
+        c.position.y =
+          world.groundY(c.position.x, c.position.z) +
+          Math.abs(Math.sin(t * (warn ? 13 : 6) + u.phase)) * (warn ? 0.18 : 0.04);
+      }
+    }
+
+    // Calves
+    for (const m of calves.values()) {
+      const u = m.userData;
+      const c = u.calf;
+      const sn = serverNow();
+      const calfAnchor = c.mom ?? c;
+      if (Math.hypot(calfAnchor.x - player.pos.x, calfAnchor.z - player.pos.z) > range + 16) {
+        m.visible = false;
+        continue;
+      }
+      const bseg = bisonSeg(sn);
+      const target = calfAt(c, sn, bseg && segAt(bseg, sn), world, closed, activeBales);
+      if (!m.visible) {
+        m.position.set(target.x, 0, target.z);
+        m.visible = true;
+      }
+      const ox = m.position.x;
+      const oz = m.position.z;
+      const k = Math.min(1, dt * 4);
+      walkTo(m.position, ox + (target.x - ox) * k, oz + (target.z - oz) * k, CALF_RADIUS);
+      const dx = m.position.x - ox;
+      const dz = m.position.z - oz;
+      const d = Math.hypot(dx, dz);
+      const speed = d / Math.max(dt, 1e-3);
+      u.hop = (u.hop ?? 0) + dt * Math.min(speed, 6) * 2.2;
+      if (d > 1e-3) {
+        let diff = Math.atan2(dx, dz) - m.rotation.y;
+        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+        m.rotation.y += diff * Math.min(1, dt * 6);
+      }
+      m.position.y =
+        world.groundY(m.position.x, m.position.z) +
+        (speed > 0.2 ? Math.abs(Math.sin(u.hop)) * 0.12 : 0);
+      u.head.position.y = speed > 0.2 ? 1.55 : 1.3 + Math.sin(t * 1.5 + (c.born % 7)) * 0.05;
+      u.tail.rotation.z = Math.sin(t * 4 + (c.born % 5)) * 0.4;
+    }
+
+    // BISON1
+    const bs = bisonSeg(serverNow());
+    if (bs) {
+      const bm = bison.model;
+      const u = bm.userData;
+      const sn = serverNow();
+      const p = segAt(bs, sn);
+      if (!bm.visible || bs.mode === 'charge') {
+        bison.x = p.x;
+        bison.z = p.z;
+      } else {
+        const k = Math.min(1, dt * 8);
+        const slide = world.travel(
+          bison.x,
+          bison.z,
+          bison.x + (p.x - bison.x) * k,
+          bison.z + (p.z - bison.z) * k,
+          BISON_R,
+          0,
+          closed,
+        );
+        bison.x = slide.x;
+        bison.z = slide.z;
+      }
+      p.x = bison.x;
+      p.z = bison.z;
+      bm.visible = true;
+      bm.position.set(p.x, 0, p.z);
+
+      let diff = Math.atan2(bs.dx, bs.dz) - bm.rotation.y;
+      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+      bm.rotation.y += diff * Math.min(1, dt * (bs.mode === 'snort' ? 8 : 3));
+
+      const moving = bs.speed > 0 && sn < bs.t1;
+      const charging = bs.mode === 'charge';
+      bm.position.y =
+        world.groundY(p.x, p.z) +
+        (moving ? Math.abs(Math.sin(t * (charging ? 14 : 5))) * (charging ? 0.12 : 0.04) : 0);
+      u.tail.rotation.z = Math.sin(t * 3) * 0.35;
+
+      lane.visible = bs.mode === 'snort' && !!bs.charge;
+      if (lane.visible) updateChargeLane(bs.charge, t);
+
+      if (bs.mode === 'snort') {
+        u.head.position.y = 1.0 + Math.abs(Math.sin(t * 10)) * 0.08;
+        u.head.rotation.y = Math.sin(t * 16) * 0.12;
+        u.sprite.material.map = u.snortTex;
+        if (bison.snorted !== bs.t0) {
+          bison.snorted = bs.t0;
+          const d = Math.hypot(p.x - player.pos.x, p.z - player.pos.z);
+          if (d < 35) playSnort(Math.max(0.05, 0.35 - d / 120));
+          if (bs.target === myName && playing) {
+            toast(
+              isTouch ? 'BISON1 is snorting at you. trot!' : 'BISON1 is snorting at you. trot! (shift)',
+              1500,
+            );
+          }
+        }
+      } else {
+        u.head.position.y = charging ? 0.95 : 1.15;
+        u.head.rotation.y = 0;
+        u.sprite.material.map = u.nameTex;
+      }
+
+      // Charge hit knockback & stun (cancels any active bite cleanly)
+      if (
+        playing &&
+        charging &&
+        sn < bs.t1 &&
+        bison.hitCharge !== bs.t0 &&
+        !stunned &&
+        !onSafeGround(player.pos.x, player.pos.z)
+      ) {
+        const dx = player.pos.x - p.x;
+        const dz = player.pos.z - p.z;
+        const d = Math.hypot(dx, dz);
+        if (d < BISON_R + 0.8) {
+          bison.hitCharge = bs.t0;
+          const side = dx * bs.dz - dz * bs.dx >= 0 ? 1 : -1;
+          knock.vx = (bs.dx + bs.dz * side * 0.8) * 9;
+          knock.vz = (bs.dz - bs.dx * side * 0.8) * 9;
+          knock.until = now + 400;
+          knock.stunUntil = now + 2000;
+          cancelEating();
+          input.clear();
+          playBonk();
+          toast('bonked by BISON1', 2000);
+        }
+      }
+
+      // Solid body separation
+      const pdx = player.pos.x - p.x;
+      const pdz = player.pos.z - p.z;
+      const pd = Math.hypot(pdx, pdz);
+      if (pd < BISON_R + 0.8 && pd > 0.001) {
+        player.pos.x += (pdx / pd) * (BISON_R + 0.8 - pd);
+        player.pos.z += (pdz / pd) * (BISON_R + 0.8 - pd);
+      }
+      for (const c of herd) {
+        const cx = c.position.x - p.x;
+        const cz = c.position.z - p.z;
+        const cd = Math.hypot(cx, cz);
+        if (cd < BISON_R + 1.2 && cd > 0.001) {
+          walkTo(
+            c.position,
+            c.position.x + (cx / cd) * (BISON_R + 1.2 - cd),
+            c.position.z + (cz / cd) * (BISON_R + 1.2 - cd),
+            1.2,
+          );
+        }
+      }
+    }
+
+    if (now < knock.until) {
+      player.pos.x += knock.vx * dt;
+      player.pos.z += knock.vz * dt;
+    }
+    if (stunned) {
+      camera.rotation.z += Math.sin(t * 9) * 0.04;
+    }
+
+    pastureGroup.visible = nearPasture;
+    if (nearPasture) syncHerdInstances();
+    net.tick(dt, t);
+
+    // Resolve final player position against world collision
+    let allowed;
+    if (
+      mag <= 0.05 &&
+      now >= knock.until &&
+      walkedX === player.pos.x &&
+      walkedZ === player.pos.z &&
+      player.pos.x === lastTravelX &&
+      player.pos.z === lastTravelZ &&
+      activeBales === lastTravelBales &&
+      overlayVersion === lastTravelOverlay
+    ) {
+      allowed = cachedAllowed;
+    } else {
+      allowed = travel(walkedX, walkedZ, player.pos.x, player.pos.z);
+      lastTravelX = allowed.x;
+      lastTravelZ = allowed.z;
+      lastTravelBales = activeBales;
+      lastTravelOverlay = overlayVersion;
+      cachedAllowed = allowed;
+    }
+    player.pos.set(allowed.x, 0, allowed.z);
+
+    // Cow brush interaction & spin animation
+    if (nearPasture) {
+      const bx = brushState.x - player.pos.x;
+      const bz = brushState.z - player.pos.z;
+      const bd = Math.hypot(bx, bz);
+      const facing = (-Math.sin(player.yaw) * bx - Math.cos(player.yaw) * bz) / Math.max(bd, 0.001) > 0.8;
+      const touching = playing && (bd < 2.2 || (bd < 3.2 && facing));
+      if (touching && !brushState.touching && t - brushState.lastTouch > 2.5) {
+        brushedCount += 1;
+        localStorage.setItem(BRUSH_KEY, String(brushedCount));
+        freshUntil = now + 20000;
+        renderHud();
+        playBrush();
+        net.send({ t: 'brush' });
+        if (now - lastBrushPts > 20000) {
+          lastBrushPts = now;
+          farm.award('brush', 'ahh. freshly brushed.');
+        } else {
+          toast('ahh. freshly brushed', 1600);
+        }
+      }
+      if (touching) brushState.lastTouch = t;
+      brushState.touching = touching;
+      const targetSpin = t - brushState.lastTouch < 1.5 ? 9 : 0;
+      brushState.spin += (targetSpin - brushState.spin) * Math.min(1, dt * (targetSpin ? 3 : 0.8));
+      brushGroup.rotation.y += brushState.spin * dt;
+      brushRoll.position.x = touching ? Math.sin(t * 40) * 0.015 : 0;
+    }
+    if (freshUntil && now > freshUntil) {
+      freshUntil = 0;
+      renderHud();
+    }
+
+    hayProps.syncInstances();
+
+    if (allowed.x !== lastGroundX || allowed.z !== lastGroundZ) {
+      lastGroundX = allowed.x;
+      lastGroundZ = allowed.z;
+      lastGroundY = world.groundY(allowed.x, allowed.z);
+      grazing.position(allowed.x, allowed.z);
+    }
+    camera.position.set(
+      allowed.x,
+      lastGroundY + EYE_HEIGHT - dip * 0.6 + Math.sin(player.bob) * 0.05,
+      allowed.z,
+    );
+
+    // Minimap & trail updates (5 Hz)
+    if (now - lastMap >= 200) {
+      lastMap = now;
+      drawMinimap({
+        player,
+        forage,
+        calves,
+        storm,
+        sand,
+        changes,
+        closed,
+        overlayVersion,
+        now,
+      });
+      if (playing) {
+        const text = trail.update(player.pos, closed, activeBales);
+        if (text !== trailText) {
+          trailText = text;
+          renderHud();
+        }
+      }
+    }
+
+    // Multiplayer & server position sync
+    if (now - net.lastPush > 100) {
+      net.lastPush = now;
+      net.pushState();
+    }
+
+    const bisonNear = bison.seg && Math.hypot(bison.x - player.pos.x, bison.z - player.pos.z) < 25;
+    if (playing && farm.hasSession && now - lastReport > (bisonNear ? 500 : 1000)) {
+      lastReport = now;
+      farm.report('move').catch(e => {
+        if (e.status === 404) {
+          farm.resetSession();
+          farm.startSession().catch(() => {});
+        }
+      });
+    }
+
+    // Whole herd at the brush (+10, once per minute, may spawn a calf)
+    if (playing && net.peers.size >= 1 && now - lastHerdUp > 60000) {
+      const near = (x, z) => Math.hypot(x - brushState.x, z - brushState.z) < 6;
+      if (near(player.pos.x, player.pos.z) && [...net.peers.values()].every(p => near(p.x, p.z))) {
+        lastHerdUp = now;
+        farm.award('herd', 'herd up at the brush!').then(d => {
+          if (d?.calf) {
+            syncCalves([d.calf, ...calfList]);
+            toast(`${d.calf.name} is born. leased dam, so the lessor owns her.`, 4000);
+          }
+        });
+      }
+    }
+
+    // Water & sea cow animation
+    tickWater(t);
+    const seaCowNear =
+      Math.hypot(allowed.x - world.seaCow.x, allowed.z - world.seaCow.z) < range + world.seaCow.r + 16;
+    seaCow.visible = seaCowNear;
+    if (seaCowNear) seaCow.userData.update(now / 1000, t);
+
+    // Frustum update, chunk streaming, and budgeted WebGL2 render
+    const frustum = renderPipeline.updateFrustum({
+      brushGroup,
+      brushState,
+      bisonModel: bison.model,
+      lane,
+      seaCow,
+      herd,
+      calves,
+      peers: net.peers,
+      eating: player.eating,
+    });
+    const chunkCount = streamChunks(
+      allowed.x,
+      allowed.z,
+      range,
+      renderPipeline.detail,
+      changes,
+      closed,
+      overlayVersion,
+      frustum,
+      player.yaw,
+      player.pitch,
+    );
+    renderPipeline.setChunks(chunkCount);
+    renderPipeline.drawBudgeted();
+
+    scheduleNext();
+  }
+
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  window.cow1 = {
+    backend,
+    get diagnostics() {
+      return renderPipeline.diagnostics();
+    },
+    trail,
+    player,
+    bales,
+    forage,
+    herd,
+    calves,
+    brush: brushState,
+    net,
+    board: () => farm.board,
+    bison,
+    knock,
+    serverNow,
+    world,
+    get storm() {
+      return storm;
+    },
+  };
+  console.info('whim.farm renderer: ' + backend);
+
+  createFrameLoop(frame).start();
+}
+
+boot();

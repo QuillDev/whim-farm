@@ -51,39 +51,6 @@
     <a class="slab dark" href="sim.html" id="play">join the herd</a>
   </div>
 </main>
-<script type="module">
-// spectator: reads the farm's board, never plays
-const ROOM = new URLSearchParams(location.search).get('room') || 'pasture';
-const text = document.getElementById('board-text'), updated = document.getElementById('last-updated'), status = document.getElementById('herd-status');
-if (ROOM !== 'pasture') {
-  const room = document.getElementById('room'), name = document.createElement('b');
-  name.textContent = ROOM; room.append('room ', name); room.hidden = false;
-  for (const id of ['play', 'play-nav']) document.getElementById(id).href = 'sim.html?room=' + encodeURIComponent(ROOM);
-}
-function note(message) {
-  const li = document.createElement('li'); li.className = 'empty'; li.textContent = message; text.replaceChildren(li);
-}
-async function refresh() {
-  try {
-    const r = await fetch('api/board?room=' + encodeURIComponent(ROOM));
-    if (!r.ok) throw new Error(r.status);
-    const d = await r.json();
-    if (d.board.length) text.replaceChildren(...d.board.map(r => {
-      const li = document.createElement('li'), name = document.createElement('span'), pts = document.createElement('b');
-      name.textContent = r.name; pts.textContent = r.pts.toLocaleString();
-      li.append(name, ' ', pts, '\n'); return li;
-    }));
-    else note('no scores yet');
-    status.textContent = d.live ? `herd: ${d.live} online` : 'herd: nobody online right now';
-    status.className = d.live ? 'live' : '';
-    updated.textContent = 'last updated: ' + new Date().toISOString().replace(/\.\d+Z$/, 'Z');
-  } catch (e) {
-    status.textContent = "couldn't reach the farm, trying again";
-    status.className = 'down';
-  }
-}
-refresh();
-setInterval(refresh, 10000);
-</script>
+<script type="module" src="sim/board.mjs"></script>
 </body>
 </html>

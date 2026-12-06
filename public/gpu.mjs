@@ -30,11 +30,11 @@ const LIGHT_UNIFORMS = {
   uSunDir: { value: SUN_DIR },
 };
 
-export async function createRenderer(makeMapRenderer) {
+export function createRenderer() {
   try {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
-    if (!context) throw new Error('no webgl2');
+    if (!context) return null;
     const renderer = new THREE.WebGLRenderer({ canvas, context, antialias: true, powerPreference: 'high-performance' });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -42,7 +42,7 @@ export async function createRenderer(makeMapRenderer) {
     renderer.info.autoReset = false; // reset at the game's render, including hidden-tab ticks
     return { renderer, backend: 'webgl2' };
   } catch {
-    return { renderer: makeMapRenderer(), backend: '2d' };
+    return null;
   }
 }
 

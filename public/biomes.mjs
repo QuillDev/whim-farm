@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { scorched } from './chunk-changes.mjs';
-import { drawGuide, guideMesh, guideName } from './trail-guide.mjs';
+import { guideMesh, guideName } from './trail-guide.mjs';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { BIOMES, CELL, CHUNK, N, WATER, heightY } from './world.mjs';
+import { BIOMES, CELL, CHUNK, N, heightY } from './world.mjs';
 import { instancedLambert, lambertMaterial, terrainMaterial, waterMaterial } from './gpu.mjs';
 
 const styles = {
@@ -98,15 +98,6 @@ function distantLandmark(id) {
   const geo = combineParts(parts);
   parts.forEach(p => { p.geometry.dispose(); p.material.dispose(); });
   return geo;
-}
-
-const ROAD = '#b08a5a';
-// one colour per cell, for the 2D maps
-function cellColour(world, i) {
-  if (world.pool[i]) return WATER.ground;
-  if (world.road[i]) return world.ch[i] < 0 ? '#7a5434' : ROAD;
-  if (!world.walk[i]) return WATER.ground;
-  return BIOMES[world.biome[i]].ground;
 }
 
 // Bake static parts into a single vertex-coloured mesh. Keep animated children separate.
@@ -639,7 +630,7 @@ export function addBiomes(scene, label, world, art, renderer) {
       }
     }
 
-    let grassBuilt = false, grassData = null;
+    let grassBuilt = false, grassData = null, removed = false;
     const siteGroups = new Map();
     const entry = {
       lod,
@@ -665,9 +656,11 @@ export function addBiomes(scene, label, world, art, renderer) {
         syncLod(nextLod);
       },
       remove() {
+        if (removed) return;
+        removed = true;
         scene.remove(group);
         dispose.forEach(fn => fn());
-        freeSlots.push(slotId);
+        if (slotId !== undefined) freeSlots.push(slotId);
         terrainDirty = true;
         if (planks) plankPool.dirty = true;
         if (hasWater) waterDirty = true;
@@ -863,7 +856,7 @@ export function addBiomes(scene, label, world, art, renderer) {
 
 // Steller's sea cow, about 9 m long (public/sea-cow.glb, built by art/sea-cow.py), in a kelp pool.
 // She rides high, her bark-dark back breaking the surface, beating a slow fluke.
-export function makeSeaCow(load, world, art) {
+export function makeSeaCow(world, art) {
   const pool = new THREE.Group(), cow = new THREE.Group(), fronds = [], ripples = [], sc = world.seaCow;
   const waterMat = art?.tex?.water
     ? waterMaterial(art.tex.water, waterTime)
@@ -900,7 +893,7 @@ export function makeSeaCow(load, world, art) {
   }
   pool.add(cow);
   let fluke = null;
-  if (load) new GLTFLoader().load(new URL('./sea-cow.glb', import.meta.url).href, gltf => {
+  new GLTFLoader().load(new URL('./sea-cow.glb', import.meta.url).href, gltf => {
     gltf.scene.traverse(o => {
       if (!o.isMesh) return;
       o.material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
@@ -932,7 +925,7 @@ export function createForage(spot, label, art) {
     const part = (name, color) => {
       const src = fMod.getObjectByName(name);
       if (!src?.geometry) return null;
-      const m = new THREE.Mesh(src.geometry, new THREE.MeshLambertMaterial({
+      const m = new THREE.Mesh(src.geometry, lambertMaterial({
         vertexColors: true, color: color || '#ffffff',
       }));
       m.userData.sharedGeo = true;
@@ -971,74 +964,4 @@ export function createForage(spot, label, art) {
   marker.scale.set(3.2, 1.15, 1); marker.position.y = 2.25; group.add(marker);
   group.userData.zone = spot.zone; group.userData.name = spot.name;
   return group;
-}
-
-// One image per generated chunk, shared by the 2D flat view and the minimap.
-const atlases = new WeakMap();
-function atlasOf(world) {
-  let cv = atlases.get(world);
-  if (cv) return cv;
-  cv = document.createElement('canvas'); cv.width = cv.height = N;
-  const g = cv.getContext('2d'), img = g.createImageData(N, N), c = { r: 0, g: 0, b: 0 };
-  for (let i = 0; i < N * N; i++) {
-    const hex = cellColour(world, i), e = world.ch[i];
-    let s = 1;
-    if (world.walk[i] && !world.road[i]) s = 1.04 - Math.max(0, e) * .22;
-    c.r = parseInt(hex.slice(1, 3), 16) * s; c.g = parseInt(hex.slice(3, 5), 16) * s; c.b = parseInt(hex.slice(5, 7), 16) * s;
-    img.data.set([c.r, c.g, c.b, 255], i * 4);
-  }
-  g.putImageData(img, 0, 0);
-  atlases.set(world, cv);
-  return cv;
-}
-
-// Composite sparse saved damage over the immutable atlas (the generator stays seed-only).
-const damagedMaps = new WeakMap();
-function localMap(ch, changes, closed, world) {
-  const base = atlasOf(ch);
-  if (!changes.burns.length && !closed.size) return base;
-  const cached = damagedMaps.get(ch); if (cached?.closed === closed) return cached.image;
-  const x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK, burns = changes.burns.filter(b => Math.abs(b.x - x0 - CHUNK / 2) <= CHUNK / 2 + b.radius && Math.abs(b.z - z0 - CHUNK / 2) <= CHUNK / 2 + b.radius);
-  const holes = []; for (const key of closed) { const p = world.centre(key); if (p.x >= x0 && p.x < x0 + CHUNK && p.z >= z0 && p.z < z0 + CHUNK) holes.push(p); }
-  if (!burns.length && !holes.length) { damagedMaps.set(ch, { closed, image: base }); return base; }
-  const cv = document.createElement('canvas'); cv.width = cv.height = N; const g = cv.getContext('2d'); g.drawImage(base, 0, 0);
-  for (const b of burns) { g.fillStyle = '#554747'; g.beginPath(); g.arc((b.x - x0) / CELL, (b.z - z0) / CELL, b.radius / CELL, 0, Math.PI * 2); g.fill(); }
-  for (const p of holes) { g.fillStyle = WATER.ground; g.fillRect(Math.floor((p.x - x0) / CELL), Math.floor((p.z - z0) / CELL), 1, 1); }
-  damagedMaps.set(ch, { closed, image: cv }); return cv;
-}
-export function drawTerrain(g, X, Y, k, fences, detail, world, changes, closed) {
-  g.imageSmoothingEnabled = !detail;
-  const chunks = [];
-  const minX = Math.floor(-X(0) / (k * CHUNK)), maxX = Math.floor((g.canvas.width - X(0)) / (k * CHUNK));
-  const minZ = Math.floor(-Y(0) / (k * CHUNK)), maxZ = Math.floor((g.canvas.height - Y(0)) / (k * CHUNK));
-  for (let cz = minZ; cz <= maxZ; cz++) for (let cx = minX; cx <= maxX; cx++) {
-    const ch = world.chunk(cx, cz); chunks.push(ch); g.drawImage(localMap(ch, changes, closed, world), X(cx * CHUNK), Y(cz * CHUNK), CHUNK * k + .5, CHUNK * k + .5);
-    if (detail) for (const p of ch.objects) { g.fillStyle = { woods: '#285b49', ridge: '#7896a9', bog: '#985875', salt: '#faeada' }[p.zone]; g.beginPath(); g.arc(X(p.x), Y(p.z), Math.max(1, p.size * k * .82), 0, Math.PI * 2); g.fill(); }
-  }
-  const sc = world.seaCow;
-  if (detail) {
-    g.fillStyle = '#5b6b2e';
-    for (const p of kelpOf(world)) { g.beginPath(); g.arc(X(p.x), Y(p.z), Math.max(1.5, .25 * k), 0, Math.PI * 2); g.fill(); }
-    g.fillStyle = '#8c8478'; g.fillRect(X(sc.plaque.x - .25), Y(sc.plaque.z - .25), .5 * k, .5 * k);
-    const s = seaCowAt(performance.now() / 1000, world);
-    g.save(); g.translate(X(s.x), Y(s.z)); g.rotate(-s.yaw); g.scale(k, k);
-    g.fillStyle = '#3e3833';
-    for (const side of [-1, 1]) { g.beginPath(); g.ellipse(side * 1.6, 2.4, .35, .7, side * .6, 0, Math.PI * 2); g.fill(); }
-    g.beginPath(); g.moveTo(0, -3.9); g.lineTo(2.2, -5.5); g.lineTo(1.3, -5.4); g.lineTo(0, -4.8);
-    g.lineTo(-1.3, -5.4); g.lineTo(-2.2, -5.5); g.closePath(); g.fill();
-    g.fillStyle = '#4d463f'; g.beginPath(); g.moveTo(0, -4.2);
-    g.bezierCurveTo(1.2, -3.6, 1.8, -1, 1.6, 0); g.bezierCurveTo(1.5, 2, 1, 3, .8, 3.6);
-    g.bezierCurveTo(.6, 4.4, .4, 4.7, 0, 4.7); g.bezierCurveTo(-.4, 4.7, -.6, 4.4, -.8, 3.6);
-    g.bezierCurveTo(-1, 3, -1.5, 2, -1.6, 0); g.bezierCurveTo(-1.8, -1, -1.2, -3.6, 0, -4.2); g.fill();
-    g.restore();
-    g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 3; g.strokeStyle = '#fffdf7'; g.fillStyle = '#2b2a28';
-    g.font = 'bold 15px system-ui, sans-serif';
-    const lx = X(sc.x), ly = Y(sc.z - sc.r) - 10;
-    g.strokeText("steller's sea cow, 1741 to 1768", lx, ly); g.fillText("steller's sea cow, 1741 to 1768", lx, ly);
-    g.font = 'bold 12px system-ui, sans-serif';
-    for (const ch of chunks) for (const s of ch.sites) if (s.guide) drawGuide(g, X, Y, k, s); else if (!s.memorial) { g.strokeText(s.name, X(s.x), Y(s.z) - 8); g.fillText(s.name, X(s.x), Y(s.z) - 8); }
-  }
-  g.lineWidth = detail ? 3 : 1.5; g.strokeStyle = '#825736'; g.beginPath();
-  for (const f of fences) { g.moveTo(X(f.x1), Y(f.z1)); g.lineTo(X(f.x2), Y(f.z2)); }
-  g.stroke();
 }
