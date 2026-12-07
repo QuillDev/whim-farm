@@ -1,6 +1,7 @@
 import { BUFFS, rangeBonus } from './grazing.mjs';
 import { BARN } from './world.mjs';
 
+const rateDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const HEART_PATH =
   '<path d="M12 20.5C5.5 15.6 3 12.3 3 8.8A4.6 4.6 0 0 1 12 7a4.6 4.6 0 0 1 9 1.8c0 3.5-2.5 6.8-9 11.7Z"/>';
 
@@ -104,7 +105,8 @@ export function grazingUI(send, notify) {
       }
       healthBefore = d.health ?? null;
 
-      account.textContent = d.barn ? `barn: ${d.barn.balance} hay · +${d.barn.interestToday} pts today` : '';
+      const rate = d.barn?.sofr;
+      account.textContent = rate ? `barn: ${d.barn.balance.toLocaleString()} hay · SOFR ${rate.percentRate.toFixed(2)}% (${rateDate.format(new Date(rate.effectiveDate))}) · +${d.barn.interestToday} today` : '';
       run = d.grazing ?? null;
       xp.hidden = !run;
       if (run) renderLevel(run);

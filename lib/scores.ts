@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { depositHay, grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing } from './grazing-store.ts';
+import { currentSofr, initSofr } from './sofr.ts';
+import { accrueBarn, grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing } from './grazing-store.ts';
 import { bonus, pick, rangeBonus } from './grazing.mjs';
 import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
@@ -135,6 +136,7 @@ function db(): DatabaseSync {
     d.exec("alter table cows add column chunk_world integer not null default 0; pragma user_version = 3");
   }
   initGrazing(d);
+  initSofr(d);
   g.whimFarmDb = d;
   return d;
 }
@@ -389,11 +391,11 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   if (damage.home) { Object.assign(cow, DOOR, { at: now }); save(cow); }
   s.rev++; storeGrazing(d, cow, s);
   const event = wrongLife ? { home: true, reason: 'death', cause: s.deathCause } : damage;
-  return { cow, s, bison, now, fresh, clamped: clamped || !!event.home, event };
+  return { cow, s, bison, now, sofr: currentSofr(d, now), fresh, clamped: clamped || !!event.home, event };
 }
 type Checked = ReturnType<typeof checkCow>;
-function view({ cow, s, event, now }: Checked) {
-  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), ...snapshot(s, now), ...event };
+function view({ cow, s, event, now, sofr }: Checked) {
+  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), ...snapshot(s, now, sofr), ...event };
 }
 export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown, life?: unknown) {
   return atomic(() => {
@@ -413,7 +415,8 @@ export function graze(sessionId: unknown, seq: unknown, x: unknown, z: unknown, 
       if (!pick(run, id, level)) throw new Refusal(409, 'not a current choice');
     } else if (action === 'bank') {
       if (!atDoor(cow)) throw new Refusal(409, 'return to the barn door');
-      const points = depositHay(s, bonus(run, true), checked.now);
+      const hay = bonus(run, true);
+      const points = hay + accrueBarn(s, checked.now, checked.sofr, hay);
       db().prepare('update scores set pts=pts+? where room=? and name=?').run(points, cow.room, cow.name);
       s.run = null;
     } else throw new Refusal(400, 'unknown grazing action');
@@ -524,10 +527,15 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
     kind,
     now,
   );
+  let interest = 0;
+  if (edible) {
+    grazeOnFood(checked.s, pts, now);
+    interest = accrueBarn(checked.s, now, checked.sofr);
+    storeGrazing(d, cow, checked.s);
+  }
   d.prepare(
     "insert into scores values (?, ?, ?) on conflict do update set pts = pts + excluded.pts",
-  ).run(room, name, pts);
-  if (edible) { grazeOnFood(checked.s, pts, now); storeGrazing(d, cow, checked.s); }
+  ).run(room, name, pts + interest);
   return { ...view(checked), awarded: pts, ...foodOf(now, room, cow), ...(calf ? { calf } : {}) };
 }
 
