@@ -61,6 +61,7 @@ canvas { display: block; }
 .toast em { font-style: normal; color: var(--tag); }
 body:has(#graze-pick[open]) .toast { opacity: 0; }
 #graze-bank { position: fixed; z-index: 2; left: 50%; bottom: calc(var(--prompt) + 52px); transform: translateX(-50%); white-space: nowrap; }
+#graze-account { position: fixed; z-index: 2; left: 50%; bottom: calc(var(--prompt) + 32px); transform: translateX(-50%); font: 600 14px var(--body); text-shadow: var(--on-world); white-space: nowrap; pointer-events: none; }
 #graze-bank[hidden] { display: none; }
 #graze-bank:active { transform: translate(-50%, 3px); }
 #graze-death:not([hidden]) { position: fixed; z-index: 8; inset: 0; display: grid; place-items: center; padding: 24px; background: rgb(24 12 10 / .78); text-align: center; font: 800 clamp(30px, 6vw, 60px)/1.05 var(--display); pointer-events: none; }

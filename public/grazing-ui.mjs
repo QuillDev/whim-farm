@@ -44,13 +44,18 @@ export function grazingUI(send, notify) {
   bank.hidden = true;
   bank.innerHTML = 'bank at the barn <kbd>B</kbd>';
 
+  const account = document.createElement('span');
+  account.id = 'graze-account';
+  account.hidden = true;
+
   const death = document.createElement('div');
   death.id = 'graze-death';
   death.hidden = true;
   death.setAttribute('role', 'status');
 
-  document.body.append(strip, picker, bank, death);
+  document.body.append(strip, picker, bank, account, death);
 
+  let awayFromDoor = true;
   let run = null;
   let healthBefore = null;
   let lastOffer = '';
@@ -99,6 +104,7 @@ export function grazingUI(send, notify) {
       }
       healthBefore = d.health ?? null;
 
+      account.textContent = d.barn ? `barn: ${d.barn.balance} hay · +${d.barn.interestToday} pts today` : '';
       run = d.grazing ?? null;
       xp.hidden = !run;
       if (run) renderLevel(run);
@@ -164,9 +170,11 @@ export function grazingUI(send, notify) {
       } else if (d.reason === 'bank') {
         notify('banked. eat to start again.');
       }
+      account.hidden = !d.barn || awayFromDoor || picker.open || !death.hidden;
     },
     position(x, z) {
-      const awayFromDoor = Math.hypot(x - BARN.x, z - BARN.z - BARN.d / 2) > 4;
+      awayFromDoor = Math.hypot(x - BARN.x, z - BARN.z - BARN.d / 2) > 4;
+      account.hidden = !account.textContent || picker.open || !death.hidden || awayFromDoor;
       bank.hidden = !run || picker.open || !death.hidden || awayFromDoor;
     },
   };
