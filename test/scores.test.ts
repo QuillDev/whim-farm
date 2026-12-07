@@ -14,6 +14,8 @@ const { POST: points } = await import("../app/api/points/route.ts");
 const { GET: board } = await import("../app/api/board/route.ts");
 
 mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 10, 20) });
+// No game test contacts the live rate feed.
+mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
 const tick = (ms: number) => mock.timers.tick(ms);
 
 const post = async (route: (r: Request) => Promise<Response>, body: unknown) => {
@@ -597,30 +599,54 @@ test('taking the same food magnet twice extends reach without multiplying food p
   assert.equal(bonus(run, true), 18);
 });
 
-test('the barn pays whole points on deposit days only, once per threshold up to three', async (t) => {
+test('banked hay earns fractional SOFR on active days, even when the feed is down', async (t) => {
+  mock.timers.setTime(Date.UTC(2027, 0, 4, 18));
   let n = 924; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  let available = true, requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++;
+    if (!available) throw new Error('feed offline');
+    return Response.json({ refRates: [{ type: 'SOFR', percentRate: 7.2, effectiveDate: '2027-01-04' }] });
+  });
   const name = 'saver', room = 'test-barn', c = await cow(name, room);
+  await new Promise(resolve => setImmediate(resolve));
+  const rate = { percentRate: 7.2, effectiveDate: '2027-01-04' };
+  assert.deepEqual((await c.report()).barn.sofr, rate);
   const runtime = globalThis as { whimFarmDb?: import('node:sqlite').DatabaseSync };
   const deposit = async (cargo: number) => {
     assert.equal((await c.eatNearest()).body.awarded, 2);
     await c.travelTo(BARN.x, BARN.z + BARN.d / 2 + 2);
-    // A saved full pannier avoids hundreds of trips to the same bale in the fixture.
+    // Start with a loaded pannier instead of driving hundreds of trips to the same bale.
     runtime.whimFarmDb!.prepare("update grazing set state=json_set(state,'$.run.cargo',?) where room=? and name=?")
       .run(cargo, room, name);
     const request = { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z,
-      action: 'bank', balance: 90000, interest: 99, now: Date.now() + 86400000 };
+      action: 'bank', balance: 90000, percentRate: 100, now: Date.now() + 86400000 };
     const paid = await post(graze, request);
     assert.equal(paid.status, 200);
     assert.equal((await post(graze, request)).status, 409);
-    return [paid.body.pts, paid.body.barn];
+    return paid.body;
   };
-  assert.deepEqual(await deposit(398), [401, { balance: 398, interestToday: 1 }]);
+  const first = await deposit(500); // 500 * 7.2% / 360 = 0.1 per active day
+  assert.equal(first.pts, 502);
+  assert.equal(first.barn.balance, 500);
+  available = false;
   runtime.whimFarmDb!.close(); delete runtime.whimFarmDb;
-  assert.deepEqual(await deposit(2), [406, { balance: 400, interestToday: 2 }]);
-  assert.deepEqual(await deposit(600), [1009, { balance: 1000, interestToday: 3 }]);
   tick(4 * 86400000);
-  assert.deepEqual((await c.report()).barn, { balance: 1000, interestToday: 0 });
-  assert.deepEqual(await boardOf(room), [{ name, pts: 1009 }]);
-  assert.deepEqual(await deposit(2), [1016, { balance: 1002, interestToday: 3 }]);
-  assert.deepEqual(await boardOf(room), [{ name, pts: 1016 }]);
+  assert.deepEqual((await c.report()).barn.sofr, rate);
+  assert.deepEqual(await boardOf(room), [{ name, pts: 502 }]);
+  for (let i = 1; i <= 9; i++) {
+    if (i > 1) tick(86400000);
+    const bite = (await c.eatNearest()).body;
+    assert.equal(bite.barn.interestToday, i === 9 ? 1 : 0);
+    assert.equal(bite.pts, 502 + 2*i + (i === 9 ? 1 : 0));
+  }
+  assert.equal(requests, 10); // one external request per UTC day with traffic, including outages
+  // An established account already over the daily cap doesn't bank the excess for later.
+  runtime.whimFarmDb!.prepare("update grazing set state=json_set(state,'$.barn.balance',25000) where room=? and name=?").run(room, name);
+  tick(86400000);
+  assert.equal((await c.eatNearest()).body.barn.interestToday, 3);
+  const sameDay = await deposit(2);
+  assert.equal(sameDay.pts, 530);
+  assert.equal(sameDay.barn.interestToday, 3);
+  assert.deepEqual(await boardOf(room), [{ name, pts: 530 }]);
 });
