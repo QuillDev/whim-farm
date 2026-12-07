@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing } from './grazing-store.ts';
+import { depositHay, grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing } from './grazing-store.ts';
 import { bonus, pick, rangeBonus } from './grazing.mjs';
 import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
@@ -392,8 +392,8 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   return { cow, s, bison, now, fresh, clamped: clamped || !!event.home, event };
 }
 type Checked = ReturnType<typeof checkCow>;
-function view({ cow, s, event }: Checked) {
-  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), ...snapshot(s), ...event };
+function view({ cow, s, event, now }: Checked) {
+  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), ...snapshot(s, now), ...event };
 }
 export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown, life?: unknown) {
   return atomic(() => {
@@ -413,7 +413,8 @@ export function graze(sessionId: unknown, seq: unknown, x: unknown, z: unknown, 
       if (!pick(run, id, level)) throw new Refusal(409, 'not a current choice');
     } else if (action === 'bank') {
       if (!atDoor(cow)) throw new Refusal(409, 'return to the barn door');
-      db().prepare('update scores set pts=pts+? where room=? and name=?').run(bonus(run, true), cow.room, cow.name);
+      const points = depositHay(s, bonus(run, true), checked.now);
+      db().prepare('update scores set pts=pts+? where room=? and name=?').run(points, cow.room, cow.name);
       s.run = null;
     } else throw new Refusal(400, 'unknown grazing action');
     storeGrazing(db(), cow, s);

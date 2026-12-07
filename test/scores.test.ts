@@ -596,3 +596,31 @@ test('taking the same food magnet twice extends reach without multiplying food p
   }
   assert.equal(bonus(run, true), 18);
 });
+
+test('the barn pays whole points on deposit days only, once per threshold up to three', async (t) => {
+  let n = 924; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  const name = 'saver', room = 'test-barn', c = await cow(name, room);
+  const runtime = globalThis as { whimFarmDb?: import('node:sqlite').DatabaseSync };
+  const deposit = async (cargo: number) => {
+    assert.equal((await c.eatNearest()).body.awarded, 2);
+    await c.travelTo(BARN.x, BARN.z + BARN.d / 2 + 2);
+    // A saved full pannier avoids hundreds of trips to the same bale in the fixture.
+    runtime.whimFarmDb!.prepare("update grazing set state=json_set(state,'$.run.cargo',?) where room=? and name=?")
+      .run(cargo, room, name);
+    const request = { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z,
+      action: 'bank', balance: 90000, interest: 99, now: Date.now() + 86400000 };
+    const paid = await post(graze, request);
+    assert.equal(paid.status, 200);
+    assert.equal((await post(graze, request)).status, 409);
+    return [paid.body.pts, paid.body.barn];
+  };
+  assert.deepEqual(await deposit(398), [401, { balance: 398, interestToday: 1 }]);
+  runtime.whimFarmDb!.close(); delete runtime.whimFarmDb;
+  assert.deepEqual(await deposit(2), [406, { balance: 400, interestToday: 2 }]);
+  assert.deepEqual(await deposit(600), [1009, { balance: 1000, interestToday: 3 }]);
+  tick(4 * 86400000);
+  assert.deepEqual((await c.report()).barn, { balance: 1000, interestToday: 0 });
+  assert.deepEqual(await boardOf(room), [{ name, pts: 1009 }]);
+  assert.deepEqual(await deposit(2), [1016, { balance: 1002, interestToday: 3 }]);
+  assert.deepEqual(await boardOf(room), [{ name, pts: 1016 }]);
+});
