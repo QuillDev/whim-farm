@@ -20,6 +20,7 @@ import { createInput } from './input.mjs';
 import { createLabelTexture, disposeCow } from './labels.mjs';
 import { createMinimap } from './minimap.mjs';
 import { createMultiplayer } from './multiplayer.mjs';
+import { createPerkCues } from './perks.mjs';
 import {
   buildBarn,
   buildCowBrush,
@@ -409,6 +410,7 @@ async function boot() {
       syncCoats(s);
       syncCalves(s.calves);
       grazing.update(s, s.reason === 'death');
+      perks.update(s.grazing);
     },
     onSnapshot(d, { died, sentX, sentZ, shouldReconcilePos }) {
       if (d.home || died) {
@@ -424,6 +426,7 @@ async function boot() {
         player.pos.set(next.x, 0, next.z);
       }
       grazing.update(d, died);
+      perks.update(d.grazing);
       if (d.bison) syncBison(d.bison, d.now);
       syncCoats(d);
       if (d.calves) syncCalves(d.calves);
@@ -432,6 +435,7 @@ async function boot() {
       playing = false;
       cancelEating();
       grazing.update({});
+      perks.update(null);
       input.clear();
       document.exitPointerLock?.();
       overlayEl.classList.remove('hidden');
@@ -449,6 +453,7 @@ async function boot() {
   });
 
   const grazing = grazingUI(body => farm.report('graze', body), toast);
+  const perks = createPerkCues({ scene, camera, snout, toast });
 
   // Moo chorus & cow reactions
   const chorus = [];
@@ -834,6 +839,7 @@ async function boot() {
 
     camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.012);
     snout.position.y = -0.5 + Math.sin(player.bob) * 0.015;
+    perks.tick({ player, forage, now, t });
     // Only a grant seen while playing puffs; the first coat after a join or reload just shows.
     if (myCoat) {
       if (myCoatAt !== null && myCoat.at > myCoatAt && myCoat.until > coatNow()) sparkles.self();
@@ -1291,6 +1297,7 @@ async function boot() {
     net,
     board: () => farm.board,
     bison,
+    perks,
     knock,
     serverNow,
     world,

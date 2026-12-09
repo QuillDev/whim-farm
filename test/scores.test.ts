@@ -585,6 +585,103 @@ test('a taste tour adds cargo for the first bite of each forage kind, not for re
   assert.deepEqual([two.grazing.cargo, two.grazing.tasted], [again.grazing.cargo + two.awarded + 5, 2]);
 });
 
+const setRun = (room: string, name: string, sql: string, ...args: unknown[]) =>
+  (globalThis as { whimFarmDb?: import('node:sqlite').DatabaseSync }).whimFarmDb!
+    .prepare(`update grazing set state=json_set(state,${sql}) where room=? and name=?`).run(...(args as never[]), room, name);
+async function eatZone(c: Awaited<ReturnType<typeof cow>>, zone: string) {
+  await c.report();
+  const p = c.forage.find(f => f.zone === zone)!;
+  await c.travelTo(p.x, p.z);
+  if (p.in) tick(p.in);
+  tick(1300);
+  const r = await c.act('forage', { zone });
+  assert.equal(r.status, 200);
+  return r.body;
+}
+
+test('trail mix pays +10 cargo for three different forage kinds in a row; a repeat restarts it, hay does not', async () => {
+  const room = 'test-mix', c = await cow('mixer', room);
+  await c.eatNearest();
+  setRun(room, 'mixer', "'$.run.buffs.mix',1");
+  await c.report();
+  const [a, b, d] = c.forage.map(f => f.zone);
+  const one = await eatZone(c, a);
+  const repeat = await eatZone(c, a); // starts the recipe over from this bite
+  assert.deepEqual([repeat.grazing.cargo - one.grazing.cargo, repeat.grazing.recipe], [repeat.awarded, [a]]);
+  const two = await eatZone(c, b);
+  const hay = (await c.eatNearest()).body; // hay between ingredients doesn't break the recipe
+  assert.deepEqual(hay.grazing.recipe, [a, b]);
+  const three = await eatZone(c, d);
+  assert.deepEqual([three.grazing.cargo - hay.grazing.cargo, three.grazing.mixes, three.grazing.recipe], [three.awarded + 10, 1, []]);
+  assert.equal(two.grazing.mixes, 0);
+});
+
+test('a barn owl circles the nearest ripe forage patch after every third bite', async () => {
+  const room = 'test-owl', c = await cow('owler', room);
+  await c.eatNearest();
+  setRun(room, 'owler', "'$.run.buffs.owl',1");
+  assert.equal((await c.eatNearest()).body.grazing.owl, null);
+  assert.equal((await c.eatNearest()).body.grazing.owl, null);
+  const third = (await c.eatNearest()).body;
+  const ripe = third.forage.filter((f: { in: number }) => !f.in)
+    .sort((p: Bale, q: Bale) => Math.hypot(p.x-c.x, p.z-c.z) - Math.hypot(q.x-c.x, q.z-c.z))[0];
+  assert.deepEqual(third.grazing.owl, { x: ripe.x, z: ripe.z, zone: ripe.zone });
+});
+
+test('the deck never offers a card past its last useful rank', async () => {
+  const { offers } = await import('../lib/grazing.mjs');
+  const maxed = { nose: 1, owl: 1, gate: 1, stash: 3, clover: 4 };
+  for (let level = 1; level < 200; level++) {
+    const deck = offers(`deck-${level}`, level, maxed);
+    assert.equal(deck.length, 3);
+    for (const id of deck) assert.ok(!(id in maxed), `${id} offered at max rank`);
+  }
+});
+
+async function chargeAt(c: Awaited<ReturnType<typeof cow>>, offset: number, refill: () => void) {
+  const report = async () => (await post(move, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z })).body;
+  let d = await report();
+  const home = bisonAt(d.bison, d.now); await c.travelTo(home.x, home.z); d = await report();
+  for (let i = 0; d.bison.mode !== 'snort' && i < 300; i++) {
+    const p = bisonAt(d.bison, Date.now()), dist = Math.hypot(p.x-d.x,p.z-d.z), step = Math.min(5, Math.max(0, dist-5));
+    tick(1000); c.x = d.x + (p.x-d.x)*step/(dist||1); c.z = d.z + (p.z-d.z)*step/(dist||1); d = await report();
+  }
+  assert.equal(d.bison.mode, 'snort');
+  // hold still through the snort so she aims at this spot, then sidestep as the charge starts
+  refill();
+  const { charge } = d.bison;
+  tick(Math.max(0, charge.t0 + 10 - Date.now()));
+  c.x = d.x - charge.dz * offset; c.z = d.z + charge.dx * offset; await report();
+  tick(Math.ceil(charge.t1 - Date.now()) + 1);
+  return report();
+}
+
+test('squeaky gate: a close dodge makes the next bite pay double base cargo, once; a hit rings nothing', async (t) => {
+  let n = 530; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  const room = 'test-gate', c = await cow('dodger', room);
+  await c.eatNearest();
+  setRun(room, 'dodger', "'$.run.buffs.gate',1");
+  const dodged = await chargeAt(c, 3.5, () => setRun(room, 'dodger', "'$.hp',3,'$.run.hp',3,'$.run.gates',0,'$.run.gate',false"));
+  assert.deepEqual([dodged.health, dodged.grazing.gate, dodged.grazing.gates], [3, true, 1]);
+  const before = dodged.grazing.cargo;
+  const doubled = (await c.eatNearest()).body;
+  assert.deepEqual([doubled.grazing.cargo - before, doubled.grazing.gate], [2 * doubled.awarded, false]);
+  const plain = (await c.eatNearest()).body;
+  assert.equal(plain.grazing.cargo - doubled.grazing.cargo, plain.awarded);
+
+  const farRoom = 'test-gate-far', f = await cow('wide berth', farRoom);
+  await f.eatNearest();
+  setRun(farRoom, 'wide berth', "'$.run.buffs.gate',1");
+  const far = await chargeAt(f, 7, () => setRun(farRoom, 'wide berth', "'$.hp',3,'$.run.hp',3,'$.run.gates',0,'$.run.gate',false"));
+  assert.deepEqual([far.health, far.grazing.gate, far.grazing.gates], [3, false, 0]); // 7m is no close shave
+
+  const hitRoom = 'test-gate-hit', h = await cow('rammed', hitRoom);
+  await h.eatNearest();
+  setRun(hitRoom, 'rammed', "'$.run.buffs.gate',1");
+  const rammed = await chargeAt(h, 0, () => setRun(hitRoom, 'rammed', "'$.hp',3,'$.run.hp',3,'$.run.gates',0,'$.run.gate',false"));
+  assert.deepEqual([rammed.health, rammed.grazing.gate, rammed.grazing.gates], [1, false, 0]);
+});
+
 test('active disasters take hearts on exposure; death returns only this cow to the barn and keeps paid points', async (t) => {
   let n = 924; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
   const room = 'test-hazard-hearts', c = await cow('storm rider', room), other = await cow('quiet cow', room);
@@ -639,7 +736,7 @@ test('active disasters take hearts on exposure; death returns only this cow to t
 
 test('taking the same food magnet twice extends reach without multiplying food points', async () => {
   const { begin, feed, need, pick, rangeBonus, bonus } = await import('../lib/grazing.mjs');
-  const run = begin('grazing-6', Date.now()); // this picker offers the magnet at both levels
+  const run = begin('grazing-5', Date.now()); // this picker offers the magnet at both levels
   for (const level of [1, 2]) {
     const before = rangeBonus(run);
     while (run.xp < need(level)) feed(run, 2);

@@ -587,6 +587,14 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
       checked.s.lastBiteDay = Math.max(previous, day);
     }
     grazeOnFood(checked.s, pts, now, taste);
+    const run = checked.s.run!;
+    if (run.owlCall) {
+      // The owl circles the nearest patch that is ripe right now; it stays with her if none is.
+      const { forage } = foodOf(now, room, cow, checked.weather);
+      const ripe = forage.filter(f => !f.in).sort((a, b) => Math.hypot(a.x-cow.x, a.z-cow.z) - Math.hypot(b.x-cow.x, b.z-cow.z))[0];
+      run.owl = ripe ? { x: ripe.x, z: ripe.z, zone: ripe.zone } : null;
+      run.owlCall = false;
+    }
     storeGrazing(d, cow, checked.s);
   }
   stmt(d,

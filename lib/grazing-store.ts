@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { stmt } from './stmt.ts';
 import { at, type Seg } from './bison.ts';
-import { applyHit, begin, feed, MAX_HP, need, offers, stashed } from './grazing.mjs';
+import { applyHit, begin, feed, GATE_RANGE, MAX_HP, need, offers, stashed } from './grazing.mjs';
 
 type Spot = { x: number; z: number };
 type Identity = { room: string; name: string };
@@ -33,7 +33,9 @@ export function snapshot(s: State) {
   const r = s.run;
   return { health: s.hp, maxHealth: MAX_HP, life: s.life, deathCause: s.deathCause,
     grazing: r && { level: r.level, xp: r.xp, need: need(r.level), buffs: r.buffs, cargo: r.cargo,
-      hitsTaken: r.hitsTaken, tasted: r.tasted?.length ?? 0, offer: r.xp >= need(r.level) ? offers(r.seed, r.level) : [] } };
+      hitsTaken: r.hitsTaken, tasted: r.tasted?.length ?? 0, ate: r.ate ?? [], recipe: r.recipe ?? [], mixes: r.mixes ?? 0,
+      owl: r.owl ?? null, gate: !!r.gate, gates: r.gates ?? 0,
+      offer: r.xp >= need(r.level) ? offers(r.seed, r.level, r.buffs) : [] } };
 }
 export function rememberCharge(db: DatabaseSync, room: string, charge: Seg) {
   stmt(db, 'delete from bison_charges where room=? and t0<?').run(room, charge.t0 - 60_000);
@@ -42,21 +44,21 @@ export function rememberCharge(db: DatabaseSync, room: string, charge: Seg) {
 
 // Check closest approach of the two moving bodies within the charge's lifetime. A
 // delayed report cannot move the cow for more than its saved five seconds of travel.
-function contact(charge: Seg, a: Spot, b: Spot, from: number, now: number) {
+function closest(charge: Seg, a: Spot, b: Spot, from: number, now: number) {
   const walkStart = Math.max(from, now - 5000);
   function delta(t: number) {
     const k = now > walkStart ? Math.max(0, (t - walkStart) / (now - walkStart)) : 1, p = at(charge, t);
     return { x: a.x + (b.x - a.x) * k - p.x, z: a.z + (b.z - a.z) * k - p.z };
   }
   const lo = Math.max(from, charge.t0), hi = Math.min(now, charge.t1);
-  if (lo > hi || charge.t1 <= charge.t0) return false;
-  function overlaps(t: number, end: number) {
+  if (lo > hi || charge.t1 <= charge.t0) return Infinity;
+  function gap(t: number, end: number) {
     const p = delta(t), q = delta(end), dx = q.x-p.x, dz = q.z-p.z;
     const k = Math.min(1, Math.max(0, -(p.x*dx + p.z*dz) / (dx*dx + dz*dz || 1)));
-    return Math.hypot(p.x + k*dx, p.z + k*dz) < 2.4;
+    return Math.hypot(p.x + k*dx, p.z + k*dz);
   }
   const split = Math.max(lo, Math.min(walkStart, hi));
-  return overlaps(lo, split) || overlaps(split, hi);
+  return Math.min(gap(lo, split), gap(split, hi));
 }
 type Exposure = { slot: number; kind: string; starts: number; until: number };
 export function settleDamage(db: DatabaseSync, room: string, s: State, a: Spot, b: Spot, now: number,
@@ -72,7 +74,13 @@ export function settleDamage(db: DatabaseSync, room: string, s: State, a: Spot, 
       .all(room, s.lastCharge, Math.max(s.checked, now - 60_000) - 2500, now);
     for (const row of charges) {
       const c = JSON.parse(String(row.seg)) as Seg;
-      if (contact(c, a, b, s.checked, now)) { s.lastCharge = c.t0; hit(2, 'BISON1'); if (!s.hp) break; }
+      const d = closest(c, a, b, s.checked, now), run = s.run;
+      if (d < 2.4) { s.lastCharge = c.t0; hit(2, 'BISON1'); if (!s.hp) break; continue; }
+      // Squeaky gate: a charge that ends without touching her, having passed close, rings the bell once.
+      if (!run?.buffs.gate || run.dodged === c.t0) continue;
+      if (run.near?.t0 !== c.t0) run.near = { t0: c.t0, d: Infinity };
+      run.near.d = Math.min(run.near.d, d);
+      if (c.t1 <= now && run.near.d < GATE_RANGE) { run.gate = true; run.gates = (run.gates || 0) + 1; run.dodged = c.t0; }
     }
   }
   // Continuous exposure: first two pulses six seconds apart, then every four.

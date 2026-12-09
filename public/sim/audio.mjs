@@ -187,3 +187,55 @@ export function playBrush() {
     // Ignore audio failures.
   }
 }
+
+// Squeaky gate: a bright two-strike cowbell.
+export function playBell(volume = 0.25) {
+  try {
+    const ctx = getContext();
+    const t = ctx.currentTime;
+    for (const [offset, freq] of [[0, 880], [0.18, 1175]]) {
+      for (const ratio of [1, 2.76]) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.value = freq * ratio;
+        gain.gain.setValueAtTime(0.0001, t + offset);
+        gain.gain.exponentialRampToValueAtTime(volume / ratio, t + offset + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + offset + 0.7);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t + offset);
+        osc.stop(t + offset + 0.72);
+      }
+    }
+  } catch {
+    // Ignore audio failures.
+  }
+}
+
+// Nose for trouble: three short sniffs.
+export function playSniff(volume = 0.18) {
+  try {
+    const ctx = getContext();
+    const t = ctx.currentTime;
+    for (let i = 0; i < 3; i++) {
+      const dur = 0.12;
+      const buf = ctx.createBuffer(1, ctx.sampleRate * dur, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let j = 0; j < data.length; j++) data[j] = (Math.random() * 2 - 1) * Math.sin((Math.PI * j) / data.length);
+      const src = ctx.createBufferSource();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      src.buffer = buf;
+      filter.type = 'bandpass';
+      filter.frequency.value = 2400;
+      gain.gain.value = volume;
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(t + i * 0.16);
+    }
+  } catch {
+    // Ignore audio failures.
+  }
+}
