@@ -103,16 +103,16 @@ function neckerchief(THREE, like) {
   const band = new THREE.TorusGeometry(0.4, 0.08, 6, 18);
   band.scale(1.05, 0.9, 1);
   band.rotateX(Math.PI / 2 - 0.85);
-  band.translate(0, 1.38, 1.01);
+  band.translate(0, 1.22, 0.97);
   parts.push([band, red]);
   const flap = new THREE.ConeGeometry(0.36, 0.5, 3, 1);
   flap.rotateZ(Math.PI);
   flap.scale(1, 1, 0.3);
   flap.rotateX(-0.25);
-  flap.translate(0, 1.04, 1.22);
+  flap.translate(0, 0.88, 1.18);
   parts.push([flap, knot.clone().lerp(red, 0.5)]);
   const tie = new THREE.SphereGeometry(0.11, 8, 6);
-  tie.translate(0, 1.28, 1.24);
+  tie.translate(0, 1.12, 1.20);
   parts.push([tie, knot]);
 
   return parts.map(([g, ink]) => {
