@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { combineParts } from '../biomes.mjs';
 import { lambertMaterial } from '../gpu.mjs';
 import { FENCE } from '../world.mjs';
-import { buildRig, cowLayout, cuteCowMaterial, firstGeometry, newAnim, rigOf, tickCow } from './cow-skins.mjs';
+import { buildRig, cowLayout, cuteCowBodyMaterial, cuteCowMaterial, firstGeometry, newAnim, rigOf, tickCow } from './cow-skins.mjs';
 import { createLabelTexture } from './labels.mjs';
 
 export const BISON_R = 1.6;
@@ -133,7 +133,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     const cow = new THREE.Group();
     const ownedGeometries = [];
     const plain = oldSkin(ownedGeometries);
-    const fluffy = cuteLayout ? buildRig(cuteLayout, l => new THREE.Mesh(l.geometry, cuteMat), { calf }) : null;
+    const fluffy = cuteLayout ? buildRig(cuteLayout, l => new THREE.Mesh(l.geometry, cuteCowBodyMaterial(l.map)), { calf }) : null;
     if (fluffy) fluffy.far = farMesh(cuteFarGeo, cuteMat);
     for (const s of [plain, fluffy]) {
       if (!s) continue;
@@ -183,8 +183,8 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   const herdMat = cuteLayout ? cuteMat : cowPaint;
   const herdFarGeo = cuteLayout ? cuteFarGeo : oldFarGeo;
 
-  function herdBatch(geometry) {
-    const inst = new THREE.InstancedMesh(geometry, herdMat, 5);
+  function herdBatch(geometry, material = herdMat) {
+    const inst = new THREE.InstancedMesh(geometry, material, 5);
     inst.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), FENCE * 1.5);
     inst.matrixAutoUpdate = false;
     inst.updateMatrix();
@@ -211,7 +211,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   }
 
   if (herdLayout) {
-    for (const l of herdLayout) herdNear.push(herdBatch(l.geometry));
+    for (const l of herdLayout) herdNear.push(herdBatch(l.geometry, cuteLayout ? cuteCowBodyMaterial(l.map) : herdMat));
     if (herdFarGeo) herdFar = herdBatch(herdFarGeo);
     for (let i = 2; i <= 6; i++) {
       const c = new THREE.Group();

@@ -9,7 +9,7 @@ const ON_HEAD = new Set(['eyes', 'earL', 'earR']);
 const VISIT_S = 2.2;
 const BOUNCE_S = 0.55;
 
-export { cuteCowMaterial } from './cow-material.mjs';
+export { cuteCowBodyMaterial, cuteCowMaterial } from './cow-material.mjs';
 
 // Part list of a flat cow GLB. Eyes and ears are authored at cow-local pivots, so they are moved under the head.
 export function cowLayout(template) {
@@ -24,6 +24,7 @@ export function cowLayout(template) {
     return {
       name: o.name,
       geometry: o.geometry,
+      map: o.name === 'body' ? o.material?.map || null : null,
       position: onHead ? o.position.clone().sub(head.position) : o.position.clone(),
       rotation: o.rotation.clone(),
       scale: o.scale.clone(),

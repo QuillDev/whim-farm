@@ -27,3 +27,16 @@ export function cuteCowMaterial() {
   coat = new THREE.MeshMatcapMaterial({ matcap, vertexColors: true });
   return coat;
 }
+
+// The near body paints its coat from the GLB's own texture (curved patch mask); everything else keeps the shared coat.
+const bodies = new Map();
+export function cuteCowBodyMaterial(map) {
+  if (!map) return cuteCowMaterial();
+  let body = bodies.get(map);
+  if (!body) {
+    body = cuteCowMaterial().clone();
+    body.map = map;
+    bodies.set(map, body);
+  }
+  return body;
+}
