@@ -161,16 +161,27 @@ def join(parts, name):
     o.name = o.data.name = name
     return o
 
+def grow_head(obj):
+    # scale a head part (built at sculpt size) about the neck pivot, keeping its own pivot on the same spot
+    piv = obj.location.copy()
+    world = [piv + v.co for v in obj.data.vertices]   # parts are only translated (matrix_world may be stale)
+    new_piv = HEAD_PIVOT + (piv - HEAD_PIVOT) * HEAD_SCALE
+    for v, w in zip(obj.data.vertices, world):
+        v.co = HEAD_PIVOT + (w - HEAD_PIVOT) * HEAD_SCALE - new_piv
+    obj.location = new_piv
+    return obj
+
 def set_origin(obj, pivot):
     obj.data.transform(Matrix.Translation(-pivot))
     obj.location = pivot
 
 # ---------- shape (world space, Blender coords) ----------
-BODY_C, BODY_R = Vector((0.0, 0.04, 1.18)), (0.92, 0.90, 0.87)   # round barrel: tall about as it is wide
-BELLY_C, BELLY_R = Vector((0.0, 0.06, 0.62)), (0.84, 0.80, 0.32)   # sag that hangs near the hooves
-LEGS = [(-0.47, -0.44), (0.47, -0.44), (-0.47, 0.50), (0.47, 0.50)]
-HEAD_PIVOT = Vector((0.0, -0.84, 1.64))   # neck: head nods/turns around here
-TAIL_PIVOT = Vector((0.0, 0.92, 1.48))
+BODY_C, BODY_R = Vector((0.0, 0.04, 1.04)), (0.92, 1.04, 0.72)   # long round barrel, about 1.4x as long as tall
+BELLY_C, BELLY_R = Vector((0.0, 0.06, 0.62)), (0.84, 0.92, 0.32)   # sag that hangs near the hooves
+LEGS = [(-0.47, -0.52), (0.47, -0.52), (-0.47, 0.58), (0.47, 0.58)]
+HEAD_PIVOT = Vector((0.0, -1.02, 1.22))
+HEAD_SCALE = 1.32   # big chibi head: skull+muzzle about as tall as the barrel   # neck: head nods/turns around here
+TAIL_PIVOT = Vector((0.0, 1.06, 1.36))
 # Head sculpt, relative to HEAD_PIVOT
 SKULL_C, SKULL_R = Vector((0.0, -0.27, 0.20)), (0.52, 0.46, 0.48)
 MUZZLE_C, MUZZLE_R = Vector((0.0, -0.60, -0.12)), (0.50, 0.30, 0.31)
@@ -239,11 +250,12 @@ def signed_dist(loop, q):
 PATCHES = [(spline_loop(FLANK_R), 'side', 1), (spline_loop(HIP_L), 'side', -1), (spline_loop(SADDLE), 'top', 0)]
 
 # patch outlines were drawn on the v6 barrel (belly 0.34, back 1.50); map the taller barrel back onto it
-PATCH_Z = (0.30, 2.05, 0.34, 1.50)
+PATCH_Z = (0.30, 1.76, 0.34, 1.50)
+PATCH_Y = 0.90 / 1.04
 
 def spot_field(co):
     z0, z1, p0, p1 = PATCH_Z
-    co = Vector((co.x, co.y, p0 + (co.z - z0) * (p1 - p0) / (z1 - z0)))
+    co = Vector((co.x, co.y * PATCH_Y, p0 + (co.z - z0) * (p1 - p0) / (z1 - z0)))
     best = 9.0
     for loop, view, side in PATCHES:
         if view == 'side':
@@ -465,9 +477,9 @@ body = budget(build_body(0.05), 1000)
 refine_border(body, coat_signed)
 contour_cut(body, coat_signed); contour_cut(body, hoof_signed)
 paint_regions(body, coat_region)
-head = build_head(0.04, 700)
-eyes = build_eyes()
-earL, earR = build_ear(1), build_ear(-1)
+head = grow_head(build_head(0.04, 700))
+eyes = grow_head(build_eyes())
+earL, earR = grow_head(build_ear(1)), grow_head(build_ear(-1))
 tail = build_tail()
 near = [body, head, eyes, earL, earR, tail]
 for o in near:
@@ -479,9 +491,10 @@ export(out_near, near)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 fb = budget(build_body(0.08), 190); paint(fb, coat)
 fh = budget(build_head_shell(0.07), 110); paint(fh, head_col)
-fparts = [fb, fh, build_eyes(detail=False), build_ear(1, False), build_ear(-1, False), build_tail(False)]
+fparts = [fb, grow_head(fh), grow_head(build_eyes(detail=False)), grow_head(build_ear(1, False)),
+          grow_head(build_ear(-1, False)), build_tail(False)]
 for o in horns(seg=4, tip=False):
-    paint(o, lambda co, n: HORN); fparts.append(o)
+    paint(o, lambda co, n: HORN); fparts.append(grow_head(o))
 bpy.ops.object.select_all(action='DESELECT')
 for o in fparts:
     o.select_set(True)
