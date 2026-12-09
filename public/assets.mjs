@@ -26,8 +26,8 @@ export async function loadArtAssets() {
   const gl = new GLTFLoader();
   const [
     grass, road, forest, sand, rock, bog, water,
-    woodBarn, roofShingles, woodFence, hay, cowFur, bisonFur, pineFoliage,
-    cow, guide, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
+    woodBarn, roofShingles, woodFence, hay, cowFur, bisonFur,
+    cow, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
     cuteCow, cuteCowFar, oldCowFar, cuteSnout,
   ] = await Promise.all([
     loadTex(tl, './textures/grass.webp', 2),
@@ -43,9 +43,7 @@ export async function loadArtAssets() {
     loadTex(tl, './textures/hay.webp'),
     loadTex(tl, './textures/cow-fur.webp'),
     loadTex(tl, './textures/bison-fur.webp'),
-    loadTex(tl, './textures/pine-foliage.webp'),
     loadGlb(gl, './models/cow.glb'),
-    loadGlb(gl, './models/guide.glb'),
     loadGlb(gl, './models/bison.glb'),
     loadGlb(gl, './models/barn.glb'),
     loadGlb(gl, './models/hay-bale.glb'),
@@ -59,8 +57,9 @@ export async function loadArtAssets() {
     loadGlb(gl, './models/old-cow-far.glb'),
     loadGlb(gl, './models/cute-snout.glb'),
   ]);
+  const guide = cuteCowFar ? null : await loadGlb(gl, './models/guide.glb');
   return {
-    tex: { grass, road, forest, sand, rock, bog, water, woodBarn, roofShingles, woodFence, hay, cowFur, bisonFur, pineFoliage },
+    tex: { grass, road, forest, sand, rock, bog, water, woodBarn, roofShingles, woodFence, hay, cowFur, bisonFur },
     models: {
       cow, guide, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
       cuteCow, cuteCowFar, oldCowFar, cuteSnout,

@@ -921,16 +921,23 @@ export function makeSeaCow(world, art) {
   }
   pool.add(cow);
   let fluke = null;
-  new GLTFLoader().load(new URL('./sea-cow.glb', import.meta.url).href, gltf => {
-    gltf.scene.traverse(o => {
-      if (!o.isMesh) return;
-      o.material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-      o.castShadow = true;
+  let seaCowLoading = false;
+  function loadSeaCow() {
+    if (seaCowLoading) return;
+    seaCowLoading = true;
+    new GLTFLoader().load(new URL('./sea-cow.glb', import.meta.url).href, gltf => {
+      gltf.scene.traverse(o => {
+        if (!o.isMesh) return;
+        o.material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+        o.castShadow = true;
+      });
+      fluke = gltf.scene.getObjectByName('fluke');
+      cow.add(gltf.scene);
+      cow.updateMatrixWorld(true);
     });
-    fluke = gltf.scene.getObjectByName('fluke');
-    cow.add(gltf.scene);
-  });
+  }
   pool.userData.update = (now, t) => {
+    loadSeaCow();
     const s = seaCowAt(now, world);
     cow.position.set(s.x, .4 + Math.sin(t * .45) * .15, s.z);
     cow.rotation.set(-.06 + Math.sin(t * .9 + 1) * .03, s.yaw, Math.sin(t * .3) * .08);

@@ -14,6 +14,7 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐄</text></svg>">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="farm.css">
 <link rel="stylesheet" href="sim-ui.css">
 <script>
@@ -21,7 +22,7 @@
   const native = new URLSearchParams(location.search).get('renderer') === 'webgpu';
   const three = 'https://cdn.jsdelivr.net/npm/three@0.184.0/';
   const imports = {
-    three: three + (native ? 'build/three.webgpu.min.js' : 'build/three.module.js'),
+    three: three + (native ? 'build/three.webgpu.min.js' : 'build/three.module.min.js'),
     'three/addons/': three + 'examples/jsm/'
   };
   if (native) imports['./gpu.mjs'] = './gpu-webgpu.mjs';
