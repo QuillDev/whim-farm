@@ -141,7 +141,7 @@ async function boot() {
   camera.rotation.order = 'YXZ';
   scene.add(camera);
 
-  const gradient = skyGradient(skyColor);
+  const gradient = skyGradient(skyColor, world.seed);
   const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 8), gradient.material);
   sky.renderOrder = 999;
   sky.frustumCulled = false;
@@ -177,7 +177,7 @@ async function boot() {
   const streamChunks = addBiomes(scene, createLabelTexture, world, art, renderer);
   const seaCow = makeSeaCow(world, art);
   scene.add(seaCow);
-  buildClouds(scene);
+  buildClouds(scene, gradient.bottom);
   const snout = buildSnout(art, camera);
 
   const renderPipeline = createRenderPipeline({
@@ -701,7 +701,7 @@ async function boot() {
       if (zoneNameEl.textContent !== caption) zoneNameEl.textContent = caption;
     }
 
-    sand = updateWeather(storm, player.pos.x, player.pos.z, serverNow() / 1000, range);
+    sand = updateWeather(storm, player.pos.x, player.pos.z, serverNow() / 1000, range, rawDt);
 
     const frameX = player.pos.x;
     const frameZ = player.pos.z;

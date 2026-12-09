@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { inStorm } from './storms.mjs';
 import { FENCE } from './world.mjs';
+import { RIDGE_HAZE } from './horizon.mjs';
 
 export function paintWeather(g, X, Y, k, world, event) {
   if (!event) return;
@@ -38,44 +39,51 @@ export function weatherScene(scene, gradient, world) {
   motes.visible = false;
   scene.add(motes);
 
-  let lastSlot = -1;
-  let lastX = NaN;
-  let lastZ = NaN;
-  let lastStage = '';
-  let lastLocal = null;
-  let lastRange = -1;
+  // The strip foot and the fully fogged terrain must meet at the same display color.
+  gradient.haze.value = scene.fog.color;
+  const top = new THREE.Color(), bottom = new THREE.Color(), haze = new THREE.Color();
+  let lastStage, lastTint, lastBlowing, lastRange;
+  let remaining = 0, near = 0, far = 0;
 
-  return (event, x, z, t, range) => {
+  return (event, x, z, t, range, dt) => {
     const local = inStorm(world, event, x, z);
     const blowing = local && event?.stage === 'active';
     const sand = blowing && event.kind === 'sandstorm';
-    const slot = event ? event.slot : -1;
-    const ex = event ? event.x : 0;
-    const ez = event ? event.z : 0;
-    const stage = event ? event.stage : '';
-
-    if (
-      slot !== lastSlot ||
-      ex !== lastX ||
-      ez !== lastZ ||
-      stage !== lastStage ||
-      local !== lastLocal ||
-      range !== lastRange
-    ) {
-      lastSlot = slot;
-      lastX = ex;
-      lastZ = ez;
+    const stage = event?.stage;
+    const tint = event?.tint;
+    const cap = range * 0.91;
+    if (stage !== lastStage || tint !== lastTint || blowing !== lastBlowing || range !== lastRange) {
+      const first = lastRange === undefined;
       lastStage = stage;
-      lastLocal = local;
+      lastTint = tint;
+      lastBlowing = blowing;
       lastRange = range;
+      top.set(stage === 'warning' || blowing ? tint : '#5fa8f0');
+      bottom.set(blowing ? tint : '#bfe3ff');
+      haze.set(blowing ? tint : RIDGE_HAZE);
+      far = Math.min(cap, sand ? 20 : blowing ? 58 : Infinity);
+      near = blowing ? 3 : Math.min(55, cap * 0.67);
+      if (event) motes.material.color.set(tint);
+      remaining = first ? 0 : 0.85;
+      if (first) {
+        gradient.top.value.copy(top);
+        gradient.bottom.value.copy(bottom);
+        scene.fog.color.copy(haze);
+        gradient.storm.value = Number(blowing);
+        scene.fog.near = near;
+        scene.fog.far = far;
+      }
+    }
 
-      const haze = event?.stage === 'warning' || blowing;
-      gradient.top.value.set(haze ? event.tint : '#5fa8f0');
-      gradient.bottom.value.set(blowing ? event.tint : '#bfe3ff');
-      scene.fog.color.set(blowing ? event.tint : '#bfe3ff');
-      scene.fog.far = Math.min(range * 1.05, sand ? 20 : blowing ? 58 : Infinity);
-      scene.fog.near = blowing ? 3 : scene.fog.far * 0.58;
-      if (event) motes.material.color.set(event.tint);
+    if (remaining > 0) {
+      const step = Math.min(1, dt / remaining);
+      gradient.top.value.lerp(top, step);
+      gradient.bottom.value.lerp(bottom, step);
+      scene.fog.color.lerp(haze, step);
+      gradient.storm.value += (Number(blowing) - gradient.storm.value) * step;
+      scene.fog.far = Math.min(cap, scene.fog.far + (far - scene.fog.far) * step);
+      scene.fog.near = Math.min(scene.fog.far - 1, scene.fog.near + (near - scene.fog.near) * step);
+      remaining = Math.max(0, remaining - dt);
     }
 
     motes.visible =

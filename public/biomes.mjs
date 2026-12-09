@@ -115,7 +115,7 @@ export function combineParts(parts) {
 // Build a lush 3-blade crossed grass clump geometry with root-to-tip vertex colour gradient.
 function makeGrassTuftGeo() {
   const pos = [], norm = [], col = [], idx = [];
-  const rootC = new THREE.Color('#397438'), midC = new THREE.Color('#5ea348'), tipC = new THREE.Color('#92cc5b');
+  const rootC = new THREE.Color('#586a37'), midC = new THREE.Color('#839446'), tipC = new THREE.Color('#bec369');
   const blades = [
     { a: 0.0,  h: 0.44, w: 0.09, lean: 0.14 },
     { a: 2.1,  h: 0.36, w: 0.08, lean: 0.12 },
@@ -168,8 +168,8 @@ function sampleNbY(nb, cx, cz, gx, gz) {
 
 // Padded (N+2)x(N+2) biome tint + splat weight textures so linear filtering crosses chunk borders seamlessly.
 const TINT_BY_BIOME = [
-  [244, 255, 228], // 0 pasture: fresh sunlit green
-  [255, 249, 206], // 1 meadow: warm golden clover meadow
+  [255, 219, 168], // 0 pasture: sun-warmed grass
+  [255, 232, 184], // 1 meadow: warm golden clover meadow
   [234, 246, 232], // 2 woods: cool forest emerald
   [238, 224, 246], // 3 bog: misty plum-sage
   [250, 238, 224], // 4 salt: pale warm mineral salt

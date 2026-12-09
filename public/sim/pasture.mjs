@@ -461,7 +461,7 @@ export function buildCowBrush(art, pastureGroup) {
   return { group, roll, state };
 }
 
-export function buildClouds(scene) {
+export function buildClouds(scene, skyBottom) {
   const puffGeo = new THREE.IcosahedronGeometry(1, 1);
   const pos = puffGeo.attributes.position;
   const cols = new Float32Array(pos.count * 3);
@@ -507,7 +507,7 @@ export function buildClouds(scene) {
   cloudGeo.instanceCount = count;
   cloudGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 60, 0), 300);
 
-  const cloudMesh = new THREE.Mesh(cloudGeo, cloudMaterial(waterTime));
+  const cloudMesh = new THREE.Mesh(cloudGeo, cloudMaterial(waterTime, skyBottom));
   cloudMesh.frustumCulled = false;
   cloudMesh.matrixAutoUpdate = false;
   cloudMesh.updateMatrix();
