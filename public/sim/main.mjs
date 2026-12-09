@@ -18,7 +18,6 @@ import { playBonk, playBrush, playCrunch, playMoo, playSnort, resumeAudio } from
 import { cleanName, escapeHtml } from './format.mjs';
 import { createInput } from './input.mjs';
 import { createLabelTexture, disposeCow } from './labels.mjs';
-import { LEASE_MONTHS, MONTHLY_PAYMENT, formatUsd, leaseLiability } from './lease.mjs';
 import { createMinimap } from './minimap.mjs';
 import { createMultiplayer } from './multiplayer.mjs';
 import {
@@ -358,20 +357,15 @@ async function boot() {
 
   // HUD & leaderboard rendering
   function renderHud() {
-    const paid = Math.min(hayCount, LEASE_MONTHS);
     const pts = farm.myPts().toLocaleString();
     const ptsClass = pts.length > 5 ? ' class="long"' : pts.length > 3 ? ' class="mid"' : '';
     const newestCalf = calves.size ? [...calves.keys()][0] : '';
     hudEl.innerHTML =
       `<div class="tag"><small>${escapeHtml(myName || 'cow1')}</small><b${ptsClass}>${pts}</b><i>points</i></div>` +
       '<div class="side">' +
-      `<div>lease liability <b>${formatUsd(leaseLiability(hayCount))}</b></div>` +
-      (paid >= LEASE_MONTHS
-        ? '<div>lease paid off. still leased somehow.</div>'
-        : `<div>${paid} of ${LEASE_MONTHS} hay payments made</div>`) +
       `<div>hay eaten <b>${hayCount.toLocaleString()}</b> · brushed <b>${brushedCount.toLocaleString()}</b></div>` +
       (trailText ? `<div>${escapeHtml(trailText)}</div>` : '') +
-      (newestCalf ? `<div>${escapeHtml(newestCalf)}: lessor's calf, $0.00 booked</div>` : '') +
+      (newestCalf ? `<div>newest calf <b>${escapeHtml(newestCalf)}</b></div>` : '') +
       (performance.now() < freshUntil ? '<div class="fresh">✨ freshly brushed</div>' : '') +
       '</div>';
   }
@@ -793,10 +787,7 @@ async function boot() {
         if (b.userData.zone) {
           farm.award('forage', b.userData.name, { zone: b.userData.zone });
         } else {
-          const msg =
-            (hayCount + 1) % 10 === 0
-              ? hayCount + 1 + ' bales!'
-              : 'nom. ' + formatUsd(MONTHLY_PAYMENT) + ' hay payment made.';
+          const msg = (hayCount + 1) % 10 === 0 ? hayCount + 1 + ' bales!' : 'nom.';
           farm.award('hay', msg, { bale: bales.indexOf(b) }).then(d => {
             if (d?.awarded) {
               hayCount++;
@@ -1232,7 +1223,7 @@ async function boot() {
         farm.award('herd', 'herd up at the brush!').then(d => {
           if (d?.calf) {
             syncCalves([d.calf, ...calfList]);
-            toast(`${d.calf.name} is born. leased dam, so the lessor owns her.`, 4000);
+            toast(`${d.calf.name} is born to ${d.calf.dam}!`, 4000);
           }
         });
       }

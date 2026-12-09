@@ -64,13 +64,7 @@
   .acts p b { font: 800 26px/1 var(--display); margin-right: 4px; }
   .hay-pile { flex-basis: 100%; min-height: 1.3em; font-size: 20px; letter-spacing: 1px; word-break: break-all; }
 
-  .lease { max-width: 760px; margin: 0 auto; padding: 64px 20px 80px; }
-  .lease h2 { margin: 0 0 10px; font: 800 44px/1 var(--display); }
-  .lease p { margin: 0 0 22px; max-width: 60ch; font-size: 17px; line-height: 1.5; }
-  table { width: 100%; border-collapse: collapse; font-size: 18px; font-variant-numeric: tabular-nums; }
-  td { padding: 12px 10px; border-top: 2px solid var(--ink); }
-  td.n { text-align: right; white-space: nowrap; font: 800 24px var(--display); }
-  tr.total td { background: var(--tag); font-weight: 700; }
+  .foot { max-width: 760px; margin: 0 auto; padding: 24px 20px 60px; }
   footer { margin-top: 40px; font-size: 14px; }
   @media (max-width: 760px) {
     .hero, .ground .in { grid-template-columns: minmax(0, 1fr); }
@@ -79,10 +73,6 @@
     .hero { margin-bottom: -62px; }
     .ground { padding-top: 78px; }
     .acts { justify-content: center; padding-left: 0; text-align: center; }
-    .lease { padding-top: 44px; }
-    .lease h2 { font-size: 36px; }
-    td { font-size: 16px; padding: 10px 8px; }
-    td.n { font-size: 21px; }
   }
   @media (prefers-reduced-motion: reduce) { #cow.moo, #tail, .eye { animation: none; } }
 </style>
@@ -162,7 +152,7 @@
     </svg>
   </div>
   <div class="who">
-    <h1 class="tag"><b>COW1</b><span>the only cow on whim.farm.<br>right-of-use asset. very good girl.</span></h1>
+    <h1 class="tag"><b>COW1</b><span>the only cow on whim.farm.<br>very good girl.</span></h1>
   </div>
 </div>
 
@@ -175,13 +165,7 @@
   </div>
 </div></div>
 
-<main class="lease">
-  <h2>cow1 lease schedule</h2>
-  <p>she's leased, not owned. the lease liability is the present value of the hay.
-    60 months, 1 ton of hay a month at $200, 6% a year discount rate. not financial advice, mostly hay advice.</p>
-  <table>
-    <tbody id="lease"></tbody>
-  </table>
+<main class="foot">
   <footer>whim.farm · est. 2026 · one cow and counting</footer>
 </main>
 

@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { stmt } from './stmt.ts';
-import { utcDay, type Sofr } from './sofr.ts';
 import { at, type Seg } from './bison.ts';
 import { applyHit, begin, feed, MAX_HP, need, offers } from './grazing.mjs';
 
@@ -9,7 +8,6 @@ type Spot = { x: number; z: number };
 type Identity = { room: string; name: string };
 type State = {
   awaitingFirstBite?: boolean; pendingDeathDay?: number; lastBiteDay?: number;
-  barn?: { balance: number; day: number; paid: number; remainder?: number };
   hp: number; rev: number; life: number; deathCause: string | null; run: ReturnType<typeof begin> | null;
   checked: number; lastCharge: number; storm: { slot: number; kind: string; next: number; until: number; pulses: number } | null;
 };
@@ -30,25 +28,10 @@ export function grazeOnFood(s: State, foodPoints: number, now: number) {
   feed(s.run, foodPoints);
   s.hp = s.run.hp;
 }
-// A basis point over a 360-day year earns 1/3,600,000 of a point per hay.
-const point = 3_600_000;
-export function accrueBarn(s: State, now: number, rate: Sofr, deposit = 0) {
-  if (!s.barn && !deposit) return 0;
-  const barn = s.barn ??= { balance: 0, day: -1, paid: 0 };
-  barn.balance += deposit;
-  const day = utcDay(now);
-  if (day <= barn.day) return 0;
-  const earned = Math.min(3 * point, barn.balance * Math.round(rate.percentRate * 100));
-  const total = (barn.remainder ?? 0) + earned;
-  barn.remainder = total % point;
-  barn.day = day;
-  barn.paid = Math.floor(total / point);
-  return barn.paid;
-}
-export function snapshot(s: State, now: number, sofr: Sofr) {
+export const utcDay = (now: number) => Math.floor(now / 86_400_000);
+export function snapshot(s: State) {
   const r = s.run;
   return { health: s.hp, maxHealth: MAX_HP, life: s.life, deathCause: s.deathCause,
-    barn: { sofr, balance: s.barn?.balance ?? 0, interestToday: s.barn?.day === utcDay(now) ? s.barn.paid : 0 },
     grazing: r && { level: r.level, xp: r.xp, need: need(r.level), buffs: r.buffs, cargo: r.cargo,
       hitsTaken: r.hitsTaken, offer: r.xp >= need(r.level) ? offers(r.seed, r.level) : [] } };
 }
