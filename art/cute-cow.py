@@ -166,11 +166,11 @@ def set_origin(obj, pivot):
     obj.location = pivot
 
 # ---------- shape (world space, Blender coords) ----------
-BODY_C, BODY_R = Vector((0.0, 0.04, 0.94)), (0.92, 0.90, 0.56)
-BELLY_C, BELLY_R = Vector((0.0, 0.06, 0.64)), (0.84, 0.80, 0.30)   # sag that hangs near the hooves
+BODY_C, BODY_R = Vector((0.0, 0.04, 1.18)), (0.92, 0.90, 0.87)   # round barrel: tall about as it is wide
+BELLY_C, BELLY_R = Vector((0.0, 0.06, 0.62)), (0.84, 0.80, 0.32)   # sag that hangs near the hooves
 LEGS = [(-0.47, -0.44), (0.47, -0.44), (-0.47, 0.50), (0.47, 0.50)]
-HEAD_PIVOT = Vector((0.0, -0.78, 1.26))   # neck: head nods/turns around here
-TAIL_PIVOT = Vector((0.0, 0.90, 1.12))
+HEAD_PIVOT = Vector((0.0, -0.84, 1.64))   # neck: head nods/turns around here
+TAIL_PIVOT = Vector((0.0, 0.92, 1.48))
 # Head sculpt, relative to HEAD_PIVOT
 SKULL_C, SKULL_R = Vector((0.0, -0.27, 0.20)), (0.52, 0.46, 0.48)
 MUZZLE_C, MUZZLE_R = Vector((0.0, -0.60, -0.12)), (0.50, 0.30, 0.31)
@@ -238,7 +238,12 @@ def signed_dist(loop, q):
 
 PATCHES = [(spline_loop(FLANK_R), 'side', 1), (spline_loop(HIP_L), 'side', -1), (spline_loop(SADDLE), 'top', 0)]
 
+# patch outlines were drawn on the v6 barrel (belly 0.34, back 1.50); map the taller barrel back onto it
+PATCH_Z = (0.30, 2.05, 0.34, 1.50)
+
 def spot_field(co):
+    z0, z1, p0, p1 = PATCH_Z
+    co = Vector((co.x, co.y, p0 + (co.z - z0) * (p1 - p0) / (z1 - z0)))
     best = 9.0
     for loop, view, side in PATCHES:
         if view == 'side':
