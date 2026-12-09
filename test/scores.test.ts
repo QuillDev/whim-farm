@@ -654,7 +654,7 @@ test('banked hay earns fractional SOFR on active days, even when the feed is dow
 test("only a brush the farm accepts shines a coat for 10 minutes, renewed by the next brush, kept on rejoin in any room and seen by the room", async () => {
   const daisy = await cow("coat-daisy", "test-coat");
   const pal = await cow("coat-pal", "test-coat");
-  const coatOf = (body: { coats: { name: string }[] }, name: string) => body.coats.find(c => c.name === name);
+  const coatOf = (body: { coats: { name: string; brushed: boolean; until: number; at: number }[] }, name: string) => body.coats.find(c => c.name === name);
 
   // a brush from across the pasture is refused and leaves the coat dull
   assert.equal((await daisy.act("brush", { x: BRUSH.x, z: BRUSH.z })).status, 409);
