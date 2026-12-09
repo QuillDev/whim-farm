@@ -55,7 +55,13 @@ def blob(name, parts, voxel, smooth_iter=12):
     # parts: (center, radii) ellipsoids or ('cap', a, b, r) capsules; unioned by voxel remesh, creases filled by smoothing
     objs = []
     for p in parts:
-        if p[0] == 'cap':
+        if p[0] == 'leg':
+            _, a, b = p
+            a, b = Vector(a), Vector(b)
+            objs.append(tube('leg', [(a, LEG_FOOT_R), (a.lerp(b, 0.5), (LEG_FOOT_R + LEG_TOP_R) / 2), (b, LEG_TOP_R)], seg=20))
+            objs.append(ellipsoid(a, (LEG_FOOT_R, LEG_FOOT_R, LEG_FOOT_R), seg=20, rings=10))
+            objs.append(ellipsoid(b, (LEG_TOP_R, LEG_TOP_R, LEG_TOP_R), seg=20, rings=10))
+        elif p[0] == 'cap':
             _, a, b, r = p
             a, b = Vector(a), Vector(b)
             bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=r, depth=(b - a).length, location=(a + b) / 2)
@@ -170,58 +176,87 @@ SKULL_C, SKULL_R = Vector((0.0, -0.27, 0.20)), (0.52, 0.46, 0.48)
 MUZZLE_C, MUZZLE_R = Vector((0.0, -0.60, -0.12)), (0.50, 0.30, 0.31)
 EYE_X, EYE_Z = 0.20, 0.26
 
-LEG_R, LEG_TOP = 0.20, 0.40           # stubby legs: only the part below the haunch shows
-HAUNCH_R, HAUNCH_Z = (0.25, 0.25, 0.20), 0.50
-ROOT_Z = HAUNCH_Z - HAUNCH_R[2] + 0.02  # where the leg disappears under the barrel
+LEG_FOOT_R, LEG_TOP_R = 0.20, 0.27   # thick legs that flare up into the barrel like the ref, no ledge
 HOOF_Z = 0.11
 
 def body_parts():
     parts = [(BODY_C, BODY_R), (BELLY_C, BELLY_R)]
     for x, y in LEGS:
-        # the barrel bulges down over each leg root; the leg is a short post tucked up inside it
-        parts.append((Vector((x * 0.86, y * 0.90, HAUNCH_Z)), HAUNCH_R))
-        parts.append(('cap', (x, y, 0.14), (x, y, LEG_TOP), LEG_R))
+        front = y < 0
+        top = (x * 0.80, y * 0.88, 0.74)
+        parts.append(('leg', (x, y, 0.13), top))
+        # shoulder (front) and haunch (rear) volumes run from the barrel down the outer, leading side of each
+        # leg as one tall soft mass, so the leg reads as continuing the body rather than plugged into it
+        if front:
+            parts.append((Vector((x * 0.90, y - 0.04, 0.56)), (0.25, 0.26, 0.32)))
+        else:
+            parts.append((Vector((x * 0.90, y + 0.05, 0.58)), (0.26, 0.31, 0.33)))
     return parts
-
-def tuck_leg_roots(obj):
-    # soft inset crease where each leg meets the haunch, so the barrel reads as overhanging the leg
-    for v in obj.data.vertices:
-        for x, y in LEGS:
-            d = math.hypot(v.co.x - x, v.co.y - y)
-            if d < LEG_R + 0.10 and v.co.z < HAUNCH_Z:
-                k = math.exp(-((v.co.z - ROOT_Z) / 0.035) ** 2) * smooth(LEG_R + 0.10, LEG_R - 0.02, d)
-                if k > 1e-3 and d > 1e-4:
-                    pull = 0.035 * k
-                    v.co.x -= (v.co.x - x) / d * pull
-                    v.co.y -= (v.co.y - y) / d * pull
-                    v.co.z += 0.015 * k
 
 def head_parts():
     return [(HEAD_PIVOT + SKULL_C, SKULL_R), (HEAD_PIVOT + MUZZLE_C, MUZZLE_R),
             (HEAD_PIVOT + Vector((0, 0.02, -0.08)), (0.30, 0.30, 0.30))]
 
-# Organic caramel spots: (center, radii) in world space
-SPOTS = [
-    (Vector((0.92, -0.06, 1.00)), Vector((0.40, 0.50, 0.38))),   # big flank patch (right)
-    (Vector((-0.92, 0.34, 0.98)), Vector((0.40, 0.42, 0.36))),   # left flank patch
-    (Vector((0.18, 0.70, 1.42)), Vector((0.42, 0.30, 0.22))),   # rump saddle
+# Caramel patches, drawn as hand-shaped outlines on a projection of the surface.
+# side outlines are (y, z) seen from +x or -x; top outlines are (x, y) seen from above.
+FLANK_R = [  # big shoulder-to-flank blotch on the right side: flat-ish top, two lower lobes, a rear bay, tapered front
+    (-0.74, 1.18), (-0.60, 1.33), (-0.40, 1.44), (-0.12, 1.47), (0.14, 1.44), (0.30, 1.34),
+    (0.26, 1.20), (0.15, 1.13), (0.20, 1.00), (0.33, 0.92), (0.30, 0.78), (0.14, 0.70),
+    (-0.06, 0.75), (-0.14, 0.86), (-0.24, 0.74), (-0.42, 0.72), (-0.52, 0.86), (-0.50, 1.02),
 ]
+HIP_L = [    # smaller kidney on the left hip, tapering toward the belly
+    (0.08, 1.06), (0.22, 1.16), (0.42, 1.14), (0.60, 1.04), (0.66, 0.90), (0.56, 0.84),
+    (0.44, 0.92), (0.33, 0.86), (0.24, 0.72), (0.14, 0.78), (0.12, 0.92),
+]
+SADDLE = [   # rump saddle cresting over the back, lopsided toward the left
+    (-0.52, 0.42), (-0.30, 0.32), (-0.06, 0.40), (0.10, 0.34), (0.30, 0.42), (0.40, 0.58),
+    (0.26, 0.72), (0.04, 0.70), (-0.12, 0.82), (-0.36, 0.78), (-0.56, 0.62),
+]
+
+def spline_loop(pts, n=10):
+    out = []
+    m = len(pts)
+    for i in range(m):
+        p0, p1, p2, p3 = (Vector(pts[(i + k) % m]) for k in (-1, 0, 1, 2))
+        for j in range(n):
+            t = j / n
+            out.append(0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t
+                              + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t))
+    return out
+
+def signed_dist(loop, q):
+    # negative inside the closed outline
+    best, inside = 9.0, False
+    for i in range(len(loop)):
+        a, b = loop[i], loop[i - 1]
+        ab = b - a
+        t = max(0.0, min(1.0, (q - a).dot(ab) / ab.length_squared))
+        best = min(best, (a + ab * t - q).length)
+        if (a.y > q.y) != (b.y > q.y) and q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x:
+            inside = not inside
+    return -best if inside else best
+
+PATCHES = [(spline_loop(FLANK_R), 'side', 1), (spline_loop(HIP_L), 'side', -1), (spline_loop(SADDLE), 'top', 0)]
 
 def spot_field(co):
     best = 9.0
-    for c, r in SPOTS:
-        d = Vector(((co.x - c.x) / r.x, (co.y - c.y) / r.y, (co.z - c.z) / r.z)).length
-        d += 0.08 * math.sin(co.y * 4.5 + co.z * 3.0 + c.x) + 0.05 * math.sin(co.z * 6.0 - co.y * 3.5)
+    for loop, view, side in PATCHES:
+        if view == 'side':
+            d = signed_dist(loop, Vector((co.y, co.z)))
+            d += max(0.0, 0.25 - co.x * side) * 2.0       # stay on its own side
+        else:
+            d = signed_dist(loop, Vector((co.x, co.y)))
+            d += max(0.0, 1.10 - co.z) * 2.0              # only over the top of the back
         best = min(best, d)
     return best
 
 def coat_signed(co):
     # < 0 inside a caramel patch, > 0 on cream
-    return spot_field(co) - 1.0
+    return spot_field(co)
 
 def hoof_signed(co):
     # < 0 on a hoof
-    near = min(math.hypot(co.x - x, co.y - y) for x, y in LEGS) < LEG_R + 0.08
+    near = min(math.hypot(co.x - x, co.y - y) for x, y in LEGS) < LEG_FOOT_R + 0.08
     return co.z - HOOF_Z if near else 1.0
 
 def coat(co, n):
@@ -229,37 +264,63 @@ def coat(co, n):
     base = mix(CARAMEL, CREAM, smooth(-0.04, 0.04, coat_signed(co)))
     return mix(base, HOOF, smooth(0.02, -0.02, hoof_signed(co)))
 
-def coat_region(co):
-    if hoof_signed(co) < 0:
+def coat_region(cos):
+    # decide by the face's corners, not its center: after the contour cut every corner sits on the face's
+    # own side or on the line, so the mean picks the right side even where the field bends inside a sliver
+    if sum(hoof_signed(c) for c in cos) < 0:
         return HOOF
-    return CARAMEL if coat_signed(co) < 0 else CREAM
+    return CARAMEL if sum(coat_signed(c) for c in cos) < 0 else CREAM
+
+def refine_border(obj, field, rounds=1, band=0.02):
+    # split the faces the patch border crosses (smoothly, so the barrel keeps its curve) so the cut line
+    # is drawn from short segments instead of long sawtooth slivers left by decimation
+    for _ in range(rounds):
+        bm = bmesh.new(); bm.from_mesh(obj.data)
+        val = {v: field(v.co) for v in bm.verts}
+        edges = set()
+        for f in bm.faces:
+            vs = [val[v] for v in f.verts]
+            if min(vs) < band and max(vs) > -band and (min(vs) < 0 < max(vs) or min(abs(x) for x in vs) < band):
+                edges.update(f.edges)
+        bmesh.ops.subdivide_edges(bm, edges=list(edges), cuts=1, smooth=1.0, use_grid_fill=True)
+        bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+        bm.to_mesh(obj.data); bm.free()
 
 def contour_cut(obj, field):
-    # insert vertices where `field` crosses zero and split faces along them, so patch borders follow a
-    # clean curve instead of zigzagging along whatever edges the decimated mesh happens to have
-    bm = bmesh.new(); bm.from_mesh(obj.data)
-    val = {v: field(v.co) for v in bm.verts}
-    for v in bm.verts:     # nudge values off zero so every crossing is a real split
-        if abs(val[v]) < 1e-4:
-            val[v] = 1e-4
-    new = set()
-    for e in [e for e in bm.edges if (val[e.verts[0]] < 0) != (val[e.verts[1]] < 0)]:
-        a, b = e.verts
-        if a in new or b in new:   # an end already sits on the contour
-            continue
-        t = val[a] / (val[a] - val[b])
-        if t < 0.12:
-            a.co = a.co.lerp(b.co, t); val[a] = 0.0; new.add(a); continue
-        if t > 0.88:
-            b.co = b.co.lerp(a.co, 1 - t); val[b] = 0.0; new.add(b); continue
-        _, nv = bmesh.utils.edge_split(e, a, t)
-        val[nv] = 0.0; new.add(nv)
-    for f in list(bm.faces):
-        on = [v for v in f.verts if v in new]
-        if len(on) == 2 and not any(e for e in f.edges if on[0] in e.verts and on[1] in e.verts):
-            bmesh.utils.face_split(f, on[0], on[1])
-    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
-    bm.to_mesh(obj.data); bm.free()
+    # marching triangles: split every triangle the zero line of `field` crosses, with one shared vertex per
+    # crossed edge, so patch borders run as a clean curve across the faces instead of stair-stepping
+    me = obj.data
+    me.calc_loop_triangles()
+    verts = [v.co.copy() for v in me.vertices]
+    val = [field(v) for v in verts]
+    val = [x if abs(x) > 1e-5 else 1e-5 for x in val]
+    cut = {}
+    def mid(i, j):
+        k = (min(i, j), max(i, j))
+        if k not in cut:
+            t = val[i] / (val[i] - val[j])
+            verts.append(verts[i].lerp(verts[j], t)); val.append(0.0)
+            cut[k] = len(verts) - 1
+        return cut[k]
+    tris = []
+    for lt in me.loop_triangles:
+        a, b, c = lt.vertices
+        sa, sb, sc = val[a] < 0, val[b] < 0, val[c] < 0
+        if sa == sb == sc:
+            tris.append((a, b, c)); continue
+        # rotate so `a` is the lone vertex on its side
+        if sb != sa and sb != sc:
+            a, b, c = b, c, a
+        elif sc != sa and sc != sb:
+            a, b, c = c, a, b
+        ab, ac = mid(a, b), mid(a, c)
+        tris += [(a, ab, ac), (ab, b, c), (ab, c, ac)]
+    new = bpy.data.meshes.new(me.name)
+    new.from_pydata([tuple(v) for v in verts], [], tris)
+    new.validate()
+    old = obj.data
+    obj.data = new
+    bpy.data.meshes.remove(old)
     for p in obj.data.polygons:
         p.use_smooth = True
 
@@ -268,7 +329,7 @@ def paint_regions(obj, region_fn):
     attr = obj.data.color_attributes.new('Col', 'BYTE_COLOR', 'CORNER')
     uv = obj.data.uv_layers.new(name='UVMap')
     for poly in obj.data.polygons:
-        base = region_fn(poly.center)
+        base = region_fn([obj.data.vertices[i].co for i in poly.vertices])
         for li in poly.loop_indices:
             v = obj.data.vertices[obj.data.loops[li].vertex_index]
             rgb = toon(base, v.normal.normalized())
@@ -287,7 +348,6 @@ def on_head(rel_c, r, x, z, out=0.0):
 
 def build_body(voxel):
     b = blob('body', body_parts(), voxel)
-    tuck_leg_roots(b)
     tidy(b, floor=True)
     return b
 
@@ -396,10 +456,11 @@ def tris(objs):
 
 # ---------- near: ~3k triangles, six animated nodes ----------
 bpy.ops.wm.read_factory_settings(use_empty=True)
-body = budget(build_body(0.05), 1550)
+body = budget(build_body(0.05), 1000)
+refine_border(body, coat_signed)
 contour_cut(body, coat_signed); contour_cut(body, hoof_signed)
 paint_regions(body, coat_region)
-head = build_head(0.04, 900)
+head = build_head(0.04, 700)
 eyes = build_eyes()
 earL, earR = build_ear(1), build_ear(-1)
 tail = build_tail()
