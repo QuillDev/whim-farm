@@ -11,6 +11,7 @@ import { weatherScene } from '../weather.mjs';
 import { BARN, COW_RADIUS, FENCE, SPAWN, worldFor } from '../world.mjs';
 import { BISON_R, createAnimalSystem } from './animals.mjs';
 import { createFarmClient } from './api.mjs';
+import { warmCoats } from './coat-warmup.mjs';
 import { cowBounce, createSparkles, setCowView, tickCow } from './cow-skins.mjs';
 import { playBonk, playBrush, playCrunch, playMoo, playSnort, resumeAudio } from './audio.mjs';
 import { cleanName, escapeHtml } from './format.mjs';
@@ -205,6 +206,14 @@ async function boot() {
     setCowCoat,
   } = createAnimalSystem(art, world, pastureGroup, scene);
   const sparkles = createSparkles(scene, camera);
+
+  // Peers, calves and your muzzle draw the coat only after a brush; compile it now so that first draw doesn't hitch.
+  const warmCow = makeCow('warmup');
+  setCowCoat(warmCow, true);
+  const sparkleSprites = [...scene.children, ...camera.children].filter(o => o.isSprite);
+  const coatWarmup = warmCoats(renderer, camera, scene, [warmCow, snout, ...sparkleSprites])
+    .catch(e => ({ error: String(e) }))
+    .finally(() => disposeCow(warmCow));
 
   // Coats are the server's word: yours from `coat`, the room's from `coats`. Each shines until `until` in server time.
   // api.mjs already drops snapshots older than the newest one, so each roster replaces the last.
@@ -1250,6 +1259,7 @@ async function boot() {
   });
 
   window.cow1 = {
+    coatWarmup,
     backend,
     get diagnostics() {
       return renderPipeline.diagnostics();
