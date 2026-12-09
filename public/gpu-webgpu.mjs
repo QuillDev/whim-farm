@@ -160,6 +160,14 @@ export function waterMaterial(map, clock, instanced = false) {
 function shadeProps(mat, params, irradiance) {
   const tint = uniform(mat.color);
   const lit = varying(irradiance.mul(tint).mul(params.vertexColors ? attribute('color', 'vec3') : 1));
+  if (params.map && params.alphaTest) {
+    mat.fragmentNode = Fn(() => {
+      const texel = texture(params.map, uv().mul(uniform(params.map.repeat)));
+      If(texel.a.lessThan(params.alphaTest), () => { THREE.TSL.Discard(); });
+      return fogged(texel.rgb.mul(lit), fogAtVertex);
+    })();
+    return mat;
+  }
   const rgb = params.map ? texture(params.map, uv().mul(uniform(params.map.repeat))).rgb.mul(lit) : lit;
   mat.fragmentNode = fogged(rgb, fogAtVertex);
   return mat;

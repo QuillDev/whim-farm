@@ -54,6 +54,7 @@ async function boot() {
   }
 
   const { renderer, backend } = gpu;
+  const artPromise = loadArtAssets();
   const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
   if (isTouch) document.body.classList.add('is-touch');
   const phone = isTouch || innerWidth < 640;
@@ -164,8 +165,8 @@ async function boot() {
   scene.add(hemisphere, sun, sun.target);
   const updateWeather = weatherScene(scene, gradient, world, hemisphere, sun);
 
-  // Load 3D art assets
-  const art = await loadArtAssets();
+  // Wait for preloaded 3D art assets (started at top of boot)
+  const art = await artPromise;
 
   // Build pasture hub, world chunks, sea cow, snout, and animals
   const pastureGroup = new THREE.Group();
@@ -297,8 +298,10 @@ async function boot() {
         forage.delete(id);
         patch.traverse(o => {
           if (o.isMesh && !o.userData.sharedGeo) o.geometry.dispose();
-          o.material?.map?.dispose();
-          o.material?.dispose();
+          if (!o.userData.sharedMat) {
+            o.material?.map?.dispose();
+            o.material?.dispose();
+          }
         });
       }
     }
@@ -500,7 +503,16 @@ async function boot() {
   function nearestFood() {
     let best = null;
     let bestDist = 2.8 + grazing.reach;
-    for (const b of [...bales, ...forage.values()]) {
+    for (let i = 0; i < bales.length; i++) {
+      const b = bales[i];
+      if (!b.visible || b.userData.eaten) continue;
+      const d = Math.hypot(b.position.x - player.pos.x, b.position.z - player.pos.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    for (const b of forage.values()) {
       if (!b.visible || b.userData.eaten) continue;
       const d = Math.hypot(b.position.x - player.pos.x, b.position.z - player.pos.z);
       if (d < bestDist) {
@@ -935,41 +947,44 @@ async function boot() {
     }
 
     // Calves
-    for (const m of calves.values()) {
-      const u = m.userData;
-      const c = u.calf;
+    if (calves.size) {
       const sn = serverNow();
-      const calfAnchor = c.mom ?? c;
-      if (Math.hypot(calfAnchor.x - player.pos.x, calfAnchor.z - player.pos.z) > range + 16) {
-        m.visible = false;
-        continue;
-      }
       const bseg = bisonSeg(sn);
-      const target = calfAt(c, sn, bseg && segAt(bseg, sn), world, closed, activeBales);
-      if (!m.visible) {
-        m.position.set(target.x, 0, target.z);
-        m.visible = true;
+      const bpos = bseg && segAt(bseg, sn);
+      for (const m of calves.values()) {
+        const u = m.userData;
+        const c = u.calf;
+        const calfAnchor = c.mom ?? c;
+        if (Math.hypot(calfAnchor.x - player.pos.x, calfAnchor.z - player.pos.z) > range + 16) {
+          m.visible = false;
+          continue;
+        }
+        const target = calfAt(c, sn, bpos, world, closed, activeBales);
+        if (!m.visible) {
+          m.position.set(target.x, 0, target.z);
+          m.visible = true;
+        }
+        const ox = m.position.x;
+        const oz = m.position.z;
+        const k = Math.min(1, dt * 4);
+        walkTo(m.position, ox + (target.x - ox) * k, oz + (target.z - oz) * k, CALF_RADIUS);
+        const dx = m.position.x - ox;
+        const dz = m.position.z - oz;
+        const d = Math.hypot(dx, dz);
+        const speed = d / Math.max(dt, 1e-3);
+        u.hop = (u.hop ?? 0) + dt * Math.min(speed, 6) * 2.2;
+        if (d > 1e-3) {
+          let diff = Math.atan2(dx, dz) - m.rotation.y;
+          diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+          m.rotation.y += diff * Math.min(1, dt * 6);
+        }
+        m.position.y =
+          world.groundY(m.position.x, m.position.z) +
+          (speed > 0.2 ? Math.abs(Math.sin(u.hop)) * 0.12 : 0);
+        u.head.position.y = speed > 0.2 ? 1.55 : 1.3 + Math.sin(t * 1.5 + (c.born % 7)) * 0.05;
+        u.tail.rotation.z = Math.sin(t * 4 + (c.born % 5)) * 0.4;
+        tickCow(m);
       }
-      const ox = m.position.x;
-      const oz = m.position.z;
-      const k = Math.min(1, dt * 4);
-      walkTo(m.position, ox + (target.x - ox) * k, oz + (target.z - oz) * k, CALF_RADIUS);
-      const dx = m.position.x - ox;
-      const dz = m.position.z - oz;
-      const d = Math.hypot(dx, dz);
-      const speed = d / Math.max(dt, 1e-3);
-      u.hop = (u.hop ?? 0) + dt * Math.min(speed, 6) * 2.2;
-      if (d > 1e-3) {
-        let diff = Math.atan2(dx, dz) - m.rotation.y;
-        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-        m.rotation.y += diff * Math.min(1, dt * 6);
-      }
-      m.position.y =
-        world.groundY(m.position.x, m.position.z) +
-        (speed > 0.2 ? Math.abs(Math.sin(u.hop)) * 0.12 : 0);
-      u.head.position.y = speed > 0.2 ? 1.55 : 1.3 + Math.sin(t * 1.5 + (c.born % 7)) * 0.05;
-      u.tail.rotation.z = Math.sin(t * 4 + (c.born % 5)) * 0.4;
-      tickCow(m);
     }
 
     // BISON1

@@ -2,13 +2,17 @@ import { foodColor } from '../biomes.mjs';
 import { paintWeather } from '../weather.mjs';
 import { BARN, BIOMES, CELL, CHUNK, N, WATER, fences } from '../world.mjs';
 
-const ROAD_COLOR = '#b08a5a';
+const parseRgb = hex => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+const WATER_RGB = parseRgb(WATER.ground);
+const ROAD_RGB = parseRgb('#b08a5a');
+const BRIDGE_RGB = parseRgb('#7a5434');
+const BIOME_RGB = BIOMES.map(b => parseRgb(b.ground));
 
-function cellColor(chunk, i) {
-  if (chunk.pool[i]) return WATER.ground;
-  if (chunk.road[i]) return chunk.ch[i] < 0 ? '#7a5434' : ROAD_COLOR;
-  if (!chunk.walk[i]) return WATER.ground;
-  return BIOMES[chunk.biome[i]].ground;
+function cellRgb(chunk, i) {
+  if (chunk.pool[i]) return WATER_RGB;
+  if (chunk.road[i]) return chunk.ch[i] < 0 ? BRIDGE_RGB : ROAD_RGB;
+  if (!chunk.walk[i]) return WATER_RGB;
+  return BIOME_RGB[chunk.biome[i]];
 }
 
 // One immutable N×N canvas per generated chunk, cached weakly for the minimap.
@@ -20,15 +24,16 @@ function baseChunkCanvas(chunk) {
   cv.width = cv.height = N;
   const g = cv.getContext('2d');
   const img = g.createImageData(N, N);
+  const data = img.data;
   for (let i = 0; i < N * N; i++) {
-    const hex = cellColor(chunk, i);
+    const rgb = cellRgb(chunk, i);
     const e = chunk.ch[i];
     const shade = chunk.walk[i] && !chunk.road[i] ? 1.04 - Math.max(0, e) * 0.22 : 1;
     const p = i * 4;
-    img.data[p] = parseInt(hex.slice(1, 3), 16) * shade;
-    img.data[p + 1] = parseInt(hex.slice(3, 5), 16) * shade;
-    img.data[p + 2] = parseInt(hex.slice(5, 7), 16) * shade;
-    img.data[p + 3] = 255;
+    data[p] = rgb[0] * shade;
+    data[p + 1] = rgb[1] * shade;
+    data[p + 2] = rgb[2] * shade;
+    data[p + 3] = 255;
   }
   g.putImageData(img, 0, 0);
   baseChunkCanvases.set(chunk, cv);

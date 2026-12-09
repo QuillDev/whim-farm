@@ -115,12 +115,22 @@ export function paintSkyMarks(seed) {
   const random = rng(seed ^ 0x73746172);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, width, canvas.height);
+  const buckets = Array.from({ length: 8 }, () => []);
   for (let i = 0; i < 2400; i++) {
     const x = random() * width, y = random() * canvas.height;
     const r = 0.45 + random() ** 3 * 1.5;
-    ctx.fillStyle = 'rgb(' + (80 + random() * 170) + ' 0 0)';
+    const b = Math.min(7, Math.floor(random() * 8));
+    buckets[b].push(x, y, r / Math.max(0.32, Math.sqrt(y / canvas.height)), r);
+  }
+  for (let b = 0; b < 8; b++) {
+    const list = buckets[b];
+    ctx.fillStyle = 'rgb(' + Math.round(80 + ((b + 0.5) / 8) * 170) + ' 0 0)';
     ctx.beginPath();
-    ctx.ellipse(x, y, r / Math.max(0.32, Math.sqrt(y / canvas.height)), r, 0, 0, turn);
+    for (let i = 0; i < list.length; i += 4) {
+      const x = list[i], y = list[i + 1], rx = list[i + 2], ry = list[i + 3];
+      ctx.moveTo(x + rx, y);
+      ctx.ellipse(x, y, rx, ry, 0, 0, turn);
+    }
     ctx.fill();
   }
 

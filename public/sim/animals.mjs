@@ -272,11 +272,21 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     }
     for (const inst of herdNear) {
       inst.count = near;
-      inst.instanceMatrix.needsUpdate = true;
+      inst.visible = near > 0;
+      if (near > 0) {
+        inst.instanceMatrix.clearUpdateRanges();
+        inst.instanceMatrix.addUpdateRange(0, near * 16);
+        inst.instanceMatrix.needsUpdate = true;
+      }
     }
     if (herdFar) {
       herdFar.count = far;
-      herdFar.instanceMatrix.needsUpdate = true;
+      herdFar.visible = far > 0;
+      if (far > 0) {
+        herdFar.instanceMatrix.clearUpdateRanges();
+        herdFar.instanceMatrix.addUpdateRange(0, far * 16);
+        herdFar.instanceMatrix.needsUpdate = true;
+      }
     }
   }
 

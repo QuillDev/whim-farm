@@ -24,9 +24,9 @@ const LIGHT_UNIFORMS = {
 export function createRenderer() {
   try {
     const canvas = document.createElement('canvas');
-    const context = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
+    const context = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
     if (!context) return null;
-    const renderer = new THREE.WebGLRenderer({ canvas, context, antialias: true, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({ canvas, context, antialias: true, alpha: false, powerPreference: 'high-performance' });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.02;
@@ -149,17 +149,19 @@ export function terrainMaterial(tex, colorMap, splatMap) {
     },
     vertexShader: `
       ${VERTEX_LAMBERT_GLSL}
+      uniform float fogNear;
+      uniform float fogFar;
       varying vec2 vTerrainUv;
       varying vec2 vTileUv;
       varying vec3 vLight;
-      varying float vFogDepth;
+      varying float vFog;
       void main() {
         vTerrainUv = uv;
         vTileUv = position.xz * 0.125;
         float macro = 0.96 + 0.055 * sin(position.x * 0.19634954) * cos(position.z * 0.19634954);
         vLight = evalLambert(normal) * macro;
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        vFogDepth = length(mvPosition.xyz);
+        vFog = smoothstep(fogNear, fogFar, length(mvPosition.xyz));
         gl_Position = projectionMatrix * mvPosition;
       }
     `,
@@ -173,14 +175,12 @@ export function terrainMaterial(tex, colorMap, splatMap) {
       uniform sampler2D uBog;
       uniform sampler2D uRoad;
       uniform vec3 fogColor;
-      uniform float fogNear;
-      uniform float fogFar;
       varying vec2 vTerrainUv;
       varying vec2 vTileUv;
       varying vec3 vLight;
-      varying float vFogDepth;
+      varying float vFog;
       void main() {
-        if (vFogDepth >= fogFar) {
+        if (vFog >= 1.0) {
           gl_FragColor = vec4(fogColor, 1.0);
           return;
         }
@@ -217,11 +217,10 @@ export function terrainMaterial(tex, colorMap, splatMap) {
           withRoad = wRoad > 0.004 ? mix(ground, textureGrad(uRoad, vTileUv, ddx, ddy).rgb, wRoad) : ground;
         }
         vec3 col = withRoad * cSample.rgb * vLight;
-        float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, vFog);
       }
     `,
   });
@@ -359,7 +358,7 @@ export function instancedLambert(params) {
 // Lean vertex-lit material for static, dynamic, and InstancedMesh props (matches scene lights + fog).
 const ONE2 = new THREE.Vector2(1, 1);
 export function lambertMaterial(params) {
-  const { map, color, vertexColors, side } = params || {};
+  const { map, color, vertexColors, side, alphaTest } = params || {};
   const baseColor = new THREE.Color(color ?? '#ffffff');
   const mat = new THREE.ShaderMaterial({
     fog: true,
@@ -406,7 +405,7 @@ export function lambertMaterial(params) {
       varying vec3 vLitColor;
       varying float vFog;
       void main() {
-        vec3 col = ${map ? 'texture2D(uMap, vUv).rgb * vLitColor' : 'vLitColor'};
+        ${map && alphaTest ? `vec4 texel = texture2D(uMap, vUv); if (texel.a < ${alphaTest}) discard; vec3 col = texel.rgb * vLitColor;` : `vec3 col = ${map ? 'texture2D(uMap, vUv).rgb * vLitColor' : 'vLitColor'};`}
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

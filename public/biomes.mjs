@@ -238,6 +238,25 @@ function fillChunkSlot(ch, nb, changes, closed, cDst, sDst, dstRowStride, sx, sy
   }
 }
 
+const PADDED_N = N + 3;
+const paddedY = new Float32Array(PADDED_N * PADDED_N);
+
+function chunkGroundY(ch, x, z) {
+  const V = N + 1;
+  const fx = x / CELL, fz = z / CELL, a = Math.floor(fx), b = Math.floor(fz);
+  const lx = a - ch.cx * N, lz = b - ch.cz * N;
+  const ci = lz * N + lx;
+  if (ch.road[ci] && ch.ch[ci] < 0) return 0.25;
+  const u = fx - a, v = fz - b, vertex = lz * V + lx;
+  const y00 = heightY(ch.heights[vertex], a * CELL, b * CELL);
+  const y10 = heightY(ch.heights[vertex + 1], (a + 1) * CELL, b * CELL);
+  const y01 = heightY(ch.heights[vertex + V], a * CELL, (b + 1) * CELL);
+  const y11 = heightY(ch.heights[vertex + V + 1], (a + 1) * CELL, (b + 1) * CELL);
+  const top = y00 + (y10 - y00) * u;
+  const bot = y01 + (y11 - y01) * u;
+  return Math.max(0, top + (bot - top) * v);
+}
+
 function groundData(ch, stride, nb, slotId) {
   const n = N / stride, x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
   const S = SLOT_SIZE, row = n + 1;
@@ -253,30 +272,73 @@ function groundData(ch, stride, nb, slotId) {
   const baseGx = ch.cx * N, baseGz = ch.cz * N;
   let vi = 0, ii = 0, minY = Infinity, maxY = -Infinity;
 
-  // Main top terrain grid
-  for (let j = 0; j <= n; j++) {
-    const b = j * stride, gz = baseGz + b, vCoord = (sy + 1 + b) * invAtlas;
-    const bz = b * CELL, wz = z0 + bz, hRow = b * (N + 1);
-    for (let i = 0; i <= n; i++) {
-      const a = i * stride, gx = baseGx + a, ax = a * CELL;
-      const y = heightY(ch.heights[hRow + a], x0 + ax, wz);
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-      // Exact continuous world-space central-difference normal (identical on both sides of any chunk border!)
-      const hL = sampleNbY(nb, ch.cx, ch.cz, gx - 1, gz), hR = sampleNbY(nb, ch.cx, ch.cz, gx + 1, gz);
-      const hD = sampleNbY(nb, ch.cx, ch.cz, gx, gz - 1), hU = sampleNbY(nb, ch.cx, ch.cz, gx, gz + 1);
-      const nx = hL - hR, ny = 2 * CELL, nz = hD - hU;
-      const inv = 1 / Math.hypot(nx, ny, nz);
-      const v3 = vi * 3, v2 = vi * 2;
-      xyz[v3] = ax; xyz[v3 + 1] = y; xyz[v3 + 2] = bz;
-      norms[v3] = nx * inv; norms[v3 + 1] = ny * inv; norms[v3 + 2] = nz * inv;
-      // Inset UV onto [1, N+1] inside the chunk's atlas slot so border vertices sample the exact 50/50 seam
-      uv[v2] = (sx + 1 + a) * invAtlas; uv[v2 + 1] = vCoord;
-      if (i < n && j < n) {
-        indices[ii++] = vi; indices[ii++] = vi + row; indices[ii++] = vi + 1;
-        indices[ii++] = vi + 1; indices[ii++] = vi + row; indices[ii++] = vi + row + 1;
+  if (stride === 1) {
+    // Precompute the (N+3)x(N+3) height field once so each vertex calls heightY 1x instead of 5x.
+    const V = N + 1;
+    const chH = ch.heights;
+    for (let b = 0; b <= N; b++) {
+      const wz = z0 + b * CELL, hRow = b * V, gRow = (b + 1) * PADDED_N + 1;
+      for (let a = 0; a <= N; a++) paddedY[gRow + a] = heightY(chH[hRow + a], x0 + a * CELL, wz);
+    }
+    for (let b = 0; b <= N; b++) {
+      const gz = baseGz + b, gRow = (b + 1) * PADDED_N;
+      paddedY[gRow] = sampleNbY(nb, ch.cx, ch.cz, baseGx - 1, gz);
+      paddedY[gRow + N + 2] = sampleNbY(nb, ch.cx, ch.cz, baseGx + N + 1, gz);
+    }
+    for (let a = 0; a <= N; a++) {
+      const gx = baseGx + a;
+      paddedY[a + 1] = sampleNbY(nb, ch.cx, ch.cz, gx, baseGz - 1);
+      paddedY[(N + 2) * PADDED_N + a + 1] = sampleNbY(nb, ch.cx, ch.cz, gx, baseGz + N + 1);
+    }
+    for (let j = 0; j <= n; j++) {
+      const vCoord = (sy + 1 + j) * invAtlas, bz = j * CELL, gRow = (j + 1) * PADDED_N;
+      for (let i = 0; i <= n; i++) {
+        const gIdx = gRow + i + 1;
+        const y = paddedY[gIdx];
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        const nx = paddedY[gIdx - 1] - paddedY[gIdx + 1];
+        const ny = 2 * CELL;
+        const nz = paddedY[gIdx - PADDED_N] - paddedY[gIdx + PADDED_N];
+        const inv = 1 / Math.hypot(nx, ny, nz);
+        const v3 = vi * 3, v2 = vi * 2;
+        xyz[v3] = i * CELL; xyz[v3 + 1] = y; xyz[v3 + 2] = bz;
+        norms[v3] = nx * inv; norms[v3 + 1] = ny * inv; norms[v3 + 2] = nz * inv;
+        uv[v2] = (sx + 1 + i) * invAtlas; uv[v2 + 1] = vCoord;
+        if (i < n && j < n) {
+          indices[ii++] = vi; indices[ii++] = vi + row; indices[ii++] = vi + 1;
+          indices[ii++] = vi + 1; indices[ii++] = vi + row; indices[ii++] = vi + row + 1;
+        }
+        vi++;
       }
-      vi++;
+    }
+  } else {
+    const V = N + 1, chH = ch.heights;
+    for (let j = 0; j <= n; j++) {
+      const b = j * stride, gz = baseGz + b, vCoord = (sy + 1 + b) * invAtlas;
+      const bz = b * CELL, wz = z0 + bz, hRow = b * V;
+      const innerZ = b > 0 && b < N;
+      for (let i = 0; i <= n; i++) {
+        const a = i * stride, gx = baseGx + a, ax = a * CELL, wx = x0 + ax;
+        const y = heightY(chH[hRow + a], wx, wz);
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        const hL = a > 0 ? heightY(chH[hRow + a - 1], wx - CELL, wz) : sampleNbY(nb, ch.cx, ch.cz, gx - 1, gz);
+        const hR = a < N ? heightY(chH[hRow + a + 1], wx + CELL, wz) : sampleNbY(nb, ch.cx, ch.cz, gx + 1, gz);
+        const hD = innerZ ? heightY(chH[hRow - V + a], wx, wz - CELL) : sampleNbY(nb, ch.cx, ch.cz, gx, gz - 1);
+        const hU = innerZ ? heightY(chH[hRow + V + a], wx, wz + CELL) : sampleNbY(nb, ch.cx, ch.cz, gx, gz + 1);
+        const nx = hL - hR, ny = 2 * CELL, nz = hD - hU;
+        const inv = 1 / Math.hypot(nx, ny, nz);
+        const v3 = vi * 3, v2 = vi * 2;
+        xyz[v3] = ax; xyz[v3 + 1] = y; xyz[v3 + 2] = bz;
+        norms[v3] = nx * inv; norms[v3 + 1] = ny * inv; norms[v3 + 2] = nz * inv;
+        uv[v2] = (sx + 1 + a) * invAtlas; uv[v2 + 1] = vCoord;
+        if (i < n && j < n) {
+          indices[ii++] = vi; indices[ii++] = vi + row; indices[ii++] = vi + 1;
+          indices[ii++] = vi + 1; indices[ii++] = vi + row; indices[ii++] = vi + row + 1;
+        }
+        vi++;
+      }
     }
   }
   // Skirts close T-junctions against coarser neighbour chunks using DUPLICATED vertices
@@ -630,7 +692,7 @@ export function addBiomes(scene, label, world, art, renderer) {
     const byKind = {};
     for (const p of ch.objects) {
       const id = p.zone === 'woods' && scorched(changes, p.x, p.z) ? 'snag' : p.zone;
-      (byKind[id] ??= []).push([p.x, world.groundY(p.x, p.z) - .06, p.z, p.size, p.x]);
+      (byKind[id] ??= []).push([p.x, chunkGroundY(ch, p.x, p.z) - .06, p.z, p.size, p.x]);
     }
     for (const [id, spots] of Object.entries(byKind)) {
       landmarks[id] = packSpots(spots);
@@ -700,7 +762,7 @@ export function addBiomes(scene, label, world, art, renderer) {
             // Coarse gaps break up the flowers into drifts along the open trail.
             const density = burned ? (hash(Math.floor(x / 6), Math.floor(z / 6)) < .28 ? .10 : .59) : .24;
             if (hash(x, z) >= density) continue;
-            (burned ? flowerSpots : spots).push([x, world.groundY(x, z) - .02, z, .72 + hash(z, x) * .68, hash(x * 3, z * 7) * Math.PI * 2]);
+            (burned ? flowerSpots : spots).push([x, chunkGroundY(ch, x, z) - .02, z, .72 + hash(z, x) * .68, hash(x * 3, z * 7) * Math.PI * 2]);
           }
           grassData = packSpots(spots);
         }
@@ -838,17 +900,19 @@ export function addBiomes(scene, label, world, art, renderer) {
           cullSphere.center.set(c.x0 + CHUNK * 0.5 + sx, 4, c.z0 + CHUNK * 0.5 + sz);
           vis = frustum.intersectsSphere(cullSphere);
         }
-        if (vis !== c.inView) { c.inView = vis; visChanged = true; }
+        if (vis !== c.inView) {
+          c.inView = vis;
+          visChanged = true;
+          if (c.hasWater) waterDirty = true;
+          if (c.planks) plankPool.dirty = true;
+          if (c.grass) grassPool.dirty = true;
+          if (c.flowers) flowerPool.dirty = true;
+          const pools = c.lod >= 2 ? distantPools : landmarkPools;
+          for (const id of landmarkIds) if (c.landmarks[id]) pools[id].dirty = true;
+        }
         if (vis) visibleChunks.push(c);
       }
-      if (visChanged) {
-        terrainDirty = true;
-        waterDirty = true;
-        plankPool.dirty = true;
-        grassPool.dirty = true;
-        flowerPool.dirty = true;
-        for (const id of landmarkIds) { landmarkPools[id].dirty = true; distantPools[id].dirty = true; }
-      }
+      if (visChanged) terrainDirty = true;
     }
 
     if (atlasDirty) {
@@ -953,6 +1017,18 @@ export function makeSeaCow(world, art) {
   return pool;
 }
 
+const forageMatCache = new Map();
+function sharedForageMat(color) {
+  const key = color || '#ffffff';
+  let mat = forageMatCache.get(key);
+  if (!mat) {
+    mat = lambertMaterial({ vertexColors: true, color: key });
+    forageMatCache.set(key, mat);
+  }
+  return mat;
+}
+let sharedFlowerGeo, sharedFlowerMat;
+
 export function createForage(spot, label, art) {
   const group = new THREE.Group(), tint = foodColor(spot.zone);
   const fMod = art?.models?.forage;
@@ -960,10 +1036,9 @@ export function createForage(spot, label, art) {
     const part = (name, color) => {
       const src = fMod.getObjectByName(name);
       if (!src?.geometry) return null;
-      const m = new THREE.Mesh(src.geometry, lambertMaterial({
-        vertexColors: true, color: color || '#ffffff',
-      }));
+      const m = new THREE.Mesh(src.geometry, sharedForageMat(color));
       m.userData.sharedGeo = true;
+      m.userData.sharedMat = true;
       return m;
     };
     if (spot.zone === 'salt') {
@@ -996,7 +1071,11 @@ export function createForage(spot, label, art) {
     }
   }
   if (spot.zone === 'storm-woods') {
-    const flowers = new THREE.Mesh(fireweed(), lambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    sharedFlowerGeo ||= fireweed();
+    sharedFlowerMat ||= lambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    const flowers = new THREE.Mesh(sharedFlowerGeo, sharedFlowerMat);
+    flowers.userData.sharedGeo = true;
+    flowers.userData.sharedMat = true;
     flowers.scale.setScalar(1.7);
     flowers.position.x = .64;
     group.add(flowers);

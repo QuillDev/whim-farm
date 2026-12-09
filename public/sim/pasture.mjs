@@ -439,10 +439,9 @@ export function buildCowBrush(art, pastureGroup) {
   tipTex.wrapS = tipTex.wrapT = THREE.RepeatWrapping;
   tipTex.repeat.set(3, 3);
 
-  const fuzzMat = new THREE.MeshLambertMaterial({
+  const fuzzMat = lambertMaterial({
     map: tipTex,
     alphaTest: 0.5,
-    transparent: false,
     side: THREE.DoubleSide,
   });
   const fuzzGeos = [0.05, 0.1].map(offset => {
