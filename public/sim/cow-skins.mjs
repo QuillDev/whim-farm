@@ -98,11 +98,13 @@ export function newAnim() {
 
 // Where the camera is and from how far cows switch to their one-mesh look.
 // range is the render distance, so cows go one-mesh sooner when the detail level drops.
-const view = { x: 0, z: 0, far: 30 };
+// The cute near model costs about 3x the plain one, so cute cows switch much closer; plain cows keep their distance.
+const view = { x: 0, z: 0, far: 30, cuteFar: 17 };
 export function setCowView(x, z, range) {
   view.x = x;
   view.z = z;
   view.far = Math.min(40, Math.max(16, range * 0.3));
+  view.cuteFar = Math.min(18, Math.max(10, range * 0.13));
 }
 
 export function cowBounce(cow) {
@@ -144,7 +146,8 @@ export function tickCow(cow) {
   }
 
   const d = Math.hypot(cow.position.x - view.x, cow.position.z - view.z);
-  const far = !!(s.far || u.instanced) && (a.far ? d > view.far * 0.95 : d > view.far * 1.05);
+  const at = u.cute ? view.cuteFar : view.far;
+  const far = !!(s.far || u.instanced) && (a.far ? d > at * 0.95 : d > at * 1.05);
   a.far = far;
   if (s.far) {
     if (s.far.visible !== far) s.far.visible = far;
