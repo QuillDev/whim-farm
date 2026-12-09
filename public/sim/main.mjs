@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { loadArtAssets } from '../assets.mjs';
 import { addBiomes, createForage, makeSeaCow, pushOffSeaCow, tickWater } from '../biomes.mjs';
 import { CALF_RADIUS, calfAt } from '../calves.mjs';
-import { closedCells, repairTarget } from '../chunk-changes.mjs';
+import { closedCells, repairTarget, scorched } from '../chunk-changes.mjs';
 import { subdivideSky } from '../sky-mesh.mjs';
 import { createRenderer, skyGradient } from '../gpu.mjs';
 import { grazingUI } from '../grazing-ui.mjs';
@@ -99,6 +99,7 @@ async function boot() {
   let activeBales = [];
   let changes = { bridges: [], burns: [], harvests: [] };
   let closed = new Set();
+  let activeBurn = null;
   let overlayKey = '';
   let overlayVersion = 0;
 
@@ -273,7 +274,10 @@ async function boot() {
     if (data.stormScale) stormScale = data.stormScale;
     if (data.changes) {
       changes = data.changes;
-      const key = JSON.stringify([data.changes.bridges, data.changes.burns]);
+      const fire = data.storm;
+      activeBurn = fire?.kind === 'wildfire' && fire.stage === 'active'
+        ? changes.burns.find(b => b.x === fire.x && b.z === fire.z) : null;
+      const key = JSON.stringify([changes.bridges, changes.burns]);
       if (key !== overlayKey) {
         overlayKey = key;
         overlayVersion++;
@@ -306,6 +310,7 @@ async function boot() {
         forage.set(spot.zone, patch);
         scene.add(patch);
       }
+      if (patch.userData.flowers) patch.userData.flowers.visible = scorched(changes, spot.x, spot.z);
       if (player.eating === patch && spot.in === 0) continue;
       if (player.eating === patch) player.eating = null;
       patch.position.set(spot.x, world.groundY(spot.x, spot.z), spot.z);
@@ -1248,6 +1253,7 @@ async function boot() {
       frustum,
       player.yaw,
       player.pitch,
+      activeBurn,
     );
     renderPipeline.setChunks(chunkCount);
     renderPipeline.drawBudgeted();

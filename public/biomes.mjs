@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { conifer, fireweed } from './foliage.mjs';
 import { scorched } from './chunk-changes.mjs';
 import { guideMesh, guideName } from './trail-guide.mjs';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -45,10 +46,7 @@ function fallbackLandmark(id) {
   const group = new THREE.Group();
   const cone = (radius, height, sides, color, x, y, z) =>
     mesh(new THREE.ConeGeometry(radius, height, sides), color, x, y, z);
-  if (id === 'woods') {
-    group.add(mesh(new THREE.CylinderGeometry(.3, .45, 2.5, 7), '#695040', 0, 1.25, 0),
-      cone(2.4, 4.3, 8, '#285b49', 0, 3.4, 0), cone(1.65, 3.6, 8, '#40775b', 0, 5.2, 0));
-  } else if (id === 'salt') {
+  if (id === 'salt') {
     for (const [x, size, angle] of [[0, 1.3, .18], [1, .85, -.45], [-.8, .65, .5]]) {
       const crystal = mesh(new THREE.OctahedronGeometry(size), '#faeada', x, size, 0);
       crystal.scale.y = 1.6; crystal.rotation.z = angle; group.add(crystal);
@@ -76,11 +74,7 @@ function distantLandmark(id) {
     const m = mesh(new THREE.CylinderGeometry(rt, rb, h, seg, 1, true), col, x, y, z);
     parts.push(m);
   };
-  if (id === 'woods') {
-    addCyl(.36, .46, 2.5, 4, '#614533', 0, 1.25, 0);
-    addCone(2.45, 3.9, 5, '#2d6248', 0, 3.35, 0);
-    addCone(1.68, 3.6, 5, '#4b9569', 0, 5.25, 0);
-  } else if (id === 'bog') {
+  if (id === 'bog') {
     addCyl(.30, .42, 2.5, 4, '#e1d3bb', 0, 1.25, 0);
     addCone(1.65, 1.05, 6, '#a25072', 0, 2.95, 0);
     addCyl(.18, .26, 1.25, 4, '#e1d3bb', 1.45, .62, 0);
@@ -399,7 +393,11 @@ export function addBiomes(scene, label, world, art, renderer) {
   const live = new Map(), prototypes = {}, distantPrototypes = {};
   const shade = instancedLambert({ vertexColors: true });
 
-  for (const id of ['woods', 'salt', 'ridge', 'bog']) {
+  for (const [id, snag] of [['woods', false], ['snag', true]]) {
+    prototypes[id] = conifer(snag, false);
+    distantPrototypes[id] = conifer(snag, true);
+  }
+  for (const id of ['salt', 'ridge', 'bog']) {
     const glbMesh = art?.models?.landmarks?.getObjectByName(id);
     if (glbMesh?.geometry) {
       prototypes[id] = glbMesh.geometry;
@@ -536,6 +534,7 @@ export function addBiomes(scene, label, world, art, renderer) {
   const tuft = makeGrassTuftGeo();
   const green = instancedLambert({ vertexColors: true, side: THREE.DoubleSide, keepFrontNormal: true, grassCull });
   const grassPool = makeInstancedPool(tuft, green, 5, scene, 512);
+  const flowerPool = makeInstancedPool(fireweed(), green, 5, scene);
 
   // Single instanced draw call for all chunk water planes.
   const oceanProto = new THREE.PlaneGeometry(CHUNK, CHUNK);
@@ -586,6 +585,8 @@ export function addBiomes(scene, label, world, art, renderer) {
     waterDirty = false;
   }
 
+  let activeBurn = null;
+
   function build(ch, lod, changes, closed, version) {
     const group = new THREE.Group();
     const dispose = [];
@@ -626,16 +627,18 @@ export function addBiomes(scene, label, world, art, renderer) {
 
     // trees and rocks stand as far as the ground does, so they fade in with the fog instead of popping
     const landmarks = {};
-    for (const id of landmarkIds) {
-      const spots = ch.objects.filter(s => s.zone === id).map(p => [p.x, world.groundY(p.x, p.z) - .06, p.z, p.size, p.x]);
-      const packed = packSpots(spots);
-      if (packed) {
-        landmarks[id] = packed;
-        (lod >= 2 ? distantPools[id] : landmarkPools[id]).dirty = true;
-      }
+    const byKind = {};
+    for (const p of ch.objects) {
+      const id = p.zone === 'woods' && scorched(changes, p.x, p.z) ? 'snag' : p.zone;
+      (byKind[id] ??= []).push([p.x, world.groundY(p.x, p.z) - .06, p.z, p.size, p.x]);
+    }
+    for (const [id, spots] of Object.entries(byKind)) {
+      landmarks[id] = packSpots(spots);
+      (lod >= 2 ? distantPools[id] : landmarkPools[id]).dirty = true;
     }
 
     let grassBuilt = false, grassData = null, removed = false;
+    const flowerSpots = [];
     const siteGroups = new Map();
     const entry = {
       lod,
@@ -649,6 +652,14 @@ export function addBiomes(scene, label, world, art, renderer) {
       hasWater,
       landmarks,
       grass: null,
+      flowers: null,
+      syncFlowers() {
+        if (entry.lod !== 0 || !flowerSpots.length) return;
+        const growing = activeBurn ? flowerSpots.filter(([x, , z]) =>
+          Math.hypot(x - activeBurn.x, z - activeBurn.z) > activeBurn.radius) : flowerSpots;
+        entry.flowers = packSpots(growing);
+        flowerPool.dirty = true;
+      },
       setLod(nextLod) {
         if (entry.lod === nextLod) return;
         const wasDistant = entry.lod >= 2, nowDistant = nextLod >= 2;
@@ -671,6 +682,7 @@ export function addBiomes(scene, label, world, art, renderer) {
         if (hasWater) waterDirty = true;
         for (const id of landmarkIds) if (landmarks[id]) (entry.lod >= 2 ? distantPools[id] : landmarkPools[id]).dirty = true;
         if (entry.grass) grassPool.dirty = true;
+        if (entry.flowers) flowerPool.dirty = true;
       },
     };
 
@@ -684,16 +696,19 @@ export function addBiomes(scene, label, world, art, renderer) {
             if (!ch.walk[i] || ch.road[i] || bIdx > 2) continue;
             const lx = i % N, lz = Math.floor(i / N);
             const x = x0 + (lx + .5) * CELL, z = z0 + (lz + .5) * CELL;
-            if (hash(x, z) < .24 && !scorched(changes, x, z)) {
-              spots.push([x, world.groundY(x, z) - .02, z, .72 + hash(z, x) * .68, hash(x * 3, z * 7) * Math.PI * 2]);
-            }
+            const burned = scorched(changes, x, z);
+            // Coarse gaps break up the flowers into drifts along the open trail.
+            const density = burned ? (hash(Math.floor(x / 6), Math.floor(z / 6)) < .28 ? .10 : .59) : .24;
+            if (hash(x, z) >= density) continue;
+            (burned ? flowerSpots : spots).push([x, world.groundY(x, z) - .02, z, .72 + hash(z, x) * .68, hash(x * 3, z * 7) * Math.PI * 2]);
           }
           grassData = packSpots(spots);
         }
         if (entry.grass !== grassData) { entry.grass = grassData; if (grassData) grassPool.dirty = true; }
-      } else if (entry.grass) {
-        entry.grass = null;
-        grassPool.dirty = true;
+        entry.syncFlowers();
+      } else {
+        if (entry.grass) { entry.grass = null; grassPool.dirty = true; }
+        if (entry.flowers) { entry.flowers = null; flowerPool.dirty = true; }
       }
 
       for (const s of ch.sites) {
@@ -761,7 +776,13 @@ export function addBiomes(scene, label, world, art, renderer) {
   let lastCullX = Infinity, lastCullZ = Infinity, lastCullYaw = Infinity, lastCullPitch = Infinity, lastCullRange = -1;
   const cullSphere = new THREE.Sphere(new THREE.Vector3(), 52);
   const visibleChunks = [];
-  return (x, z, range, detail, changes, closed, version, frustum, camYaw = NaN, camPitch = NaN) => {
+  return (x, z, range, detail, changes, closed, version, frustum, camYaw = NaN, camPitch = NaN, burning = null) => {
+    // When the fire passes, reveal only the flower batch. Terrain and trees
+    // continue to follow the persisted chunk snapshot's version.
+    if (activeBurn?.id !== burning?.id) {
+      activeBurn = burning;
+      for (const c of live.values()) c.syncFlowers();
+    }
     const gr = detail === 0 ? 9 : 20;
     grassCull.value.set(x, z, gr * gr);
     const ox = Math.round(x / 256) * 256, oz = Math.round(z / 256) * 256;
@@ -805,7 +826,7 @@ export function addBiomes(scene, label, world, art, renderer) {
     // Frustum-cull loaded chunks only when the camera moved/turned or chunk set changed.
     const camMoved = Math.abs(x - lastCullX) > 0.1 || Math.abs(z - lastCullZ) > 0.1 ||
       Math.abs(camYaw - lastCullYaw) > 0.002 || Math.abs(camPitch - lastCullPitch) > 0.002 || range !== lastCullRange;
-    if (camMoved || terrainDirty || waterDirty || plankPool.dirty || grassPool.dirty ||
+    if (camMoved || terrainDirty || waterDirty || plankPool.dirty || grassPool.dirty || flowerPool.dirty ||
         landmarkIds.some(id => landmarkPools[id].dirty || distantPools[id].dirty)) {
       lastCullX = x; lastCullZ = z; lastCullYaw = camYaw; lastCullPitch = camPitch; lastCullRange = range;
       let visChanged = false;
@@ -825,6 +846,7 @@ export function addBiomes(scene, label, world, art, renderer) {
         waterDirty = true;
         plankPool.dirty = true;
         grassPool.dirty = true;
+        flowerPool.dirty = true;
         for (const id of landmarkIds) { landmarkPools[id].dirty = true; distantPools[id].dirty = true; }
       }
     }
@@ -850,6 +872,7 @@ export function addBiomes(scene, label, world, art, renderer) {
     }
     if (waterDirty) rebuildWater(visibleChunks);
     if (plankPool.dirty) plankPool.rebuild(visibleChunks, c => c.planks);
+    if (flowerPool.dirty) flowerPool.rebuild(visibleChunks, c => c.flowers);
     if (grassPool.dirty) grassPool.rebuild(visibleChunks, c => c.grass);
     for (const id of landmarkIds) {
       if (landmarkPools[id].dirty) landmarkPools[id].rebuild(visibleChunks, c => c.lod < 2 ? c.landmarks[id] : null);
@@ -964,6 +987,13 @@ export function createForage(spot, label, art) {
         group.add(mesh(new THREE.SphereGeometry(.2, 8, 5), tint, Math.sin(a) * .66, .85 + (i % 3) * .13, Math.cos(a) * .66));
       }
     }
+  }
+  if (spot.zone === 'storm-woods') {
+    const flowers = new THREE.Mesh(fireweed(), lambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    flowers.scale.setScalar(1.7);
+    flowers.position.x = .64;
+    group.add(flowers);
+    group.userData.flowers = flowers;
   }
   const marker = new THREE.Sprite(new THREE.SpriteMaterial({ map: label(spot.name + ' +' + spot.pts, '#fff4d4') }));
   marker.scale.set(3.2, 1.15, 1); marker.position.y = 2.25; group.add(marker);
