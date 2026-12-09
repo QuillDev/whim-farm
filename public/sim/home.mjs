@@ -46,3 +46,38 @@ document.getElementById('lease').innerHTML = leaseScheduleRows()
       `<tr${i === 1 ? ' class="total"' : ''}><td>${label}</td><td class="n">${formatUsd(value)}</td></tr>`,
   )
   .join('');
+
+const room = new URLSearchParams(location.search).get('room') || 'pasture';
+const query = room === 'pasture' ? '' : '?room=' + encodeURIComponent(room);
+const play = document.querySelector('.play');
+play.href = '/sim.html' + query + '#play';
+document.getElementById('full-board').href = 'board.html' + query;
+function count(event) {
+  if (room === 'pasture') navigator.sendBeacon?.('/api/visit?event=' + event);
+}
+count('landing');
+play.addEventListener('click', () => count('play'));
+
+const online = document.getElementById('online');
+const ranks = document.getElementById('ranks');
+async function refreshHerd() {
+  try {
+    const res = await fetch('/api/board' + query);
+    if (!res.ok) throw new Error();
+    const { live, board } = await res.json();
+    online.textContent = `${live} ${live === 1 ? 'cow' : 'cows'} online now`;
+    ranks.replaceChildren(...board.slice(0, 5).map(({ name, pts }) => {
+      const li = document.createElement('li');
+      const score = document.createElement('b');
+      score.textContent = pts.toLocaleString();
+      li.append(name, ' ', score);
+      return li;
+    }));
+    if (!board.length) ranks.textContent = 'no scores yet';
+  } catch {
+    online.textContent = 'herd unavailable';
+    ranks.replaceChildren();
+  }
+}
+refreshHerd();
+setInterval(refreshHerd, 10000);

@@ -3,8 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>be cow1 · whim.farm</title>
-<meta name="description" content="first-person cow simulator. you are cow1. eat hay, moo, pay down the lease.">
+<title>be the cow · whim.farm</title>
+<meta name="description" content="walk the 3d pasture, graze with the herd and bring your hay home to the barn.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://whim.farm/sim.html">
+<meta property="og:title" content="be the cow · whim.farm">
+<meta property="og:description" content="walk the 3d pasture, graze with the herd and bring your hay home to the barn.">
+<meta property="og:image" content="https://whim.farm/pasture.jpg">
+<meta property="og:image:alt" content="a cow in the 3d pasture at whim.farm">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐄</text></svg>">
 <link rel="stylesheet" href="farm.css">
 <link rel="stylesheet" href="sim-ui.css">
@@ -38,6 +46,7 @@
 </div>
 
 <div class="overlay" id="overlay">
+  <script>if (location.hash === '#play') document.getElementById('overlay').classList.add('hidden');</script>
   <div class="card">
     <div class="tag nametag">
       <label for="cow-name">name your cow</label>

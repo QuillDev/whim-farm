@@ -531,12 +531,12 @@ async function boot() {
   });
 
   // Join card
-  const defaultName = 'cow-' + Math.random().toString(36).slice(2, 6);
-  nameInputEl.value = myName;
+  const defaultName = 'cow-' + Math.random().toString(36).slice(2, 10);
+  nameInputEl.value = myName || defaultName;
   nameInputEl.placeholder = defaultName;
 
-  function join() {
-    resumeAudio();
+  function join(gesture = true) {
+    if (gesture) resumeAudio();
     myName = cleanName(nameInputEl.value) || defaultName;
     localStorage.setItem(NAME_KEY, myName);
     farm.ensureLocalRow(myName);
@@ -560,11 +560,11 @@ async function boot() {
     overlayEl.classList.add('hidden');
     renderHud();
     renderBoard();
-    input.requestLock();
+    if (gesture) input.requestLock();
     net.start();
   }
 
-  document.getElementById('join').addEventListener('click', join);
+  document.getElementById('join').addEventListener('click', () => join());
   nameInputEl.addEventListener('keydown', e => {
     if (e.key === 'Enter') join();
   });
@@ -1233,6 +1233,12 @@ async function boot() {
   };
   console.info('whim.farm renderer: ' + backend);
 
+  if (location.hash === '#play') {
+    join(false);
+    addEventListener('pointerdown', resumeAudio, { once: true });
+    addEventListener('keydown', resumeAudio, { once: true });
+    toast(isTouch ? 'stick to walk · drag to look' : 'wasd to walk · click to look', 3500);
+  }
   createFrameLoop(frame).start();
 }
 

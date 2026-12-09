@@ -11,7 +11,7 @@ if (room !== 'pasture') {
   roomEl.append('room ', nameEl);
   roomEl.hidden = false;
   for (const id of ['play', 'play-nav']) {
-    document.getElementById(id).href = 'sim.html?room=' + encodeURIComponent(room);
+    document.getElementById(id).href = 'sim.html?room=' + encodeURIComponent(room) + '#play';
   }
 }
 

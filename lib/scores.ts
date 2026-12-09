@@ -104,6 +104,7 @@ function db(): DatabaseSync {
   const d = new DatabaseSync(path);
   d.exec(`
     pragma journal_mode = wal;
+    create table if not exists visits (day text not null, event text not null, n integer not null, primary key(day,event));
     create table if not exists sessions (
       id text primary key, room text not null, name text not null,
       created_at integer not null, last_seen integer not null);
@@ -139,6 +140,10 @@ function db(): DatabaseSync {
   initSofr(d);
   g.whimFarmDb = d;
   return d;
+}
+
+export function countVisit(event: "landing" | "play" | "joined") {
+  db().prepare("insert into visits values (date('now'), ?, 1) on conflict(day,event) do update set n=n+1").run(event);
 }
 
 export const cleanName = (n: unknown) =>
@@ -238,7 +243,11 @@ function atomic<T>(fn: () => T) {
   catch (err) { d.exec(err instanceof Refusal ? 'commit' : 'rollback'); throw err; }
 }
 export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
-  return atomic(() => openSession(nameIn, roomIn, keyIn));
+  return atomic(() => {
+    const session = openSession(nameIn, roomIn, keyIn);
+    if (session.room === 'pasture') countVisit('joined');
+    return session;
+  });
 }
 function openSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   const name = cleanName(nameIn);
