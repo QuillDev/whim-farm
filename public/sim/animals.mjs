@@ -43,6 +43,9 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   const oldFarGeo = firstGeometry(art?.models?.oldCowFar);
   const cuteFarGeo = firstGeometry(art?.models?.cuteCowFar);
   const cuteMat = cuteLayout ? cuteCowMaterial() : null;
+  // The cute head tops out near 2.5 (and hops 0.3 higher), so her tag sits above the plain cow's.
+  const LABEL_Y = 2.55;
+  const CUTE_LABEL_Y = 3.05;
 
   function farMesh(geometry, material) {
     if (!geometry) return null;
@@ -166,6 +169,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     }
     u.skin = want;
     u.cute = want === u.skins.fluffy;
+    u.sprite.position.y = u.cute ? CUTE_LABEL_Y : LABEL_Y;
     u.anim.far = false;
   }
 
@@ -217,7 +221,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
       const nameTex = createLabelTexture(name);
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTex, depthWrite: false }));
       sprite.scale.set(1.4, 0.5, 1);
-      sprite.position.y = 2.55;
+      sprite.position.y = cuteLayout ? CUTE_LABEL_Y : LABEL_Y;
       c.add(sprite);
       const head = new THREE.Object3D();
       head.position.y = 1.55;
