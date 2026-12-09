@@ -56,9 +56,8 @@ const SKY_LIGHT_GLSL = `
   uniform float uStars;
   void skyLight(vec3 dir, out vec3 glow, out vec3 cloud, out vec2 marksLight) {
     float corona = smoothstep(0.85, 1.0, dot(dir, uSun));
-    vec3 base = mix(uBottom, uTop, smoothstep(0.045, 0.59, dir.y));
-    glow = mix(base, vec3(1.0, 0.47, 0.055), corona * corona * uStrength.y * 0.92);
-    cloud = mix(uTop * 0.58, uBottom * 1.28, 0.45 + 0.45 * corona * uStrength.x);
+    glow = mix(uBottom, uTop, smoothstep(-0.07, 0.52, dir.y));
+    cloud = mix(uBottom * 0.85, vec3(0.95, 0.93, 0.79), 0.60 * uStrength.x * (1.0 - uStars));
     marksLight = vec2(uStars * smoothstep(0.08, 0.36, dir.y), corona * uStrength.y);
   }
 `;
@@ -144,35 +143,30 @@ export function skyGradient(bottomColor, seed) {
   return { material, compactMaterial, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
-// Lean vertex-lit painterly terrain shader with conditional textureGrad biome splatting.
-export function terrainMaterial(tex, colorMap, splatMap) {
+// One streamed paint sample. Integer harmonics repeat at the 256 m terrain rebase.
+export function terrainMaterial(colorMap) {
   return new THREE.ShaderMaterial({
     fog: true,
     uniforms: {
       ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
       ...LIGHT_UNIFORMS,
       uColorMap: { value: colorMap },
-      uSplatMap: { value: splatMap },
-      uGrass: { value: tex.grass },
-      uForest: { value: tex.forest },
-      uSand: { value: tex.sand },
-      uRock: { value: tex.rock },
-      uBog: { value: tex.bog },
-      uRoad: { value: tex.road },
+      uStrength: { value: solarStrength },
     },
     vertexShader: `
       ${VERTEX_LAMBERT_GLSL}
       uniform float fogNear;
       uniform float fogFar;
+      uniform vec2 uStrength;
       varying vec2 vTerrainUv;
-      varying vec2 vTileUv;
+      varying vec2 vPhase;
       varying vec3 vLight;
       varying float vFog;
       void main() {
         vTerrainUv = uv;
-        vTileUv = position.xz * 0.125;
+        vPhase = position.xz * (6.283185307 / 256.0);
         float macro = 0.96 + 0.055 * sin(position.x * 0.19634954) * cos(position.z * 0.19634954);
-        vLight = evalLambert(normal) * macro;
+        vLight = mix(evalLambert(normal) * macro, vec3(0.95), 0.45 * uStrength.x);
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         vFog = smoothstep(fogNear, fogFar, length(mvPosition.xyz));
         gl_Position = projectionMatrix * mvPosition;
@@ -181,16 +175,9 @@ export function terrainMaterial(tex, colorMap, splatMap) {
     fragmentShader: `
       ${FAST_SRGB_GLSL}
       uniform sampler2D uColorMap;
-      uniform sampler2D uSplatMap;
-      uniform sampler2D uGrass;
-      uniform sampler2D uForest;
-      uniform sampler2D uSand;
-      uniform sampler2D uRock;
-      uniform sampler2D uBog;
-      uniform sampler2D uRoad;
       uniform vec3 fogColor;
       varying vec2 vTerrainUv;
-      varying vec2 vTileUv;
+      varying vec2 vPhase;
       varying vec3 vLight;
       varying float vFog;
       void main() {
@@ -198,39 +185,12 @@ export function terrainMaterial(tex, colorMap, splatMap) {
           gl_FragColor = vec4(fogColor, 1.0);
           return;
         }
-        vec2 ddx = dFdx(vTileUv);
-        vec2 ddy = dFdy(vTileUv);
-        vec4 cSample = texture2D(uColorMap, vTerrainUv);
-        float wRoad = cSample.a;
-        vec3 withRoad;
-        if (wRoad > 0.996) {
-          withRoad = textureGrad(uRoad, vTileUv, ddx, ddy).rgb;
-        } else {
-          vec4 sSample = texture2D(uSplatMap, vTerrainUv);
-          vec3 ground;
-          float sSum = sSample.r + sSample.g + sSample.b + sSample.a;
-          if (sSum < 0.004) {
-            ground = textureGrad(uGrass, vTileUv, ddx, ddy).rgb;
-          } else if (sSample.r > 0.996) {
-            ground = textureGrad(uForest, vTileUv, ddx, ddy).rgb;
-          } else if (sSample.g > 0.996) {
-            ground = textureGrad(uSand, vTileUv, ddx, ddy).rgb;
-          } else if (sSample.b > 0.996) {
-            ground = textureGrad(uRock, vTileUv, ddx, ddy).rgb;
-          } else if (sSample.a > 0.996) {
-            ground = textureGrad(uBog, vTileUv, ddx, ddy).rgb;
-          } else {
-            float wGrass = clamp(1.0 - sSum, 0.0, 1.0);
-            ground = vec3(0.0);
-            if (wGrass > 0.004) ground += textureGrad(uGrass, vTileUv, ddx, ddy).rgb * wGrass;
-            if (sSample.r > 0.004) ground += textureGrad(uForest, vTileUv, ddx, ddy).rgb * sSample.r;
-            if (sSample.g > 0.004) ground += textureGrad(uSand, vTileUv, ddx, ddy).rgb * sSample.g;
-            if (sSample.b > 0.004) ground += textureGrad(uRock, vTileUv, ddx, ddy).rgb * sSample.b;
-            if (sSample.a > 0.004) ground += textureGrad(uBog, vTileUv, ddx, ddy).rgb * sSample.a;
-          }
-          withRoad = wRoad > 0.004 ? mix(ground, textureGrad(uRoad, vTileUv, ddx, ddy).rgb, wRoad) : ground;
-        }
-        vec3 col = withRoad * cSample.rgb * vLight;
+        vec4 paint = texture2D(uColorMap, vTerrainUv);
+        float islands = sin(6.0 * vPhase.x + 1.7 * sin(5.0 * vPhase.y))
+          + 0.68 * cos(dot(vPhase, vec2(2.0, 14.0)))
+          + 0.23 * cos(dot(vPhase, vec2(16.0, -4.0)));
+        float highlight = paint.a * smoothstep(0.18, 0.26, islands);
+        vec3 col = paint.rgb * (1.0 + vec3(0.29, 0.194, 0.29) * highlight) * vLight;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, vFog);
@@ -239,18 +199,15 @@ export function terrainMaterial(tex, colorMap, splatMap) {
   });
 }
 
-// Lean animated painterly water surface (constant upward normal lighting).
-export function waterMaterial(waterTex, timeUniform, instanced = false) {
-  const flatColor = new THREE.Color('#4589a8');
+// Broad moving ripples. Whole waves fit a 64 m ocean chunk.
+export function waterMaterial(timeUniform, instanced = false) {
   return new THREE.ShaderMaterial({
     fog: true,
-    transparent: !!waterTex,
+    transparent: true,
     uniforms: {
       ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
-      uWaterTex: { value: waterTex },
       uTime: timeUniform,
       uWaterLight: { value: light.up },
-      uFlatColor: { value: flatColor },
     },
     vertexShader: `
       ${instanced ? 'attribute vec3 iOffset;' : ''}
@@ -258,7 +215,7 @@ export function waterMaterial(waterTex, timeUniform, instanced = false) {
       varying float vFogDepth;
       void main() {
         vec3 p = ${instanced ? 'position + iOffset' : 'position'};
-        vWaterUv = ${instanced ? 'vec2(position.x, -position.z)' : 'position.xy'} * 0.125;
+        vWaterUv = ${instanced ? 'vec2(position.x, -position.z)' : 'position.xy'} * (6.283185307 / 64.0);
         vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
         vFogDepth = length(mvPosition.xyz);
         gl_Position = projectionMatrix * mvPosition;
@@ -267,24 +224,17 @@ export function waterMaterial(waterTex, timeUniform, instanced = false) {
     fragmentShader: `
       ${FAST_SRGB_GLSL}
       uniform vec3 uWaterLight;
-      ${waterTex ? 'uniform sampler2D uWaterTex; uniform float uTime;' : 'uniform vec3 uFlatColor;'}
+      uniform float uTime;
       uniform vec3 fogColor;
       uniform float fogNear;
       uniform float fogFar;
       varying vec2 vWaterUv;
       varying float vFogDepth;
       void main() {
-        ${waterTex ? `
-          vec2 uv1 = vWaterUv + vec2(uTime * 0.018, uTime * 0.012);
-          vec2 uv2 = vWaterUv * 0.75 + vec2(uTime * -0.014, uTime * 0.016);
-          vec3 col = mix(texture2D(uWaterTex, uv1).rgb, texture2D(uWaterTex, uv2).rgb, 0.45) * uWaterLight * vec3(0.95, 1.0, 1.03);
-          float alpha = 0.92;
-        ` : `
-          vec3 col = uFlatColor * uWaterLight;
-          float alpha = 1.0;
-        `}
+        float ripple = sin(8.0 * vWaterUv.y + 0.55 * uTime + 2.0 * sin(3.0 * vWaterUv.x - 0.24 * uTime));
+        vec3 col = mix(vec3(0.07, 0.22, 0.29), vec3(0.11, 0.29, 0.33), smoothstep(0.80, 0.90, ripple)) * uWaterLight;
         float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
-        gl_FragColor = vec4(col, alpha);
+        gl_FragColor = vec4(col, 0.92);
         #include <tonemapping_fragment>
         gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, fogFactor);
       }

@@ -168,7 +168,7 @@ export function guideMesh(THREE, art) {
   }
 
   if (art?.models?.guide) {
-    guideMaterial ||= lambertMaterial({ vertexColors: true, map: art.tex?.cowFur || null });
+    guideMaterial ||= lambertMaterial({ vertexColors: true, color: '#f3e6ce' });
     const g = cloneModel(art.models.guide, () => guideMaterial);
     g.rotation.y = Math.PI;
     return g;

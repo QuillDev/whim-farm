@@ -23,8 +23,8 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   const horn = flatMat('#e8d8b0');
   const tagM = flatMat('#f2c94c');
 
-  const cowPaint = lambertMaterial({ vertexColors: true, map: art?.tex?.cowFur || null });
-  const bisonPaint = lambertMaterial({ vertexColors: true, map: art?.tex?.bisonFur || null });
+  const cowPaint = lambertMaterial({ vertexColors: true, color: '#f3e6ce' });
+  const bisonPaint = lambertMaterial({ vertexColors: true, color: '#9d7658' });
 
   function bakeBody(root, animated, material, ownedGeometries) {
     const parts = root.children.filter(o => o.isMesh && o !== animated);
@@ -426,6 +426,52 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   bison.model.visible = false;
   scene.add(bison.model);
 
+  // One optional draw for nearby hooves, including the ground below a hopping cow.
+  const footprint = new THREE.CircleGeometry(1, 24);
+  footprint.rotateX(-Math.PI / 2);
+  const contacts = new THREE.InstancedMesh(footprint, new THREE.MeshBasicMaterial({
+    color: '#57644d', opacity: 0.25, transparent: true, depthWrite: false,
+  }), 40); // five pasture cows, up to twelve calves, fifteen peers and the bison
+  contacts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  contacts.count = 0;
+  contacts.visible = false;
+  contacts.userData.rank = 4;
+  scene.add(contacts);
+  const contactMatrix = new THREE.Matrix4();
+
+  function syncContacts(playerPos, calves, peers) {
+    contacts.count = 0;
+    function add(cow, scale) {
+      const { x, z } = cow.position;
+      if (!cow.visible || (x - playerPos.x) ** 2 + (z - playerPos.z) ** 2 > 40 ** 2
+          || contacts.count >= contacts.instanceMatrix.count) return;
+      const cos = Math.cos(cow.rotation.y), sin = Math.sin(cow.rotation.y);
+      const w = 0.95 * scale, d = 1.54 * scale;
+      const flat = Math.max(Math.abs(x), Math.abs(z)) < FENCE - 2;
+      const y = flat ? 0 : world.groundY(x, z);
+      const riseX = flat ? 0 : (world.groundY(x + w * cos, z - w * sin) - world.groundY(x - w * cos, z + w * sin)) / 2;
+      const riseZ = flat ? 0 : (world.groundY(x + d * sin, z + d * cos) - world.groundY(x - d * sin, z - d * cos)) / 2;
+      contactMatrix.set(
+        w * cos, 0, d * sin, x,
+        riseX, 1, riseZ, y + 0.028,
+        -w * sin, 0, d * cos, z,
+        0, 0, 0, 1,
+      );
+      contacts.setMatrixAt(contacts.count++, contactMatrix);
+    }
+    if (pastureGroup.visible) for (const cow of herd) add(cow, 1);
+    for (const cow of calves.values()) add(cow, cow.scale.x);
+    for (const peer of peers.values()) add(peer.cow, 1);
+    add(bison.model, 1.25);
+    contacts.visible = contacts.count > 0;
+    if (contacts.visible) {
+      contacts.instanceMatrix.clearUpdateRanges();
+      contacts.instanceMatrix.addUpdateRange(0, contacts.count * 16);
+      contacts.instanceMatrix.needsUpdate = true;
+      contacts.computeBoundingSphere();
+    }
+  }
+
   const serverNow = () => Date.now() + bison.offset;
 
   function segAt(seg, t) {
@@ -470,6 +516,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     setCowCoat,
     herd,
     syncHerdInstances,
+    syncContacts,
     bison,
     lane,
     serverNow,

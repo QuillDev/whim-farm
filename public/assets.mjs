@@ -1,19 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-function loadTex(loader, path, anisotropy = 1, fastMip = false) {
-  return new Promise(resolve => {
-    const url = new URL(path, import.meta.url).href;
-    loader.load(url, t => {
-      t.colorSpace = THREE.SRGBColorSpace;
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.anisotropy = anisotropy;
-      if (fastMip) t.minFilter = THREE.LinearMipmapNearestFilter;
-      resolve(t);
-    }, undefined, () => resolve(null));
-  });
-}
-
 function loadGlb(loader, path) {
   return new Promise(resolve => {
     const url = new URL(path, import.meta.url).href;
@@ -21,29 +8,13 @@ function loadGlb(loader, path) {
   });
 }
 
-// Preload all stylized painterly textures and Blender-sculpted GLB models in parallel.
+// Load the sculpted models and their authored markings in parallel.
 export async function loadArtAssets() {
-  const tl = new THREE.TextureLoader();
   const gl = new GLTFLoader();
   const [
-    grass, road, forest, sand, rock, bog, water,
-    woodBarn, roofShingles, woodFence, hay, cowFur, bisonFur,
     cow, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
     cuteCow, cuteCowFar, oldCowFar, cuteSnout,
   ] = await Promise.all([
-    loadTex(tl, './textures/grass.webp', 1, true),
-    loadTex(tl, './textures/dirt-road.webp', 1, true),
-    loadTex(tl, './textures/forest-floor.webp', 1, true),
-    loadTex(tl, './textures/sand.webp', 1, true),
-    loadTex(tl, './textures/rock-snow.webp', 1, true),
-    loadTex(tl, './textures/bog-moss.webp', 1, true),
-    loadTex(tl, './textures/water.webp', 1, true),
-    loadTex(tl, './textures/wood-barn.webp'),
-    loadTex(tl, './textures/roof-shingles.webp'),
-    loadTex(tl, './textures/wood-fence.webp'),
-    loadTex(tl, './textures/hay.webp'),
-    loadTex(tl, './textures/cow-fur.webp'),
-    loadTex(tl, './textures/bison-fur.webp'),
     loadGlb(gl, './models/cow.glb'),
     loadGlb(gl, './models/bison.glb'),
     loadGlb(gl, './models/barn.glb'),
@@ -60,7 +31,6 @@ export async function loadArtAssets() {
   ]);
   const guide = cuteCowFar ? null : await loadGlb(gl, './models/guide.glb');
   return {
-    tex: { grass, road, forest, sand, rock, bog, water, woodBarn, roofShingles, woodFence, hay, cowFur, bisonFur },
     models: {
       cow, guide, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
       cuteCow, cuteCowFar, oldCowFar, cuteSnout,

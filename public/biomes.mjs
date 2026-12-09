@@ -160,22 +160,26 @@ function sampleNbY(nb, cx, cz, gx, gz) {
   return heightY(c.heights[lb * (N + 1) + la], gx * CELL, gz * CELL);
 }
 
-// Padded (N+2)x(N+2) biome tint + splat weight textures so linear filtering crosses chunk borders seamlessly.
-const TINT_BY_BIOME = [
-  [255, 219, 168], // 0 pasture: sun-warmed grass
-  [255, 232, 184], // 1 meadow: warm golden clover meadow
-  [234, 246, 232], // 2 woods: cool forest emerald
-  [238, 224, 246], // 3 bog: misty plum-sage
-  [250, 238, 224], // 4 salt: pale warm mineral salt
-  [244, 250, 255], // 5 ridge: crisp alpine snow/granite
-  [255, 242, 208], // 6 coast: warm golden beach sand
+// Linear RGB bytes. The padded cells blend across chunk and biome boundaries.
+const GROUND_BY_BIOME = [
+  [57, 88, 29],    // pasture, sage
+  [78, 101, 33],   // clover meadow
+  [45, 68, 29],    // forest floor
+  [63, 58, 57],    // plum-grey bog
+  [184, 163, 132], // salt flats
+  [156, 181, 197], // alpine snow and granite
+  [159, 128, 75],  // coastal sand
 ];
+
+const RIVERBED = [45, 82, 78];
+const BRIDGE_DECK = [90, 58, 36];
+const TRAIL = [156, 119, 74];
 
 const ATLAS_SIDE = 12; // 144 chunk slots (408x408 RGBA = 665 KB)
 const SLOT_SIZE = N + 2;
 const ATLAS_DIM = ATLAS_SIDE * SLOT_SIZE;
 
-function fillChunkSlot(ch, nb, changes, closed, cDst, sDst, dstRowStride, sx, sy) {
+function fillChunkSlot(ch, nb, changes, closed, cDst, dstRowStride, sx, sy) {
   const S = SLOT_SIZE;
   const baseCellX = ch.cx * N, baseCellZ = ch.cz * N;
   const x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
@@ -199,41 +203,32 @@ function fillChunkSlot(ch, nb, changes, closed, cDst, sDst, dstRowStride, sx, sy
       const c = nb[rowOff + (Math.floor(gx / N) - ch.cx) + 1];
       const lx = gx - c.cx * N, lz = gz - c.cz * N, ci = lz * N + lx;
       const e = c.ch[ci], bIdx = c.biome[ci];
-      const isPool = c.pool[ci], isWalk = c.walk[ci];
+      const isPool = c.pool[ci];
       const isRoad = c.road[ci] && !(hasClosed && e < 0 && closed.has(`${gx}:${gz}`));
 
-      let r, g, b, roadA = 0;
-      let wForest = 0, wSand = 0, wRock = 0, wBog = 0;
-      if (isPool || (!isWalk && !isRoad)) {
-        // Underwater sandy riverbed tint
-        r = 128; g = 176; b = 186; wSand = 255;
-      } else {
-        const tint = TINT_BY_BIOME[bIdx] || TINT_BY_BIOME[0];
-        // Subtle elevation warmth (higher hills slightly crisper, lowlands richer)
-        const s = Math.max(0.86, Math.min(1.06, 1.02 - Math.max(0, e) * 0.10));
-        r = tint[0] * s; g = tint[1] * s; b = tint[2] * s;
-        if (bIdx === 2) wForest = 255;
-        else if (bIdx === 3) wBog = 255;
-        else if (bIdx === 4 || bIdx === 6) wSand = 255;
-        else if (bIdx === 5) wRock = 255;
-        if (isRoad) {
-          roadA = 255;
-          if (e < 0) { r = 184; g = 148; b = 112; }
-          else { r = 248; g = 236; b = 216; }
-        }
+      let paint = GROUND_BY_BIOME[bIdx];
+      let patch = 255;
+      if (isPool || (e < 0 && !isRoad)) {
+        paint = RIVERBED;
+      } else if (isRoad) {
+        paint = e < 0 ? BRIDGE_DECK : TRAIL;
+        patch = 0;
       }
+      let [r, g, b] = paint;
       // Composite wildfire burn scars smoothly without Canvas2D premultiplication
       for (const bn of burns) {
         const d = Math.hypot(wx - bn.x, wz - bn.z);
         if (d < bn.radius * 1.15) {
           const k = Math.max(0, Math.min(1, 1 - (d - bn.radius * 0.45) / (bn.radius * 0.7)));
           const a = k * 0.85;
-          r = r * (1 - a) + 74 * a; g = g * (1 - a) + 60 * a; b = b * (1 - a) + 56 * a;
+          r = r * (1 - a) + 22 * a; g = g * (1 - a) + 17 * a; b = b * (1 - a) + 14 * a;
         }
       }
       const p = (dstRow + px) * 4;
-      cDst[p] = Math.min(255, Math.max(0, r)); cDst[p + 1] = Math.min(255, Math.max(0, g)); cDst[p + 2] = Math.min(255, Math.max(0, b)); cDst[p + 3] = roadA;
-      sDst[p] = wForest; sDst[p + 1] = wSand; sDst[p + 2] = wRock; sDst[p + 3] = wBog;
+      cDst[p] = r;
+      cDst[p + 1] = g;
+      cDst[p + 2] = b;
+      cDst[p + 3] = patch;
     }
   }
 }
@@ -471,30 +466,19 @@ export function addBiomes(scene, label, world, art, renderer) {
     distantPrototypes[id] = distantLandmark(id);
   }
 
-  // Single 2D atlas holding color+road and biome splat weights for up to 144 live chunks.
+  // RGB holds ground paint, alpha controls patch contrast (zero on roads).
   const colorAtlasData = new Uint8Array(ATLAS_DIM * ATLAS_DIM * 4);
-  const splatAtlasData = new Uint8Array(ATLAS_DIM * ATLAS_DIM * 4);
   const colorAtlas = new THREE.DataTexture(colorAtlasData, ATLAS_DIM, ATLAS_DIM, THREE.RGBAFormat);
   colorAtlas.flipY = false;
   colorAtlas.minFilter = colorAtlas.magFilter = THREE.LinearFilter;
   colorAtlas.generateMipmaps = false;
-  const splatAtlas = new THREE.DataTexture(splatAtlasData, ATLAS_DIM, ATLAS_DIM, THREE.RGBAFormat);
-  splatAtlas.flipY = false;
-  splatAtlas.minFilter = splatAtlas.magFilter = THREE.LinearFilter;
-  splatAtlas.generateMipmaps = false;
   const slotCData = new Uint8Array(SLOT_SIZE * SLOT_SIZE * 4);
-  const slotSData = new Uint8Array(SLOT_SIZE * SLOT_SIZE * 4);
   const slotCTex = new THREE.DataTexture(slotCData, SLOT_SIZE, SLOT_SIZE, THREE.RGBAFormat);
   slotCTex.flipY = false; slotCTex.generateMipmaps = false;
-  const slotSTex = new THREE.DataTexture(slotSData, SLOT_SIZE, SLOT_SIZE, THREE.RGBAFormat);
-  slotSTex.flipY = false; slotSTex.generateMipmaps = false;
   const slotCopyPos = new THREE.Vector2();
   let atlasUploaded = false;
   const freeSlots = Array.from({ length: ATLAS_SIDE * ATLAS_SIDE }, (_, i) => ATLAS_SIDE * ATLAS_SIDE - 1 - i);
-  const useNodeTerrain = art?.tex?.grass && art?.tex?.road && art?.tex?.forest && art?.tex?.sand && art?.tex?.rock && art?.tex?.bog;
-  const terrainMat = useNodeTerrain
-    ? terrainMaterial(art.tex, colorAtlas, splatAtlas)
-    : new THREE.MeshLambertMaterial({ map: colorAtlas });
+  const terrainMat = terrainMaterial(colorAtlas);
 
   // Single merged terrain mesh for all loaded chunks, rebased on a 256m grid for float32 precision.
   let tVertCap = 16384, tIdxCap = 98304;
@@ -582,7 +566,7 @@ export function addBiomes(scene, label, world, art, renderer) {
   }
 
   const plank = new THREE.BoxGeometry(CELL + .02, .22, CELL + .02);
-  const woodOpts = art?.tex?.woodFence ? { map: art.tex.woodFence, color: '#e6d4bc' } : { color: '#8a5a35' };
+  const woodOpts = { color: '#987655' };
   const wood = lambertMaterial(woodOpts);
   const deckWood = instancedLambert(woodOpts);
   const plankPool = makeInstancedPool(plank, deckWood, 1, scene, 64);
@@ -609,7 +593,7 @@ export function addBiomes(scene, label, world, art, renderer) {
   oceanGeo.setAttribute('iOffset', wAttr);
   oceanGeo.instanceCount = 0;
   oceanGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
-  const oceanMat = waterMaterial(art?.tex?.water, waterTime, true);
+  const oceanMat = waterMaterial(waterTime, true);
   const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
   oceanMesh.visible = false;
   oceanMesh.matrixAutoUpdate = false;
@@ -656,17 +640,15 @@ export function addBiomes(scene, label, world, art, renderer) {
     const slotId = freeSlots.pop();
     const sx = (slotId % ATLAS_SIDE) * SLOT_SIZE, sy = Math.floor(slotId / ATLAS_SIDE) * SLOT_SIZE;
     if (atlasUploaded && renderer?.copyTextureToTexture) {
-      fillChunkSlot(ch, nb, changes, closed, slotCData, slotSData, SLOT_SIZE, 0, 0);
+      fillChunkSlot(ch, nb, changes, closed, slotCData, SLOT_SIZE, 0, 0);
       // WebGPU copies GPU textures; upload the refilled staging slots before each copy.
       if (renderer.backend?.isWebGPUBackend) {
         slotCTex.needsUpdate = true;
-        slotSTex.needsUpdate = true;
       }
       slotCopyPos.set(sx, sy);
       renderer.copyTextureToTexture(slotCTex, colorAtlas, null, slotCopyPos);
-      renderer.copyTextureToTexture(slotSTex, splatAtlas, null, slotCopyPos);
     } else {
-      fillChunkSlot(ch, nb, changes, closed, colorAtlasData, splatAtlasData, ATLAS_DIM, sx, sy);
+      fillChunkSlot(ch, nb, changes, closed, colorAtlasData, ATLAS_DIM, sx, sy);
       atlasDirty = true;
     }
 
@@ -917,10 +899,8 @@ export function addBiomes(scene, label, world, art, renderer) {
 
     if (atlasDirty) {
       colorAtlas.needsUpdate = true;
-      splatAtlas.needsUpdate = true;
       if (renderer?.initTexture && !atlasUploaded) {
         renderer.initTexture(colorAtlas);
-        renderer.initTexture(splatAtlas);
         atlasUploaded = true;
       }
       atlasDirty = false;
@@ -948,11 +928,9 @@ export function addBiomes(scene, label, world, art, renderer) {
 
 // Steller's sea cow, about 9 m long (public/sea-cow.glb, built by art/sea-cow.py), in a kelp pool.
 // She rides high, her bark-dark back breaking the surface, beating a slow fluke.
-export function makeSeaCow(world, art) {
+export function makeSeaCow(world) {
   const pool = new THREE.Group(), cow = new THREE.Group(), fronds = [], ripples = [], sc = world.seaCow;
-  const waterMat = art?.tex?.water
-    ? waterMaterial(art.tex.water, waterTime)
-    : new THREE.MeshLambertMaterial({ color: '#3f7f9c' });
+  const waterMat = waterMaterial(waterTime);
   const water = new THREE.Mesh(new THREE.CircleGeometry(sc.r, 48), waterMat);
   water.position.set(sc.x, -.04, sc.z);
   water.rotation.x = -Math.PI / 2;

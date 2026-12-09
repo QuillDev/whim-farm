@@ -3,7 +3,7 @@ import { HORIZON_HEIGHT, paintHorizon, paintSkyMarks } from './horizon.mjs';
 import { light, sunlight, solarStrength } from './daylight.mjs';
 
 const {
-  Fn, If, attribute, frameGroup, cameraProjectionMatrix, cameraViewMatrix, color, context, dFdx, dFdy,
+  Fn, If, attribute, frameGroup, cameraProjectionMatrix, cameraViewMatrix, context,
   mat3, mix, modelViewMatrix, modelWorldMatrix, normalGeometry, normalLocal,
   positionGeometry, positionView, reference, renderOutput, smoothstep, texture,
   uniform, uv, varying, vec2, vec3, vec4,
@@ -71,10 +71,9 @@ export function skyGradient(bottomColor, seed) {
   const body = frameUniform(sunlight), strength = frameUniform(solarStrength);
   function skyLight(ray) {
     const corona = smoothstep(0.85, 1, ray.dot(body));
-    const base = mix(bottom, top, smoothstep(0.045, 0.59, ray.y));
     return {
-      glow: mix(base, vec3(1, 0.47, 0.055), corona.mul(corona).mul(strength.y).mul(0.92)),
-      cloud: mix(top.mul(0.58), bottom.mul(1.28), corona.mul(strength.x).mul(0.45).add(0.45)),
+      glow: mix(bottom, top, smoothstep(-0.07, 0.52, ray.y)),
+      cloud: mix(bottom.mul(0.85), vec3(0.95, 0.93, 0.79), strength.x.mul(stars.oneMinus()).mul(0.60)),
       marks: vec2(stars.mul(smoothstep(0.08, 0.36, ray.y)), corona.mul(strength.y)),
     };
   }
@@ -117,45 +116,38 @@ export function skyGradient(bottomColor, seed) {
     top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
-export function terrainMaterial(tex, colorMap, splatMap) {
+export function terrainMaterial(colorMap) {
   const ground = material();
-  const tile = varying(positionGeometry.xz.mul(0.125));
-  const phase = positionGeometry.xz.mul(Math.PI / 16);
-  const light = varying(lambert(normalGeometry).mul(phase.x.sin().mul(phase.y.cos()).mul(0.055).add(0.96)));
+  const phase = varying(positionGeometry.xz.mul(2 * Math.PI / 256));
+  const macroPhase = positionGeometry.xz.mul(Math.PI / 16);
+  const macro = macroPhase.x.sin().mul(macroPhase.y.cos()).mul(0.055).add(0.96);
+  const day = frameUniform(solarStrength);
+  const lit = varying(mix(lambert(normalGeometry).mul(macro), vec3(0.95), day.x.mul(0.45)));
   ground.fragmentNode = Fn(() => {
-    const dx = dFdx(tile).toVar(), dy = dFdy(tile).toVar();
-    const tileColor = map => texture(map, tile).grad(dx, dy).rgb;
     const result = displayHaze.toVar();
     If(depth.lessThan(far), () => {
-      const color = texture(colorMap, uv()).toVar();
-      const weights = texture(splatMap, uv()).toVar();
-      const grass = weights.dot(vec4(1)).oneMinus().saturate();
-      const rgb = vec3(0).toVar();
-      If(color.a.lessThanEqual(0.996), () => {
-        for (const [map, w] of [
-          [tex.grass, grass], [tex.forest, weights.r], [tex.sand, weights.g],
-          [tex.rock, weights.b], [tex.bog, weights.a],
-        ]) {
-          If(w.greaterThan(0.004), () => { rgb.addAssign(tileColor(map).mul(w)); });
-        }
-      });
-      If(color.a.greaterThan(0.004), () => { rgb.assign(mix(rgb, tileColor(tex.road), color.a)); });
-      result.assign(fogged(rgb.mul(color.rgb).mul(light), smoothstep(near, far, depth)).rgb);
+      const paint = texture(colorMap, uv()).toVar();
+      const islands = phase.x.mul(6).add(phase.y.mul(5).sin().mul(1.7)).sin()
+        .add(phase.dot(vec2(2, 14)).cos().mul(0.68))
+        .add(phase.dot(vec2(16, -4)).cos().mul(0.23));
+      const patch = smoothstep(0.18, 0.26, islands).mul(paint.a);
+      const rgb = paint.rgb.mul(vec3(0.29, 0.194, 0.29).mul(patch).add(1)).mul(lit);
+      result.assign(fogged(rgb, smoothstep(near, far, depth)).rgb);
     });
     return vec4(result, 1);
   })();
   return ground;
 }
 
-export function waterMaterial(map, clock, instanced = false) {
-  const water = material({ transparent: !!map });
+export function waterMaterial(clock, instanced = false) {
+  const water = material({ transparent: true });
   if (instanced) water.positionNode = positionGeometry.add(attribute('iOffset', 'vec3'));
-  const base = varying((instanced ? vec2(positionGeometry.x, positionGeometry.z.negate()) : positionGeometry.xy).mul(0.125));
+  const plane = instanced ? vec2(positionGeometry.x, positionGeometry.z.negate()) : positionGeometry.xy;
+  const phase = varying(plane.mul(2 * Math.PI / 64));
   const t = reference('value', 'float', clock);
-  const rgb = map ? mix(texture(map, base.add(vec2(0.018, 0.012).mul(t))).rgb,
-    texture(map, base.mul(0.75).add(vec2(-0.014, 0.016).mul(t))).rgb, 0.45).mul(vec3(0.95, 1, 1.03))
-    : color('#4589a8');
-  water.fragmentNode = fogged(rgb.mul(upLight), smoothstep(near, far, depth), map ? 0.92 : 1);
+  const ripple = phase.y.mul(8).add(t.mul(0.55)).add(phase.x.mul(3).sub(t.mul(0.24)).sin().mul(2)).sin();
+  const rgb = mix(vec3(0.07, 0.22, 0.29), vec3(0.11, 0.29, 0.33), smoothstep(0.80, 0.90, ripple));
+  water.fragmentNode = fogged(rgb.mul(upLight), smoothstep(near, far, depth), 0.92);
   return water;
 }
 

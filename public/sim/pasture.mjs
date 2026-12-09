@@ -15,19 +15,9 @@ function makeBox(w, h, d, material) {
   return mesh;
 }
 
-export function buildFence(art, pastureGroup) {
-  const fenceTex = art?.tex?.woodFence ? art.tex.woodFence.clone() : null;
-  if (fenceTex) {
-    fenceTex.needsUpdate = true;
-    fenceTex.repeat.set(3, 1);
-  }
-  const postTex = art?.tex?.woodFence ? art.tex.woodFence.clone() : null;
-  if (postTex) {
-    postTex.needsUpdate = true;
-    postTex.repeat.set(1, 2);
-  }
-  const wood = fenceTex ? lambertMaterial({ map: fenceTex, color: '#eddcc8' }) : flatMat('#8a5a35');
-  const postWood = postTex ? lambertMaterial({ map: postTex, color: '#dfcab2' }) : flatMat('#8a5a35');
+export function buildFence(pastureGroup) {
+  const wood = flatMat('#987655');
+  const postWood = flatMat('#936d4f');
 
   const postGeo = new THREE.BoxGeometry(0.26, 1.65, 0.26);
   postGeo.translate(0, 0.82, 0);
@@ -72,12 +62,10 @@ export function buildBarn(art, pastureGroup) {
   group.position.set(BARN.x, 0, BARN.z);
 
   if (art?.models?.barn) {
-    const texMats = {
-      barn_wood: lambertMaterial({ map: art.tex.woodBarn || null, color: '#ffffff' }),
-      barn_roof: lambertMaterial({ map: art.tex.roofShingles || null, color: '#ffffff' }),
-      barn_hay: lambertMaterial({ map: art.tex.hay || null, color: '#ffffff' }),
-    };
     const flatMats = {
+      barn_wood: flatMat('#b65e4c'),
+      barn_roof: flatMat('#546264'),
+      barn_hay: flatMat('#d9af69'),
       barn_trim: flatMat('#fbf4e6'),
       barn_stone: flatMat('#8e877c'),
       barn_iron: flatMat('#2d3136'),
@@ -86,28 +74,20 @@ export function buildBarn(art, pastureGroup) {
     const flatParts = [];
     art.models.barn.traverse(o => {
       if (!o.isMesh) return;
-      if (flatMats[o.name]) {
-        const tmp = new THREE.Mesh(o.geometry, flatMats[o.name]);
-        tmp.position.copy(o.position);
-        tmp.rotation.copy(o.rotation);
-        tmp.scale.copy(o.scale);
-        flatParts.push(tmp);
-      } else {
-        const mesh = new THREE.Mesh(o.geometry, texMats[o.name] || texMats.barn_wood);
-        mesh.position.copy(o.position);
-        mesh.rotation.copy(o.rotation);
-        mesh.scale.copy(o.scale);
-        group.add(mesh);
-      }
+      const part = new THREE.Mesh(o.geometry, flatMats[o.name] || flatMats.barn_wood);
+      part.position.copy(o.position);
+      part.rotation.copy(o.rotation);
+      part.scale.copy(o.scale);
+      flatParts.push(part);
     });
     if (flatParts.length) {
       group.add(new THREE.Mesh(combineParts(flatParts), lambertMaterial({ vertexColors: true })));
     }
     for (const fm of Object.values(flatMats)) fm.dispose();
   } else {
-    const red = flatMat('#b8432f');
+    const red = flatMat('#b65e4c');
     const white = flatMat('#fbf6ea');
-    const roofM = flatMat('#5a2a22');
+    const roofM = flatMat('#546264');
 
     const walls = makeBox(BARN.w, BARN.h, BARN.d, red);
     walls.position.y = BARN.h / 2;
@@ -188,9 +168,7 @@ export function buildBarn(art, pastureGroup) {
 }
 
 export function buildHayProps(art, pastureGroup) {
-  const hayMat = art?.tex?.hay
-    ? lambertMaterial({ map: art.tex.hay, color: '#fff8e2' })
-    : lambertMaterial({ color: '#e1b84d' });
+  const hayMat = flatMat('#ddb267');
   const twineMat = lambertMaterial({ color: '#6b4d2b' });
 
   const baleInsts = [];

@@ -174,13 +174,13 @@ async function boot() {
   pastureGroup.updateMatrix();
   scene.add(pastureGroup);
 
-  buildFence(art, pastureGroup);
+  buildFence(pastureGroup);
   buildBarn(art, pastureGroup);
   const hayProps = buildHayProps(art, pastureGroup);
   const { bales } = hayProps;
   const { group: brushGroup, roll: brushRoll, state: brushState } = buildCowBrush(art, pastureGroup);
   const streamChunks = addBiomes(scene, createLabelTexture, world, art, renderer);
-  const seaCow = makeSeaCow(world, art);
+  const seaCow = makeSeaCow(world);
   scene.add(seaCow);
   const snout = buildSnout(art, camera);
 
@@ -201,6 +201,7 @@ async function boot() {
     makeCow,
     herd,
     syncHerdInstances,
+    syncContacts,
     bison,
     lane,
     serverNow,
@@ -1112,6 +1113,7 @@ async function boot() {
     setCowView(player.pos.x, player.pos.z, range);
     if (nearPasture) syncHerdInstances();
     net.tick(dt, t);
+    syncContacts(player.pos, calves, net.peers);
     sparkles.tick();
 
     // Resolve final player position against world collision
