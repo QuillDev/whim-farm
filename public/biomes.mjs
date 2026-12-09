@@ -179,6 +179,28 @@ const ATLAS_SIDE = 12; // 144 chunk slots (408x408 RGBA = 665 KB)
 const SLOT_SIZE = N + 2;
 const ATLAS_DIM = ATLAS_SIDE * SLOT_SIZE;
 
+// Biome ground colour mixed over the surrounding 5x5 cells with tent weights, so a
+// border is a soft 8 m band that follows the land instead of a 2 m cell staircase.
+const TENT = [1, 2, 3, 2, 1];
+const mixed = [0, 0, 0];
+function biomePaint(nb, cx, cz, gx, gz) {
+  let r = 0, g = 0, b = 0, w = 0;
+  for (let dz = -2; dz <= 2; dz++) {
+    const z = gz + dz, ncz = Math.floor(z / N), row = (ncz - cz + 1) * 3;
+    for (let dx = -2; dx <= 2; dx++) {
+      const x = gx + dx, ncx = Math.floor(x / N), c = nb[row + ncx - cx + 1];
+      if (!c) continue;
+      const i = (z - ncz * N) * N + x - ncx * N;
+      if (c.ch[i] < 0) continue;
+      const k = TENT[dz + 2] * TENT[dx + 2], p = GROUND_BY_BIOME[c.biome[i]];
+      r += p[0] * k; g += p[1] * k; b += p[2] * k; w += k;
+    }
+  }
+  if (!w) return RIVERBED;
+  mixed[0] = r / w; mixed[1] = g / w; mixed[2] = b / w;
+  return mixed;
+}
+
 function fillChunkSlot(ch, nb, changes, closed, cDst, dstRowStride, sx, sy) {
   const S = SLOT_SIZE;
   const baseCellX = ch.cx * N, baseCellZ = ch.cz * N;
@@ -206,7 +228,7 @@ function fillChunkSlot(ch, nb, changes, closed, cDst, dstRowStride, sx, sy) {
       const isPool = c.pool[ci];
       const isRoad = c.road[ci] && !(hasClosed && e < 0 && closed.has(`${gx}:${gz}`));
 
-      let paint = GROUND_BY_BIOME[bIdx];
+      let paint = biomePaint(nb, ch.cx, ch.cz, gx, gz);
       let patch = 255;
       if (isPool || (e < 0 && !isRoad)) {
         paint = RIVERBED;
@@ -215,13 +237,13 @@ function fillChunkSlot(ch, nb, changes, closed, cDst, dstRowStride, sx, sy) {
         patch = 0;
       }
       let [r, g, b] = paint;
-      // Composite wildfire burn scars smoothly without Canvas2D premultiplication
-      for (const bn of burns) {
+      // Fire chars plant cover only. Bare salt, snow, sand and water keep their paint,
+      // so a scar stops at the woods edge instead of smearing across the next biome.
+      if (bIdx <= 3 && !isPool && e >= 0) for (const bn of burns) {
         const d = Math.hypot(wx - bn.x, wz - bn.z);
-        if (d < bn.radius * 1.15) {
-          const k = Math.max(0, Math.min(1, 1 - (d - bn.radius * 0.45) / (bn.radius * 0.7)));
-          const a = k * 0.85;
-          r = r * (1 - a) + 22 * a; g = g * (1 - a) + 17 * a; b = b * (1 - a) + 14 * a;
+        if (d < bn.radius) {
+          const a = d < bn.radius - 4 ? 0.62 : 0.62 * (bn.radius - d) / 4;
+          r = r * (1 - a) + 66 * a; g = g * (1 - a) + 58 * a; b = b * (1 - a) + 50 * a;
         }
       }
       const p = (dstRow + px) * 4;
@@ -843,7 +865,7 @@ export function addBiomes(scene, label, world, art, renderer) {
         for (let cx = Math.floor((x - range) / CHUNK); cx <= Math.floor((x + range) / CHUNK); cx++) {
           const d = Math.hypot(Math.max(0, Math.abs(x - (cx + .5) * CHUNK) - CHUNK / 2), Math.max(0, Math.abs(z - (cz + .5) * CHUNK) - CHUNK / 2));
           if (d > range) continue;
-          const lod = d < 18 ? 0 : d < 42 ? 1 : d < 80 ? 2 : 3;
+          const lod = d < 30 ? 0 : d < 72 ? 1 : 2;
           const level = lod === 0 ? 0 : Math.min(3, lod + (detail === 0 ? 1 : 0)), id = `${cx}:${cz}`;
           want.set(id, level);
           if (live.get(id)?.lod !== level || live.get(id)?.version !== version) queue.push({ cx, cz, id, d, level });
