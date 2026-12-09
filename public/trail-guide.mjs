@@ -1,7 +1,7 @@
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cloneModel } from './assets.mjs';
 import { lambertMaterial } from './gpu.mjs';
-import { cuteCowMaterial } from './sim/cow-skins.mjs';
+import { cuteCowMaterial } from './sim/cow-material.mjs';
 import { CHUNK, COW_RADIUS } from './world.mjs';
 
 const GUIDE_NAMES = ['Hazel', 'Buttercup', 'Mabel', 'Fern', 'Clover', 'Juniper'];

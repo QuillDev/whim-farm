@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cloneModel } from '../assets.mjs';
 import { combineParts, waterTime } from '../biomes.mjs';
 import { cloudMaterial, lambertMaterial } from '../gpu.mjs';
-import { cuteCowMaterial } from './cow-skins.mjs';
+import { cuteCowMaterial } from './cow-material.mjs';
 import { BARN, BRUSH_SPOT, fences } from '../world.mjs';
 
 const flatMat = color => lambertMaterial({ color });
