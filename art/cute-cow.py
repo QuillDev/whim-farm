@@ -471,7 +471,7 @@ def contour_cut(obj, field):
     for p in obj.data.polygons:
         p.use_smooth = True
 
-def paint_regions(obj, region_fn):
+def paint_regions(obj, region_fn, shade=True):
     # flat color per face (so cut contours stay crisp), toon light per corner from the smooth normal
     attr = obj.data.color_attributes.new('Col', 'BYTE_COLOR', 'CORNER')
     uv = obj.data.uv_layers.new(name='UVMap')
@@ -479,7 +479,7 @@ def paint_regions(obj, region_fn):
         base = region_fn([obj.data.vertices[i].co for i in poly.vertices])
         for li in poly.loop_indices:
             v = obj.data.vertices[obj.data.loops[li].vertex_index]
-            rgb = toon(base, v.normal.normalized())
+            rgb = toon(base, v.normal.normalized()) if shade else base
             attr.data[li].color = (min(1, rgb.x), min(1, rgb.y), min(1, rgb.z), 1.0)
             uv.data[li].uv = (v.co.x * 0.7 + v.co.y * 0.3, v.co.z * 0.7)
 
@@ -624,9 +624,14 @@ print('cute-cow triangles:', tris(near), {o.name: ntris(o) for o in near})
 export(out_near, near)
 
 # ---------- far: one merged mesh under 500 triangles ----------
+FAR_BODY_TRIS, FAR_HEAD_TRIS = 140, 90   # body count is before the patch outlines are cut in
 bpy.ops.wm.read_factory_settings(use_empty=True)
-fb = budget(build_body(0.08), 190); paint(fb, coat)
-fh = budget(build_head_shell(0.07), 110); paint(fh, head_col)
+# body: the near texture's patch outlines cut into the mesh, flat cream/caramel/hoof per face and no baked light
+# (the matcap shades it, like the near body), so the coat doesn't jump or turn pink at the near/far switch
+fb = budget(build_body(0.08), FAR_BODY_TRIS)
+contour_cut(fb, coat_signed)   # hooves stay per-face: a hoof cut costs ~60 tris that don't read at this distance
+paint_regions(fb, coat_region, shade=False)
+fh = budget(build_head_shell(0.07), FAR_HEAD_TRIS); paint(fh, head_col)
 fparts = [fb, grow_head(fh), grow_head(build_eyes(detail=False)), grow_head(build_ear(1, False)),
           grow_head(build_ear(-1, False)), build_tail(False)]
 for o in horns(seg=4, tip=False):
