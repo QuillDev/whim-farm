@@ -11,6 +11,7 @@ import { weatherScene } from '../weather.mjs';
 import { BARN, COW_RADIUS, FENCE, SPAWN, worldFor } from '../world.mjs';
 import { BISON_R, createAnimalSystem } from './animals.mjs';
 import { createFarmClient } from './api.mjs';
+import { cowBounce, createSparkles, setCowView, tickCow } from './cow-skins.mjs';
 import { playBonk, playBrush, playCrunch, playMoo, playSnort, resumeAudio } from './audio.mjs';
 import { cleanName, escapeHtml } from './format.mjs';
 import { createInput } from './input.mjs';
@@ -25,6 +26,7 @@ import {
   buildFence,
   buildHayProps,
   buildSnout,
+  setSnoutCoat,
 } from './pasture.mjs';
 import { VIEW_PRESETS, createFrameLoop, createRenderPipeline } from './render-pipeline.mjs';
 
@@ -200,7 +202,24 @@ async function boot() {
     syncBison,
     bisonSeg,
     updateChargeLane,
+    setCowCoat,
   } = createAnimalSystem(art, world, pastureGroup, scene);
+  const sparkles = createSparkles(scene, camera);
+
+  // Coats are the server's word: yours from `coat`, the room's from `coats`. Each shines until `until` in server time.
+  // api.mjs already drops snapshots older than the newest one, so each roster replaces the last.
+  let myCoat = null;
+  let roomCoats = new Map();
+  let myCoatShown = false;
+  let myCoatAt = null;
+  let coatClock = 0;
+  const coatNow = () => Date.now() + coatClock;
+  function syncCoats(d) {
+    if (Number.isFinite(d.now)) coatClock = d.now - Date.now();
+    if (d.coat) myCoat = d.coat;
+    if (Array.isArray(d.coats)) roomCoats = new Map(d.coats.map(c => [c.name, c]));
+  }
+  const coatOf = name => roomCoats.get(name);
 
   // Cancel any in-progress bite and restore the bale or forage patch cleanly
   function cancelEating() {
@@ -298,7 +317,7 @@ async function boot() {
     }
     for (const c of list) {
       if (calves.has(c.name)) continue;
-      const m = makeCow(c.name);
+      const m = makeCow(c.name, { cute: true, calf: true });
       m.scale.setScalar(0.55);
       m.userData.sprite.scale.multiplyScalar(1.6);
       const anchor = c.mom ?? c;
@@ -372,6 +391,7 @@ async function boot() {
       stormAnchor = s.stormAnchor ?? SPAWN;
       syncFood(s);
       syncBison(s.bison, s.now);
+      syncCoats(s);
       syncCalves(s.calves);
       grazing.update(s, s.reason === 'death');
     },
@@ -390,6 +410,7 @@ async function boot() {
       }
       grazing.update(d, died);
       if (d.bison) syncBison(d.bison, d.now);
+      syncCoats(d);
       if (d.calves) syncCalves(d.calves);
     },
     onSessionTaken() {
@@ -428,6 +449,7 @@ async function boot() {
     u.mooTex ||= createLabelTexture('moo!', '#e8c25a');
     u.sprite.material.map = u.mooTex;
     u.mooT = 1.6;
+    if (u.anim) cowBounce(c);
     playMoo(0.85 + Math.random() * 0.35, vol);
   }
 
@@ -508,6 +530,11 @@ async function boot() {
     toast,
     onPeersChange: renderBoard,
     onRemoteAction: () => farm.loadBoard(),
+    coatOf,
+    coatNow,
+    setCowCoat,
+    sparkleAt: cow => sparkles.at(cow),
+    brush: brushState,
   });
 
   // Input & view controls
@@ -786,6 +813,16 @@ async function boot() {
 
     camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.012);
     snout.position.y = -0.5 + Math.sin(player.bob) * 0.015;
+    // Only a grant seen while playing puffs; the first coat after a join or reload just shows.
+    if (myCoat) {
+      if (myCoatAt !== null && myCoat.at > myCoatAt && myCoat.until > coatNow()) sparkles.self();
+      myCoatAt = myCoat.at;
+    }
+    const myBrushed = !!myCoat && myCoat.until > coatNow();
+    if (myBrushed !== myCoatShown) {
+      setSnoutCoat(snout, myBrushed);
+      myCoatShown = myBrushed;
+    }
 
     // NPC pasture herd (throttled when far outside the pasture)
     herdAccum += dt;
@@ -915,6 +952,7 @@ async function boot() {
         (speed > 0.2 ? Math.abs(Math.sin(u.hop)) * 0.12 : 0);
       u.head.position.y = speed > 0.2 ? 1.55 : 1.3 + Math.sin(t * 1.5 + (c.born % 7)) * 0.05;
       u.tail.rotation.z = Math.sin(t * 4 + (c.born % 5)) * 0.4;
+      tickCow(m);
     }
 
     // BISON1
@@ -1039,8 +1077,10 @@ async function boot() {
     }
 
     pastureGroup.visible = nearPasture;
+    setCowView(player.pos.x, player.pos.z, range);
     if (nearPasture) syncHerdInstances();
     net.tick(dt, t);
+    sparkles.tick();
 
     // Resolve final player position against world collision
     let allowed;

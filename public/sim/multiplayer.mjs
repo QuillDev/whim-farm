@@ -1,4 +1,5 @@
 import { COW_RADIUS } from '../world.mjs';
+import { cowBounce, cowBrushVisit, isVisiting, tickCow } from './cow-skins.mjs';
 import { cleanName } from './format.mjs';
 import { createLabelTexture, disposeCow } from './labels.mjs';
 
@@ -31,6 +32,11 @@ export function createMultiplayer({
   toast,
   onPeersChange,
   onRemoteAction,
+  coatOf,
+  coatNow,
+  setCowCoat,
+  sparkleAt,
+  brush,
 }) {
   const net = {
     selfId: 'me',
@@ -230,7 +236,7 @@ export function createMultiplayer({
 
     onEv(d, id) {
       const p = this.peers.get(id);
-      if (!p || !d) return;
+      if (!p || !d || typeof d.t !== 'string') return;
       const dist = Math.hypot(p.x - player.pos.x, p.z - player.pos.z);
       clearTimeout(this.boardSoon);
       this.boardSoon = setTimeout(onRemoteAction, 1500);
@@ -241,6 +247,8 @@ export function createMultiplayer({
         if (count >= 2) toast(`moo chorus x${count}!`, 1400);
       } else if (d.t === 'eat' || d.t === 'brush') {
         const u = p.cow.userData;
+        if (u.anim && d.t === 'eat') cowBounce(p.cow);
+        if (u.anim && d.t === 'brush' && !isVisiting(p.cow)) cowBrushVisit(p.cow, brush.x, brush.z);
         u.fx[d.t] ||= createLabelTexture(d.t === 'eat' ? 'nom' : 'brushed ✨', '#e8c25a');
         u.sprite.material.map = u.fx[d.t];
         u.mooT = 1.6;
@@ -294,6 +302,24 @@ export function createMultiplayer({
 
         u.head.position.y = p.eating ? 1.3 + Math.sin(t * 18) * 0.04 : 1.55;
         u.tail.rotation.z = Math.sin(t * 2 + u.phase) * 0.3;
+
+        // The coat comes only from the server's roster and expires on server time. A grant seen after the
+        // first roster leans and puffs once, even when the p2p brush event already started the lean.
+        const coat = coatOf(p.name);
+        if (coat) {
+          if (u.coatAt !== undefined && coat.at > u.coatAt) {
+            if (u.anim && !isVisiting(c)) cowBrushVisit(c, brush.x, brush.z);
+            sparkleAt(c);
+          }
+          u.coatAt = coat.at;
+          u.coatUntil = coat.until;
+        }
+        const brushed = (u.coatUntil ?? 0) > coatNow();
+        if (brushed !== !!u.coatShown) {
+          setCowCoat(c, brushed);
+          u.coatShown = brushed;
+        }
+        tickCow(c);
         if (u.mooT > 0 && (u.mooT -= dt) <= 0) u.sprite.material.map = u.nameTex;
 
         // Prevent walking through other players.
