@@ -646,27 +646,31 @@ add_material(far)
 print('cute-cow-far triangles:', tris([far]))
 export(out_far, [far])
 
-# ---------- first-person snout: the muzzle cut from the same head sculpt, under 500 triangles ----------
+# ---------- first-person snout: pillowy cute muzzle in camera space, under 500 triangles ----------
+# Positioned at camera local (0, -0.5, -0.6) in Three.js, facing away from camera (Blender +Y = Three -Z, +Z = Three +Y).
 bpy.ops.wm.read_factory_settings(use_empty=True)
-shell = build_head_shell(0.035)
-bm = bmesh.new(); bm.from_mesh(shell.data)
-cut_y = HEAD_PIVOT.y - 0.52          # keep everything in front of the muzzle root
-geom = bm.verts[:] + bm.edges[:] + bm.faces[:]
-bmesh.ops.bisect_plane(bm, geom=geom, plane_co=(0, cut_y, 0), plane_no=(0, 1, 0), clear_outer=True)
-bm.to_mesh(shell.data); bm.free()
-budget(shell, 330)
-paint(shell, head_col)
-nm = nostrils_and_mouth(seg=8)
-for o in nm:
-    paint(o, lambda co, n: ROSE)
-sn = join([shell] + nm, 'snout')
-# Camera space: muzzle centered on the camera's forward axis, front away from the camera (Blender +Y = Three -Z),
-# nostrils up toward the view, about as wide as snout.glb.
-m_center = HEAD_PIVOT + MUZZLE_C
-sn.data.transform(Matrix.Translation(-m_center))
-sn.data.transform(Matrix.Rotation(math.pi, 4, 'Z'))          # cow forward (-Y) -> camera forward (+Y)
-sn.data.transform(Matrix.Rotation(math.radians(-28), 4, 'X'))  # tip the top toward the eye
-sn.data.transform(Matrix.Scale(0.78, 4))
+snout_parts = [
+    (Vector((0.0, 0.03, -0.005)), (0.37, 0.23, 0.135)),   # plump pink pillowy muzzle pad
+    (Vector((0.0, -0.14, -0.020)), (0.29, 0.14, 0.110)),  # soft cream bridge toward camera
+]
+shell = blob('snout', snout_parts, 0.015, smooth_iter=10)
+budget(shell, 320)
+def snout_col(co, n):
+    # Cream fur bridge near camera (-Y), rosy pink brushed muzzle pad forward (+Y)
+    return mix(CREAM, PINK, smooth(-0.12, 0.05, co.y))
+paint(shell, snout_col)
+nostrils = []
+for s in (-1, 1):
+    ns = ellipsoid(
+        Vector((s * 0.13, 0.115, 0.108)),
+        (0.048, 0.062, 0.024),
+        rot=(math.radians(-16), math.radians(s * 10), math.radians(-s * 20)),
+        seg=10,
+        rings=6,
+    )
+    paint(ns, lambda co, n: ROSE)
+    nostrils.append(ns)
+sn = join([shell] + nostrils, 'snout')
 for p in sn.data.polygons:
     p.use_smooth = True
 add_material(sn)

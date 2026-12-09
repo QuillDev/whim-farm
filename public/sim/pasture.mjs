@@ -486,9 +486,7 @@ export function buildSnout(art, camera) {
     snout.add(m);
   }
   if (art?.models?.cuteSnout) {
-    // The muzzle is an open shell seen from behind, so it draws both sides.
-    const material = cuteCowMaterial().clone();
-    material.side = THREE.DoubleSide;
+    const material = cuteCowMaterial();
     for (const m of [...cloneModel(art.models.cuteSnout, () => material).children]) {
       m.userData.brushedCoat = true;
       snout.add(m);

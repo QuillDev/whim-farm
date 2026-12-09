@@ -56,7 +56,7 @@ export async function loadArtAssets() {
     loadGlb(gl, './models/cute-cow.glb'),
     loadGlb(gl, './models/cute-cow-far.glb'),
     loadGlb(gl, './models/old-cow-far.glb'),
-    loadGlb(gl, './models/cute-snout.glb'),
+    loadGlb(gl, './models/cute-snout.glb?v=2'),
   ]);
   const guide = cuteCowFar ? null : await loadGlb(gl, './models/guide.glb');
   return {
