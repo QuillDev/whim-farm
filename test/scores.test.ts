@@ -650,3 +650,50 @@ test('banked hay earns fractional SOFR on active days, even when the feed is dow
   assert.equal(sameDay.barn.interestToday, 3);
   assert.deepEqual(await boardOf(room), [{ name, pts: 530 }]);
 });
+
+test("only a brush the farm accepts shines a coat for 10 minutes, renewed by the next brush, kept on rejoin in any room and seen by the room", async () => {
+  const daisy = await cow("coat-daisy", "test-coat");
+  const pal = await cow("coat-pal", "test-coat");
+  const coatOf = (body: { coats: { name: string }[] }, name: string) => body.coats.find(c => c.name === name);
+
+  // a brush from across the pasture is refused and leaves the coat dull
+  assert.equal((await daisy.act("brush", { x: BRUSH.x, z: BRUSH.z })).status, 409);
+  assert.equal((await daisy.report()).coat.brushed, false);
+
+  await daisy.travelTo(BRUSH.x, BRUSH.z + 2);
+  const brushedAt = Date.now();
+  const first = (await daisy.act("brush")).body;
+  assert.deepEqual(first.coat, { brushed: true, until: brushedAt + 600_000, at: brushedAt });
+  assert.deepEqual(coatOf(await pal.report(), "coat-daisy"), { name: "coat-daisy", brushed: true, until: brushedAt + 600_000, at: brushedAt });
+  // other accepted claims never brush a coat
+  assert.equal((await pal.act("moo")).status, 200);
+  assert.equal(coatOf(await pal.report(), "coat-pal")!.brushed, false);
+
+  // a second brush inside the cooldown is refused and moves nothing
+  tick(5_000);
+  assert.equal((await daisy.act("brush")).status, 429);
+  assert.equal((await daisy.report()).coat.until, brushedAt + 600_000);
+
+  // a later brush restarts the 10 minutes from then
+  tick(295_000);
+  const renewedAt = Date.now();
+  assert.equal((await daisy.act("brush")).body.coat.until, renewedAt + 600_000);
+
+  // the coat follows her name into another room, where only that room's cows see her
+  await pal.report();
+  const away = (await post(session, { name: "coat-daisy", room: "test-coat-2", key: daisy.key })).body;
+  assert.deepEqual(away.coat, { brushed: true, until: renewedAt + 600_000, at: renewedAt });
+  assert.deepEqual(away.coats.map((c: { name: string }) => c.name), ["coat-daisy"]);
+
+  // the coat survives a reload, and is still shining just before it runs out
+  tick(599_000);
+  const back = (await post(session, { name: "coat-daisy", room: "test-coat", key: daisy.key })).body;
+  assert.deepEqual(back.coat, { brushed: true, until: renewedAt + 600_000, at: renewedAt });
+  assert.equal(coatOf(back, "coat-daisy")!.brushed, true);
+
+  tick(1_000);
+  assert.equal((await pal.report()).coat.brushed, false);
+  const later = (await post(session, { name: "coat-daisy", room: "test-coat", key: daisy.key })).body;
+  assert.equal(later.coat.brushed, false);
+  assert.equal(coatOf(await pal.report(), "coat-daisy")!.brushed, false);
+});

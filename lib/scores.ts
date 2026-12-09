@@ -86,6 +86,7 @@ const HERD_RANGE = 8; // the sim wants everyone within 6m
 const SEQ_WINDOW = 31;
 const CALF_GAP_MS = 10 * 60_000; // a room gets at most one calf per 10 minutes
 const CALVES_SHOWN = 12;
+const BRUSHED_MS = 10 * 60_000; // a brushed coat shines for 10 minutes after the last brush
 
 export class Refusal extends Error {
   status: number;
@@ -127,6 +128,7 @@ function db(): DatabaseSync {
       room text not null, n integer not null, dam text not null, x real not null, z real not null, born integer not null,
       primary key (room, n));
   `);
+  d.exec(`create table if not exists coats (name text primary key, brushed_until integer not null, brushed_at integer not null)`);
   d.exec(`create table if not exists storm_anchors (room text primary key, slot integer not null, x real not null, z real not null, due real)`);
   initChunkChanges(d);
   // Food now grows at shared, seeded positions. Names and scores carry over.
@@ -267,7 +269,7 @@ function openSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   d.prepare('update sessions set last_seen=0 where room=? and name=? and id!=? and last_seen!=0').run(room, name, id);
   d.prepare("insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
   const checked = checkCow(cowOf(id), 0, pos.x, pos.z, undefined, true);
-  return { ...view(checked), session: id, name, room, key, ...foodOf(now, room, checked.cow), now, bison: checked.bison, calves: calvesOf(room) };
+  return { ...view(checked), session: id, name, room, key, ...foodOf(now, room, checked.cow), now, bison: checked.bison, calves: calvesOf(room), coats: coatsOnline(room, now) };
 }
 
 type Cow = { session: string; room: string; name: string; x: number; z: number; at: number; seq: number; seen: number; recovered?: boolean };
@@ -411,12 +413,12 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
 }
 type Checked = ReturnType<typeof checkCow>;
 function view({ cow, s, event, now, sofr }: Checked) {
-  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), ...snapshot(s, now, sofr), ...event };
+  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), coat: coatOf(cow.name, now), ...snapshot(s, now, sofr), ...event };
 }
 export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown, life?: unknown) {
   return atomic(() => {
     const cow = cowOf(sessionId), checked = checkCow(cow, seq, x, z, life), now = checked.now;
-    return { ...view(checked), clamped: checked.clamped, ...foodOf(now, cow.room, cow), now, bison: checked.bison, calves: calvesOf(cow.room) };
+    return { ...view(checked), clamped: checked.clamped, ...foodOf(now, cow.room, cow), now, bison: checked.bison, calves: calvesOf(cow.room), coats: coatsOnline(cow.room, now) };
   });
 }
 
@@ -457,6 +459,20 @@ function cowsOnline(room: string, now: number) {
          select max(s2.last_seen) from sessions s2 where s2.room = s.room and s2.name = s.name)`,
     )
     .all(room, now - ONLINE_MS) as { name: string; x: number; z: number }[];
+}
+
+// the server alone keeps when each cow was last brushed; pages only draw it.
+// a name is one cow everywhere, so her coat follows her between rooms.
+function coatOf(name: string, now: number) {
+  const row = db().prepare("select brushed_until, brushed_at from coats where name = ?").get(name) as { brushed_until: number; brushed_at: number } | undefined;
+  const until = row?.brushed_until ?? 0;
+  return { brushed: until > now, until, at: row?.brushed_at ?? 0 };
+}
+function coatsOnline(room: string, now: number) {
+  const rows = db().prepare(`select distinct s.name, c.brushed_until, c.brushed_at from sessions s
+    left join coats c on c.name = s.name where s.room = ? and s.last_seen > ?`)
+    .all(room, now - ONLINE_MS) as { name: string; brushed_until: number | null; brushed_at: number | null }[];
+  return rows.map(r => ({ name: r.name, brushed: (r.brushed_until ?? 0) > now, until: r.brushed_until ?? 0, at: r.brushed_at ?? 0 }));
 }
 
 function ptsOf(room: string, name: string) {
@@ -543,6 +559,8 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
     kind,
     now,
   );
+  if (kind === "brush") d.prepare(`insert into coats values (?, ?, ?) on conflict do update set brushed_until = excluded.brushed_until, brushed_at = excluded.brushed_at`)
+    .run(name, now + BRUSHED_MS, now);
   let interest = 0;
   if (edible) {
     if (checked.s.awaitingFirstBite) {
@@ -567,7 +585,7 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   d.prepare(
     "insert into scores values (?, ?, ?) on conflict do update set pts = pts + excluded.pts",
   ).run(room, name, pts + interest);
-  return { ...view(checked), awarded: pts, ...foodOf(now, room, cow), ...(calf ? { calf } : {}) };
+  return { ...view(checked), awarded: pts, ...foodOf(now, room, cow), now, coats: coatsOnline(room, now), ...(calf ? { calf } : {}) };
 }
 
 export function board(roomIn: unknown, sessionId?: unknown) {
