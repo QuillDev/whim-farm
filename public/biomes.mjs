@@ -160,7 +160,7 @@ function sampleNbY(nb, cx, cz, gx, gz) {
   return heightY(c.heights[lb * (N + 1) + la], gx * CELL, gz * CELL);
 }
 
-// Linear RGB bytes. The padded cells blend across chunk and biome boundaries.
+// Linear RGB bytes, indexed by the material id each atlas texel stores.
 const GROUND_BY_BIOME = [
   [57, 88, 29],    // pasture, sage
   [78, 101, 33],   // clover meadow
@@ -174,37 +174,24 @@ const GROUND_BY_BIOME = [
 const RIVERBED = [45, 82, 78];
 const BRIDGE_DECK = [90, 58, 36];
 const TRAIL = [156, 119, 74];
+const RIVER = 7, DECK = 8, PATH = 9;
+export const GROUND_PALETTE = [...GROUND_BY_BIOME, RIVERBED, BRIDGE_DECK, TRAIL];
 
 const ATLAS_SIDE = 12; // 144 chunk slots (408x408 RGBA = 665 KB)
 const SLOT_SIZE = N + 2;
 const ATLAS_DIM = ATLAS_SIDE * SLOT_SIZE;
 
-// Biome ground colour mixed over the surrounding 5x5 cells with tent weights, so a
-// border is a soft 8 m band that follows the land instead of a 2 m cell staircase.
+// Ten ground materials (seven biomes, riverbed, bridge deck, trail) each get one channel
+// across three RGBA atlases; channel 11 is burn scar strength. A texel is 1 in the
+// channel of its cell's material. The terrain shader smooths these with a quadratic
+// B-spline and paints the single material with the most coverage, so a biome border is a hard, rounded
+// contour between two solid fills instead of a colour crossfade or a 2 m cell staircase.
 const TENT = [1, 2, 3, 2, 1];
-const mixed = [0, 0, 0];
-let plantShare = 0; // share of the blended cells that are plant cover, for burn scars
-function biomePaint(nb, cx, cz, gx, gz) {
-  let r = 0, g = 0, b = 0, w = 0, plants = 0;
-  for (let dz = -2; dz <= 2; dz++) {
-    const z = gz + dz, ncz = Math.floor(z / N), row = (ncz - cz + 1) * 3;
-    for (let dx = -2; dx <= 2; dx++) {
-      const x = gx + dx, ncx = Math.floor(x / N), c = nb[row + ncx - cx + 1];
-      if (!c) continue;
-      const i = (z - ncz * N) * N + x - ncx * N;
-      if (c.ch[i] < 0) continue;
-      const k = TENT[dz + 2] * TENT[dx + 2], p = GROUND_BY_BIOME[c.biome[i]];
-      r += p[0] * k; g += p[1] * k; b += p[2] * k; w += k;
-      if (c.biome[i] <= 3) plants += k;
-    }
-  }
-  plantShare = w ? plants / w : 0;
-  if (!w) return RIVERBED;
-  mixed[0] = r / w; mixed[1] = g / w; mixed[2] = b / w;
-  return mixed;
-}
+const HALO = 3, RAW = SLOT_SIZE + 2 * HALO, FILT = SLOT_SIZE + 2;
+const raw = new Uint8Array(RAW * RAW), filtered = new Uint8Array(FILT * FILT);
+const votes = new Float32Array(GROUND_BY_BIOME.length), cover = new Float32Array(12);
 
-function fillChunkSlot(ch, nb, changes, closed, cDst, dstRowStride, sx, sy) {
+function fillChunkSlot(ch, nb, changes, closed, dsts, dstRowStride, sx, sy) {
   const S = SLOT_SIZE;
   const baseCellX = ch.cx * N, baseCellZ = ch.cz * N;
   const x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
@@ -216,44 +203,46 @@ function fillChunkSlot(ch, nb, changes, closed, cDst, dstRowStride, sx, sy) {
         Math.abs(b.z - z0 - CHUNK / 2) <= CHUNK / 2 + b.radius + CELL * 2)
     : [];
 
+  for (let wy = 0; wy < RAW; wy++) {
+    const gz = baseCellZ - 1 - HALO + wy, ncz = Math.floor(gz / N), row = (ncz - ch.cz + 1) * 3;
+    for (let wx = 0; wx < RAW; wx++) {
+      const gx = baseCellX - 1 - HALO + wx, ncx = Math.floor(gx / N);
+      const c = nb[row + ncx - ch.cx + 1];
+      const ci = (gz - ncz * N) * N + gx - ncx * N, e = c.ch[ci];
+      const isRoad = c.road[ci] && !(hasClosed && e < 0 && closed.has(`${gx}:${gz}`));
+      raw[wy * RAW + wx] = c.pool[ci] || (e < 0 && !isRoad) ? RIVER : isRoad ? (e < 0 ? DECK : PATH) : c.biome[ci];
+    }
+  }
+  // A tent-weighted majority among dry biome cells drops one- and two-cell specks.
+  // Water and roads keep their exact cells so they match what cows walk on.
+  for (let fy = 0; fy < FILT; fy++) for (let fx = 0; fx < FILT; fx++) {
+    const own = raw[(fy + 2) * RAW + fx + 2];
+    if (own >= RIVER) { filtered[fy * FILT + fx] = own; continue; }
+    votes.fill(0);
+    for (let dy = 0; dy < 5; dy++) for (let dx = 0; dx < 5; dx++) {
+      const m = raw[(fy + dy) * RAW + fx + dx];
+      if (m < RIVER) votes[m] += TENT[dy] * TENT[dx];
+    }
+    let best = own;
+    for (let m = 0; m < votes.length; m++) if (votes[m] > votes[best]) best = m;
+    filtered[fy * FILT + fx] = best;
+  }
+
   for (let py = 0; py < S; py++) {
-    const gz = baseCellZ + py - 1;
-    const wz = (gz + 0.5) * CELL;
-    const dz = Math.floor(gz / N) - ch.cz;
-    const rowOff = (dz + 1) * 3;
+    const wz = (baseCellZ + py - 1 + 0.5) * CELL;
     const dstRow = (sy + py) * dstRowStride + sx;
     for (let px = 0; px < S; px++) {
-      const gx = baseCellX + px - 1;
-      const wx = (gx + 0.5) * CELL;
-      const c = nb[rowOff + (Math.floor(gx / N) - ch.cx) + 1];
-      const lx = gx - c.cx * N, lz = gz - c.cz * N, ci = lz * N + lx;
-      const e = c.ch[ci], bIdx = c.biome[ci];
-      const isPool = c.pool[ci];
-      const isRoad = c.road[ci] && !(hasClosed && e < 0 && closed.has(`${gx}:${gz}`));
-
-      let paint = biomePaint(nb, ch.cx, ch.cz, gx, gz);
-      let patch = 255;
-      if (isPool || (e < 0 && !isRoad)) {
-        paint = RIVERBED;
-      } else if (isRoad) {
-        paint = e < 0 ? BRIDGE_DECK : TRAIL;
-        patch = 0;
-      }
-      let [r, g, b] = paint;
-      // Fire chars plant cover only. Bare salt, snow, sand and water keep their paint,
-      // so a scar fades out with the woods edge instead of smearing across the next biome.
-      if (plantShare > 0 && !isPool && e >= 0) for (const bn of burns) {
+      const wx = (baseCellX + px - 1 + 0.5) * CELL;
+      cover.fill(0);
+      cover[filtered[(py + 1) * FILT + px + 1]] = 1;
+      let burn = 0;
+      for (const bn of burns) {
         const d = Math.hypot(wx - bn.x, wz - bn.z);
-        if (d < bn.radius) {
-          const a = plantShare * (d < bn.radius - 4 ? 0.78 : 0.78 * (bn.radius - d) / 4);
-          r = r * (1 - a) + 34 * a; g = g * (1 - a) + 28 * a; b = b * (1 - a) + 24 * a;
-        }
+        if (d < bn.radius) burn = Math.max(burn, d < bn.radius - 4 ? 1 : (bn.radius - d) / 4);
       }
+      cover[10] = burn;
       const p = (dstRow + px) * 4;
-      cDst[p] = r;
-      cDst[p + 1] = g;
-      cDst[p + 2] = b;
-      cDst[p + 3] = patch;
+      for (let k = 0; k < 12; k++) dsts[k >> 2][p + (k & 3)] = Math.round(cover[k] * 255);
     }
   }
 }
@@ -491,19 +480,25 @@ export function addBiomes(scene, label, world, art, renderer) {
     distantPrototypes[id] = distantLandmark(id);
   }
 
-  // RGB holds ground paint, alpha controls patch contrast (zero on roads).
-  const colorAtlasData = new Uint8Array(ATLAS_DIM * ATLAS_DIM * 4);
-  const colorAtlas = new THREE.DataTexture(colorAtlasData, ATLAS_DIM, ATLAS_DIM, THREE.RGBAFormat);
-  colorAtlas.flipY = false;
-  colorAtlas.minFilter = colorAtlas.magFilter = THREE.LinearFilter;
-  colorAtlas.generateMipmaps = false;
-  const slotCData = new Uint8Array(SLOT_SIZE * SLOT_SIZE * 4);
-  const slotCTex = new THREE.DataTexture(slotCData, SLOT_SIZE, SLOT_SIZE, THREE.RGBAFormat);
-  slotCTex.flipY = false; slotCTex.generateMipmaps = false;
+  // See fillChunkSlot for the texel layout.
+  const atlasData = [0, 1, 2].map(() => new Uint8Array(ATLAS_DIM * ATLAS_DIM * 4));
+  const atlases = atlasData.map(data => {
+    const t = new THREE.DataTexture(data, ATLAS_DIM, ATLAS_DIM, THREE.RGBAFormat);
+    t.flipY = false;
+    t.minFilter = t.magFilter = THREE.LinearFilter;
+    t.generateMipmaps = false;
+    return t;
+  });
+  const slotData = [0, 1, 2].map(() => new Uint8Array(SLOT_SIZE * SLOT_SIZE * 4));
+  const slotTex = slotData.map(data => {
+    const t = new THREE.DataTexture(data, SLOT_SIZE, SLOT_SIZE, THREE.RGBAFormat);
+    t.flipY = false; t.generateMipmaps = false;
+    return t;
+  });
   const slotCopyPos = new THREE.Vector2();
   let atlasUploaded = false;
   const freeSlots = Array.from({ length: ATLAS_SIDE * ATLAS_SIDE }, (_, i) => ATLAS_SIDE * ATLAS_SIDE - 1 - i);
-  const terrainMat = terrainMaterial(colorAtlas);
+  const terrainMat = terrainMaterial(atlases, GROUND_PALETTE);
 
   // Single merged terrain mesh for all loaded chunks, rebased on a 256m grid for float32 precision.
   let tVertCap = 16384, tIdxCap = 98304;
@@ -665,15 +660,15 @@ export function addBiomes(scene, label, world, art, renderer) {
     const slotId = freeSlots.pop();
     const sx = (slotId % ATLAS_SIDE) * SLOT_SIZE, sy = Math.floor(slotId / ATLAS_SIDE) * SLOT_SIZE;
     if (atlasUploaded && renderer?.copyTextureToTexture) {
-      fillChunkSlot(ch, nb, changes, closed, slotCData, SLOT_SIZE, 0, 0);
-      // WebGPU copies GPU textures; upload the refilled staging slots before each copy.
-      if (renderer.backend?.isWebGPUBackend) {
-        slotCTex.needsUpdate = true;
-      }
+      fillChunkSlot(ch, nb, changes, closed, slotData, SLOT_SIZE, 0, 0);
       slotCopyPos.set(sx, sy);
-      renderer.copyTextureToTexture(slotCTex, colorAtlas, null, slotCopyPos);
+      for (let k = 0; k < 3; k++) {
+        // WebGPU copies GPU textures; upload the refilled staging slots before each copy.
+        if (renderer.backend?.isWebGPUBackend) slotTex[k].needsUpdate = true;
+        renderer.copyTextureToTexture(slotTex[k], atlases[k], null, slotCopyPos);
+      }
     } else {
-      fillChunkSlot(ch, nb, changes, closed, colorAtlasData, ATLAS_DIM, sx, sy);
+      fillChunkSlot(ch, nb, changes, closed, atlasData, ATLAS_DIM, sx, sy);
       atlasDirty = true;
     }
 
@@ -923,9 +918,9 @@ export function addBiomes(scene, label, world, art, renderer) {
     }
 
     if (atlasDirty) {
-      colorAtlas.needsUpdate = true;
+      for (const t of atlases) t.needsUpdate = true;
       if (renderer?.initTexture && !atlasUploaded) {
-        renderer.initTexture(colorAtlas);
+        for (const t of atlases) renderer.initTexture(t);
         atlasUploaded = true;
       }
       atlasDirty = false;

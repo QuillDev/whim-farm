@@ -143,14 +143,56 @@ export function skyGradient(bottomColor, seed) {
   return { material, compactMaterial, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
-// One streamed paint sample. Integer harmonics repeat at the 256 m terrain rebase.
-export function terrainMaterial(colorMap) {
+// One ground material per pixel. The three cover atlases hold one material per texel
+// (see fillChunkSlot). A quadratic B-spline of that coverage, taken as four bilinear taps,
+// is smooth across texels, and the material with the largest share fills the pixel, so
+// borders are hard rounded contours. Only the one pixel on a contour is mixed, for AA.
+export const TERRAIN_GLSL = `
+  void splineTaps(sampler2D atlas, vec2 uv, out vec2 p0, out vec2 p1, out vec2 g0, out vec2 g1) {
+    vec2 size = vec2(textureSize(atlas, 0));
+    vec2 t = uv * size - 0.5, c = floor(t + 0.5), f = t - c;
+    vec2 w0 = 0.5 * (0.5 - f) * (0.5 - f), w1 = 0.75 - f * f, w2 = 0.5 * (0.5 + f) * (0.5 + f);
+    g0 = w0 + 0.5 * w1; g1 = w2 + 0.5 * w1;
+    p0 = (c - 0.5 + 0.5 * w1 / g0) / size;
+    p1 = (c + 0.5 + w2 / g1) / size;
+  }
+  vec4 spline(sampler2D atlas, vec2 p0, vec2 p1, vec2 g0, vec2 g1) {
+    return g0.y * (g0.x * texture2D(atlas, p0) + g1.x * texture2D(atlas, vec2(p1.x, p0.y)))
+      + g1.y * (g0.x * texture2D(atlas, vec2(p0.x, p1.y)) + g1.x * texture2D(atlas, p1));
+  }
+  vec3 groundAt(sampler2D c0, sampler2D c1, sampler2D c2, vec3 palette[10], vec2 uv, out float patchy) {
+    vec2 p0, p1, g0, g1;
+    splineTaps(c0, uv, p0, p1, g0, g1);
+    vec4 a = spline(c0, p0, p1, g0, g1), b = spline(c1, p0, p1, g0, g1), c = spline(c2, p0, p1, g0, g1);
+    float cover[10] = float[10](a.r, a.g, a.b, a.a, b.r, b.g, b.b, b.a, c.r, c.g);
+    float best = -1.0, second = -1.0;
+    int bestM = 0, secondM = 0;
+    for (int k = 0; k < 10; k++) {
+      float v = cover[k];
+      if (v > best) { second = best; secondM = bestM; best = v; bestM = k; }
+      else if (v > second) { second = v; secondM = k; }
+    }
+    float gap = best - second;
+    float edge = clamp(gap / (fwidth(gap) + 1e-4), 0.0, 1.0);
+    vec3 col = mix(palette[secondM], palette[bestM], 0.5 + 0.5 * edge);
+    // Burn scars only char plant cover, so they stop at the woods edge.
+    col = mix(col, vec3(0.133, 0.110, 0.094), bestM < 4 ? 0.78 * c.b : 0.0);
+    patchy = bestM < 8 ? 1.0 : 0.0;
+    return col;
+  }
+`;
+
+// Integer harmonics in the island highlight repeat at the 256 m terrain rebase.
+export function terrainMaterial(covers, palette) {
   return new THREE.ShaderMaterial({
     fog: true,
     uniforms: {
       ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
       ...LIGHT_UNIFORMS,
-      uColorMap: { value: colorMap },
+      uCover0: { value: covers[0] },
+      uCover1: { value: covers[1] },
+      uCover2: { value: covers[2] },
+      uPalette: { value: palette.map(([r, g, b]) => new THREE.Vector3(r / 255, g / 255, b / 255)) },
       uStrength: { value: solarStrength },
     },
     vertexShader: `
@@ -174,7 +216,9 @@ export function terrainMaterial(colorMap) {
     `,
     fragmentShader: `
       ${FAST_SRGB_GLSL}
-      uniform sampler2D uColorMap;
+      ${TERRAIN_GLSL}
+      uniform sampler2D uCover0, uCover1, uCover2;
+      uniform vec3 uPalette[10];
       uniform vec3 fogColor;
       varying vec2 vTerrainUv;
       varying vec2 vPhase;
@@ -185,12 +229,13 @@ export function terrainMaterial(colorMap) {
           gl_FragColor = vec4(fogColor, 1.0);
           return;
         }
-        vec4 paint = texture2D(uColorMap, vTerrainUv);
+        float patchy;
+        vec3 paint = groundAt(uCover0, uCover1, uCover2, uPalette, vTerrainUv, patchy);
         float islands = sin(6.0 * vPhase.x + 1.7 * sin(5.0 * vPhase.y))
           + 0.68 * cos(dot(vPhase, vec2(2.0, 14.0)))
           + 0.23 * cos(dot(vPhase, vec2(16.0, -4.0)));
-        float highlight = paint.a * smoothstep(0.18, 0.26, islands);
-        vec3 col = paint.rgb * (1.0 + vec3(0.29, 0.194, 0.29) * highlight) * vLight;
+        float highlight = patchy * smoothstep(0.18, 0.26, islands);
+        vec3 col = paint * (1.0 + vec3(0.29, 0.194, 0.29) * highlight) * vLight;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, vFog);

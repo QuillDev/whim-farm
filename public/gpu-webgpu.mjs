@@ -7,6 +7,7 @@ const {
   mat3, mix, modelViewMatrix, modelWorldMatrix, normalGeometry, normalLocal,
   positionGeometry, positionView, reference, renderOutput, smoothstep, texture,
   uniform, uv, varying, vec2, vec3, vec4,
+  float, fwidth, int, select, uniformArray,
 } = THREE.TSL;
 
 // Encode in each draw so radial fog and the sky foot blend in display space, as on GL.
@@ -116,22 +117,45 @@ export function skyGradient(bottomColor, seed) {
     top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
-export function terrainMaterial(colorMap) {
+// Same per-pixel material vote as the GL terrain shader (gpu.mjs TERRAIN_GLSL).
+export function terrainMaterial(covers, palette) {
   const ground = material();
   const phase = varying(positionGeometry.xz.mul(2 * Math.PI / 256));
   const macroPhase = positionGeometry.xz.mul(Math.PI / 16);
   const macro = macroPhase.x.sin().mul(macroPhase.y.cos()).mul(0.055).add(0.96);
   const day = frameUniform(solarStrength);
   const lit = varying(mix(lambert(normalGeometry).mul(macro), vec3(0.95), day.x.mul(0.45)));
+  const colors = uniformArray(palette.map(([r, g, b]) => new THREE.Color(r / 255, g / 255, b / 255)), 'color');
   ground.fragmentNode = Fn(() => {
     const result = displayHaze.toVar();
     If(depth.lessThan(far), () => {
-      const paint = texture(colorMap, uv()).toVar();
+      const size = vec2(THREE.TSL.textureSize(texture(covers[0]), 0));
+      const t = uv().mul(size).sub(0.5), cell = t.add(0.5).floor(), f = t.sub(cell);
+      const w0 = f.oneMinus().sub(0.5).pow(2).mul(0.5), w1 = f.mul(f).oneMinus().sub(0.25);
+      const w2 = f.add(0.5).pow(2).mul(0.5);
+      const g0 = w0.add(w1.mul(0.5)).toVar(), g1 = w2.add(w1.mul(0.5)).toVar();
+      const p0 = cell.sub(0.5).add(w1.mul(0.5).div(g0)).div(size).toVar();
+      const p1 = cell.add(0.5).add(w2.div(g1)).div(size).toVar();
+      const spline = atlas => texture(atlas, p0).mul(g0.x).add(texture(atlas, vec2(p1.x, p0.y)).mul(g1.x)).mul(g0.y)
+        .add(texture(atlas, vec2(p0.x, p1.y)).mul(g0.x).add(texture(atlas, p1).mul(g1.x)).mul(g1.y));
+      const [a, b, c] = covers.map(atlas => spline(atlas).toVar());
+      const cover = [a.r, a.g, a.b, a.a, b.r, b.g, b.b, b.a, c.r, c.g];
+      const best = float(-1).toVar(), second = float(-1).toVar();
+      const bestM = int(0).toVar(), secondM = int(0).toVar();
+      cover.forEach((v, k) => {
+        If(v.greaterThan(best), () => {
+          second.assign(best); secondM.assign(bestM); best.assign(v); bestM.assign(k);
+        }).ElseIf(v.greaterThan(second), () => { second.assign(v); secondM.assign(k); });
+      });
+      const gap = best.sub(second);
+      const edge = gap.div(fwidth(gap).add(1e-4)).saturate();
+      const paint = mix(colors.element(secondM), colors.element(bestM), edge.mul(0.5).add(0.5)).toVar();
+      paint.assign(mix(paint, vec3(0.133, 0.110, 0.094), select(bestM.lessThan(4), c.b.mul(0.78), float(0))));
       const islands = phase.x.mul(6).add(phase.y.mul(5).sin().mul(1.7)).sin()
         .add(phase.dot(vec2(2, 14)).cos().mul(0.68))
         .add(phase.dot(vec2(16, -4)).cos().mul(0.23));
-      const patch = smoothstep(0.18, 0.26, islands).mul(paint.a);
-      const rgb = paint.rgb.mul(vec3(0.29, 0.194, 0.29).mul(patch).add(1)).mul(lit);
+      const patch = smoothstep(0.18, 0.26, islands).mul(select(bestM.lessThan(8), float(1), float(0)));
+      const rgb = paint.mul(vec3(0.29, 0.194, 0.29).mul(patch).add(1)).mul(lit);
       result.assign(fogged(rgb, smoothstep(near, far, depth)).rgb);
     });
     return vec4(result, 1);
