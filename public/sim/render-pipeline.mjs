@@ -3,7 +3,7 @@ import * as THREE from 'three';
 const VIEW_KEY = 'whimfarm-view';
 export const VIEW_PRESETS = { auto: 1, near: 0.65, normal: 1, far: 1.6 };
 
-export function createRenderPipeline({ renderer, backend, scene, camera, sky, snout, phone }) {
+export function createRenderPipeline({ renderer, backend, scene, camera, sky, compactSky, snout, phone }) {
   const savedView = localStorage.getItem(VIEW_KEY);
   let view = VIEW_PRESETS[savedView] ? savedView : 'auto';
 
@@ -115,7 +115,13 @@ export function createRenderPipeline({ renderer, backend, scene, camera, sky, sn
     return frustum;
   }
 
+  const refinedSky = sky.geometry, refinedMaterial = sky.material;
+  const extraSkyTriangles = (refinedSky.index.count - compactSky.geometry.index.count) / 3;
+
   function drawBudgeted() {
+    sky.geometry = refinedSky;
+    sky.material = refinedMaterial;
+    let skyDraw;
     visibleDraws.length = 0;
     skipped.length = 0;
     walkStack.length = 0;
@@ -195,6 +201,16 @@ export function createRenderPipeline({ renderer, backend, scene, camera, sky, sn
       entry.n = n;
       entry.cost = cost;
       visibleDraws.push(entry);
+      if (o === sky) skyDraw = entry;
+    }
+
+    // Refine the dome only out of spare triangles. Under pressure use the
+    // original mesh and exact per-pixel light before ranking foreground draws.
+    if (skyDraw && totalTris > cap.triangles) {
+      sky.geometry = compactSky.geometry;
+      sky.material = compactSky.material;
+      skyDraw.cost -= extraSkyTriangles;
+      totalTris -= extraSkyTriangles;
     }
 
     if (totalCalls > cap.calls || totalTris > cap.triangles) {

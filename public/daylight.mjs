@@ -6,6 +6,7 @@ export const light = {
   direction: new THREE.Vector3(), up: new THREE.Color(),
 };
 export const sunlight = new THREE.Vector3();
+export const solarStrength = new THREE.Vector2();
 const cycleSeconds = 20 * 60;
 
 // Sky from zenith to horizon, three ridge depths, valley haze, skylight, bounced
@@ -51,6 +52,8 @@ export function updateDaylight(seconds, sky, hemi, key) {
   const angle = phase * Math.PI * 2;
   const along = Math.cos(angle), arc = Math.sin(angle);
   sunlight.set(0.65 * along - 0.38 * arc, 0.866 * arc, 0.76 * along + 0.325 * arc).normalize();
+  const day = THREE.MathUtils.smoothstep(sunlight.y, -0.12, 0.04);
+  solarStrength.set(day, day * (1 - THREE.MathUtils.smoothstep(Math.abs(sunlight.y), 0.13, 0.55)));
   light.direction.copy(sunlight).multiplyScalar(arc >= 0 ? 1 : -1);
   // Fade the directional contribution to zero when the rising body takes over.
   key.intensity = THREE.MathUtils.lerp(a.power, b.power, t) * THREE.MathUtils.smoothstep(Math.abs(arc), 0, 0.12);

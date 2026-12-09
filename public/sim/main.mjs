@@ -3,6 +3,7 @@ import { loadArtAssets } from '../assets.mjs';
 import { addBiomes, createForage, makeSeaCow, pushOffSeaCow, tickWater } from '../biomes.mjs';
 import { CALF_RADIUS, calfAt } from '../calves.mjs';
 import { closedCells, repairTarget } from '../chunk-changes.mjs';
+import { subdivideSky } from '../sky-mesh.mjs';
 import { createRenderer, skyGradient } from '../gpu.mjs';
 import { grazingUI } from '../grazing-ui.mjs';
 import { pace, stormAt } from '../storms.mjs';
@@ -142,7 +143,8 @@ async function boot() {
   scene.add(camera);
 
   const gradient = skyGradient(skyColor, world.seed);
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 8), gradient.material);
+  const compactSky = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 8), gradient.compactMaterial);
+  const sky = new THREE.Mesh(subdivideSky(compactSky.geometry), gradient.material);
   sky.renderOrder = 999;
   sky.frustumCulled = false;
   sky.matrixAutoUpdate = false;
@@ -186,6 +188,7 @@ async function boot() {
     scene,
     camera,
     sky,
+    compactSky,
     snout,
     phone,
   });
@@ -211,7 +214,7 @@ async function boot() {
   const warmCow = makeCow('warmup');
   setCowCoat(warmCow, true);
   const sparkleSprites = [...scene.children, ...camera.children].filter(o => o.isSprite);
-  const coatWarmup = warmCoats(renderer, camera, scene, [warmCow, snout, ...sparkleSprites])
+  const coatWarmup = warmCoats(renderer, camera, scene, [warmCow, snout, ...sparkleSprites, compactSky])
     .catch(e => ({ error: String(e) }))
     .finally(() => disposeCow(warmCow));
 

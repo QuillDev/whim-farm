@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { HORIZON_HEIGHT, paintHorizon, paintSkyMarks } from './horizon.mjs';
-import { light, sunlight } from './daylight.mjs';
+import { light, sunlight, solarStrength } from './daylight.mjs';
 
 const VERTEX_LAMBERT_GLSL = `
   uniform vec3 uHemiSky;
@@ -37,6 +37,21 @@ export function createRenderer() {
   }
 }
 
+// The identical lighting function can run at a vertex or, on the compact dome,
+// at a pixel. Disc coverage and artwork filtering always use the sample ray.
+const SKY_LIGHT_GLSL = `
+  uniform vec3 uSun, uTop, uBottom;
+  uniform vec2 uStrength;
+  uniform float uStars;
+  void skyLight(vec3 dir, out vec3 glow, out vec3 cloud, out vec2 marksLight) {
+    float corona = smoothstep(0.85, 1.0, dot(dir, uSun));
+    vec3 base = mix(uBottom, uTop, smoothstep(0.045, 0.59, dir.y));
+    glow = mix(base, vec3(1.0, 0.47, 0.055), corona * corona * uStrength.y * 0.92);
+    cloud = mix(uTop * 0.58, uBottom * 1.28, 0.45 + 0.45 * corona * uStrength.x);
+    marksLight = vec2(uStars * smoothstep(0.08, 0.36, dir.y), corona * uStrength.y);
+  }
+`;
+
 export function skyGradient(bottomColor, seed) {
   const top = { value: new THREE.Color('#4d94e6') };
   const bottom = { value: new THREE.Color(bottomColor) };
@@ -48,17 +63,21 @@ export function skyGradient(bottomColor, seed) {
   ridges.wrapS = THREE.RepeatWrapping;
   const haze = { value: new THREE.Color() };
   const storm = { value: 0 };
-  const material = new THREE.ShaderMaterial({
+  const options = {
     side: THREE.BackSide,
     fog: false,
     depthWrite: false,
     depthFunc: THREE.LessEqualDepth,
     uniforms: { uTop: top, uBottom: bottom, uFar: farRidge, uMiddle: middleRidge, uNear: nearRidge,
-      uSun: { value: sunlight }, uStars: stars, uMarks: { value: marks }, uRidges: { value: ridges }, uHaze: haze, uStorm: storm },
+      uSun: { value: sunlight }, uStrength: { value: solarStrength }, uStars: stars, uMarks: { value: marks }, uRidges: { value: ridges }, uHaze: haze, uStorm: storm },
     vertexShader: `
+      varying vec3 vGlow, vCloud;
+      varying vec2 vMarksLight;
+      ${SKY_LIGHT_GLSL}
       varying vec3 vLocalPos;
       varying float vLongitude;
       void main() {
+        skyLight(normalize(position), vGlow, vCloud, vMarksLight);
         vLocalPos = position;
         vLongitude = uv.x + 0.75; // sphere seam is on -X, strip seam is due south
         mat4 rotView = modelViewMatrix;
@@ -68,10 +87,10 @@ export function skyGradient(bottomColor, seed) {
       }
     `,
     fragmentShader: `
-      uniform vec3 uTop;
-      uniform vec3 uBottom;
-      uniform vec3 uFar, uMiddle, uNear, uSun;
-      uniform float uStars;
+      varying vec3 vGlow, vCloud;
+      varying vec2 vMarksLight;
+      ${SKY_LIGHT_GLSL}
+      uniform vec3 uFar, uMiddle, uNear;
       uniform sampler2D uMarks;
       uniform sampler2D uRidges;
       uniform vec3 uHaze;
@@ -82,15 +101,14 @@ export function skyGradient(bottomColor, seed) {
         vec3 dir = normalize(vLocalPos);
         float h = clamp(dir.y, 0.0, 1.0);
         float facing = dot(dir, uSun);
-        float sun = smoothstep(-0.12, 0.04, uSun.y);
-        float corona = smoothstep(0.85, 1.0, facing);
-        float low = 1.0 - smoothstep(0.13, 0.55, abs(uSun.y));
-        vec3 color = mix(uBottom, uTop, smoothstep(0.045, 0.59, h));
-        color = mix(color, vec3(1.0, 0.47, 0.055), corona * corona * sun * low * 0.92);
+        float sun = uStrength.x;
         vec3 marks = texture2D(uMarks, vec2(vLongitude, h)).rgb;
-        color += vec3(0.83, 0.86, 1.0) * marks.r * uStars * smoothstep(0.08, 0.36, h);
-        vec3 cloud = mix(uTop * 0.58, uBottom * 1.28, 0.45 + 0.45 * corona * sun);
-        color = mix(color, cloud, marks.g);
+        vec3 glow = vGlow, cloud = vCloud;
+        vec2 marksLight = vMarksLight;
+        #ifdef SKY_PER_PIXEL
+          skyLight(dir, glow, cloud, marksLight);
+        #endif
+        vec3 color = mix(glow + vec3(0.83, 0.86, 1.0) * marks.r * marksLight.x, cloud, marks.g);
         float disc = smoothstep(0.99967, 0.99976, facing) * sun;
         float moon = smoothstep(0.99980, 0.99987, -facing) * (1.0 - sun);
         color += vec3(1.0, 0.69, 0.26) * sun * smoothstep(0.988, 1.0, facing) * 0.38;
@@ -100,15 +118,17 @@ export function skyGradient(bottomColor, seed) {
           vec4 ridge = texture2D(uRidges, vec2(vLongitude, clamp(dir.y / ${HORIZON_HEIGHT}, 0.0, 1.0)));
           vec3 slopes = uFar * ridge.r + uMiddle * ridge.g + uNear * ridge.b;
           color = mix(color, slopes, ridge.a);
-          color += vec3(0.65, 0.35, 0.12) * marks.b * corona * sun * low * (1.0 - ridge.b);
+          color += vec3(0.65, 0.35, 0.12) * marks.b * marksLight.y * (1.0 - ridge.b);
         }
         float cap = max(1.0 - smoothstep(0.008, 0.055, dir.y), uStorm);
         gl_FragColor = vec4(mix(color, uHaze, cap), 1.0);
         #include <colorspace_fragment>
       }
     `,
-  });
-  return { material, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
+  };
+  const material = new THREE.ShaderMaterial(options);
+  const compactMaterial = new THREE.ShaderMaterial({ ...options, defines: { SKY_PER_PIXEL: 1 } });
+  return { material, compactMaterial, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
 // Lean vertex-lit painterly terrain shader with conditional textureGrad biome splatting.

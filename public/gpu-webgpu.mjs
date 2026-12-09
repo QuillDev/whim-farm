@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { HORIZON_HEIGHT, paintHorizon, paintSkyMarks } from './horizon.mjs';
-import { light, sunlight } from './daylight.mjs';
+import { light, sunlight, solarStrength } from './daylight.mjs';
 
 const {
   Fn, If, attribute, frameGroup, cameraProjectionMatrix, cameraViewMatrix, color, context, dFdx, dFdy,
@@ -46,8 +46,8 @@ function lambert(n) {
 
 const near = frameUniform(60).onRenderUpdate(({ scene }) => scene.fog?.near ?? 60);
 const far = frameUniform(190).onRenderUpdate(({ scene }) => scene.fog?.far ?? 190);
-const hazeColor = frameUniform(new THREE.Color()).onRenderUpdate(({ scene }) => scene.fog?.color);
-const displayHaze = vec4(hazeColor, 1).workingToColorSpace(THREE.SRGBColorSpace).rgb;
+const displayHaze = frameUniform(new THREE.Color()).onRenderUpdate(({ scene }, node) =>
+  scene.fog ? node.value.copy(scene.fog.color).convertLinearToSRGB() : node.value);
 const depth = varying(positionView.length());
 const fogAtVertex = varying(smoothstep(near, far, positionView.length()));
 function fogged(rgb, fog, alpha = 1) {
@@ -56,40 +56,63 @@ function fogged(rgb, fog, alpha = 1) {
 const material = options => new THREE.MeshBasicNodeMaterial({ fog: false, ...options });
 
 export function skyGradient(bottomColor, seed) {
-  const top = uniform(new THREE.Color('#4d94e6'));
-  const bottom = uniform(new THREE.Color(bottomColor));
-  const haze = uniform(new THREE.Color());
-  const storm = uniform(0);
+  const top = frameUniform(new THREE.Color('#4d94e6'));
+  const bottom = frameUniform(new THREE.Color(bottomColor));
+  const haze = frameUniform(new THREE.Color());
+  const storm = frameUniform(0);
   const ridges = new THREE.CanvasTexture(paintHorizon(seed));
   ridges.wrapS = THREE.RepeatWrapping;
   const marksTexture = new THREE.CanvasTexture(paintSkyMarks(seed));
   marksTexture.wrapS = THREE.RepeatWrapping;
-  const farRidge = uniform(new THREE.Color()), middleRidge = uniform(new THREE.Color());
-  const nearRidge = uniform(new THREE.Color()), stars = uniform(0);
-  const sky = material({ side: THREE.BackSide, depthWrite: false, depthFunc: THREE.LessEqualDepth });
-  // Rotation-only projection, with Z=W at the far depth in WebGPU clip space.
-  const clip = cameraProjectionMatrix.mul(vec4(mat3(cameraViewMatrix).mul(positionGeometry), 1));
-  sky.vertexNode = vec4(clip.xy, clip.w, clip.w);
-  const dir = varying(positionGeometry).normalize();
-  const y = dir.y, h = y.saturate(), longitude = uv().x.add(0.75);
-  const body = uniform(sunlight), facing = dir.dot(body);
-  const day = smoothstep(-0.12, 0.04, body.y), corona = smoothstep(0.85, 1, facing);
-  const low = smoothstep(0.13, 0.55, body.y.abs()).oneMinus();
-  const marks = texture(marksTexture, vec2(longitude, h));
-  const ridge = texture(ridges, vec2(longitude, y.div(HORIZON_HEIGHT).saturate()));
-  const base = mix(bottom, top, smoothstep(0.045, 0.59, h));
-  const glow = mix(base, vec3(1, 0.47, 0.055), corona.mul(corona).mul(day).mul(low).mul(0.92));
-  const starry = glow.add(vec3(0.83, 0.86, 1).mul(marks.r).mul(stars).mul(smoothstep(0.08, 0.36, h)));
-  const cloud = mix(top.mul(0.58), bottom.mul(1.28), corona.mul(day).mul(0.45).add(0.45));
-  const veil = mix(starry, cloud, marks.g).add(vec3(1, 0.69, 0.26).mul(day).mul(smoothstep(0.988, 1, facing)).mul(0.38));
-  const disc = mix(veil, vec3(1, 0.93, 0.70), smoothstep(0.99967, 0.99976, facing).mul(day));
-  const skyColor = mix(disc, vec3(0.76, 0.85, 1), smoothstep(0.99980, 0.99987, facing.negate()).mul(day.oneMinus()));
-  const slopes = farRidge.mul(ridge.r).add(middleRidge.mul(ridge.g)).add(nearRidge.mul(ridge.b));
-  const shafts = vec3(0.65, 0.35, 0.12).mul(marks.b).mul(corona).mul(day).mul(low).mul(ridge.b.oneMinus());
-  const painted = y.lessThan(HORIZON_HEIGHT).select(mix(skyColor, slopes, ridge.a).add(shafts), skyColor);
-  const cap = smoothstep(0.008, 0.055, y).oneMinus().max(storm);
-  sky.fragmentNode = vec4(mix(painted, haze, cap), 1).workingToColorSpace(THREE.SRGBColorSpace);
-  return { material: sky, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
+  const farRidge = frameUniform(new THREE.Color()), middleRidge = frameUniform(new THREE.Color());
+  const nearRidge = frameUniform(new THREE.Color()), stars = frameUniform(0);
+  const body = frameUniform(sunlight), strength = frameUniform(solarStrength);
+  function skyLight(ray) {
+    const corona = smoothstep(0.85, 1, ray.dot(body));
+    const base = mix(bottom, top, smoothstep(0.045, 0.59, ray.y));
+    return {
+      glow: mix(base, vec3(1, 0.47, 0.055), corona.mul(corona).mul(strength.y).mul(0.92)),
+      cloud: mix(top.mul(0.58), bottom.mul(1.28), corona.mul(strength.x).mul(0.45).add(0.45)),
+      marks: vec2(stars.mul(smoothstep(0.08, 0.36, ray.y)), corona.mul(strength.y)),
+    };
+  }
+
+  const encode = THREE.TSL.wgslFn(`
+    fn encodeSky(c: vec3<f32>) -> vec3<f32> {
+      let s = sqrt(c);
+      let t = sqrt(s);
+      let encoded = 0.662002687 * s + 0.684122060 * t - 0.323583601 * sqrt(t) - 0.022541147 * c;
+      return select(encoded, c * 12.92, c <= vec3<f32>(0.0031308));
+    }`);
+  function createSkyMaterial(compact) {
+    const sky = material({ side: THREE.BackSide, depthWrite: false, depthFunc: THREE.LessEqualDepth });
+    // Rotation-only projection, with Z=W at the far depth in WebGPU clip space.
+    const clip = cameraProjectionMatrix.mul(vec4(mat3(cameraViewMatrix).mul(positionGeometry), 1));
+    sky.vertexNode = vec4(clip.xy, clip.w, clip.w);
+    const dir = varying(positionGeometry).normalize();
+    const y = dir.y, h = y.saturate(), longitude = uv().x.add(0.75);
+    const facing = dir.dot(body), day = strength.x;
+    const lighting = skyLight(compact ? dir : positionGeometry.normalize());
+    const interpolate = node => compact ? node : varying(node);
+    const glow = interpolate(lighting.glow), cloud = interpolate(lighting.cloud);
+    const marksLight = interpolate(lighting.marks);
+    const marks = texture(marksTexture, vec2(longitude, h));
+    const ridge = texture(ridges, vec2(longitude, y.div(HORIZON_HEIGHT).saturate()));
+    const starry = glow.add(vec3(0.83, 0.86, 1).mul(marks.r).mul(marksLight.x));
+    const veil = mix(starry, cloud, marks.g).add(vec3(1, 0.69, 0.26).mul(day).mul(smoothstep(0.988, 1, facing)).mul(0.38));
+    const disc = mix(veil, vec3(1, 0.93, 0.70), smoothstep(0.99967, 0.99976, facing).mul(day));
+    const skyColor = mix(disc, vec3(0.76, 0.85, 1), smoothstep(0.99980, 0.99987, facing.negate()).mul(day.oneMinus()));
+    const slopes = farRidge.mul(ridge.r).add(middleRidge.mul(ridge.g)).add(nearRidge.mul(ridge.b));
+    const shafts = vec3(0.65, 0.35, 0.12).mul(marks.b).mul(marksLight.y).mul(ridge.b.oneMinus());
+    // Mask the strip after sampling so the solar disc and artwork are shaded once.
+    const inStrip = THREE.TSL.step(HORIZON_HEIGHT, y).oneMinus();
+    const painted = mix(skyColor, slopes, ridge.a.mul(inStrip)).add(shafts.mul(inStrip));
+    const cap = smoothstep(0.008, 0.055, y).oneMinus().max(storm);
+    sky.fragmentNode = vec4(encode(mix(painted, haze, cap)), 1);
+    return sky;
+  }
+  return { material: createSkyMaterial(false), compactMaterial: createSkyMaterial(true),
+    top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
 export function terrainMaterial(tex, colorMap, splatMap) {
