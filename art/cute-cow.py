@@ -171,6 +171,136 @@ def grow_head(obj):
     obj.location = new_piv
     return obj
 
+def bubble_shell(parts, name, voxel, target, floor=False):
+    # near-model surface: coarse voxel cage, level-2 subdivision snapped onto a dense smooth sculpt, then
+    # collapse-optimized to `target` triangles; shading uses the dense sculpt's normals so it reads as one bubble
+    dense = blob(name + '_dense', parts, 0.02)
+    o = blob(name, parts, voxel, smooth_iter=4)
+    sub = o.modifiers.new('sub', 'SUBSURF'); sub.levels = sub.render_levels = 2
+    sw = o.modifiers.new('sw', 'SHRINKWRAP'); sw.target = dense; sw.wrap_method = 'NEAREST_SURFACEPOINT'
+    bpy.context.view_layer.objects.active = o
+    bpy.ops.object.modifier_apply(modifier='sub')
+    bpy.ops.object.modifier_apply(modifier='sw')
+    if floor:
+        tidy(dense, floor=True)
+        tidy(o, floor=True)
+    budget(o, target)
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    bm.to_mesh(o.data); bm.free()
+    return o, dense
+
+def bubble_normals(obj, dense):
+    for p in obj.data.polygons:
+        p.use_smooth = True
+    dt = obj.modifiers.new('dt', 'DATA_TRANSFER'); dt.object = dense
+    dt.use_loop_data = True; dt.data_types_loops = {'CUSTOM_NORMAL'}; dt.loop_mapping = 'POLYINTERP_NEAREST'
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.modifier_apply(modifier='dt')
+    bpy.data.objects.remove(dense)
+
+# ---------- coat texture (near body): flat albedo baked from the patch outlines ----------
+import numpy as np
+
+def _loop_arrays(loop):
+    a = np.array([(v.x, v.y) for v in loop]); b = np.roll(a, 1, axis=0)
+    return a, b
+
+def _signed_dist_np(loop, q):
+    a, b = _loop_arrays(loop)
+    ab = b - a                                            # S x 2
+    qa = q[:, None, :] - a[None, :, :]                    # N x S x 2
+    t = np.clip((qa * ab[None]).sum(-1) / (ab * ab).sum(-1)[None], 0, 1)
+    d = np.sqrt(((qa - ab[None] * t[..., None]) ** 2).sum(-1)).min(1)
+    ay, by = a[:, 1][None], b[:, 1][None]
+    qy, qx = q[:, 1:2], q[:, 0:1]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        xc = (b[:, 0] - a[:, 0])[None] * (qy - ay) / (by - ay) + a[:, 0][None]
+    cross = ((ay > qy) != (by > qy)) & (qx < xc)
+    inside = cross.sum(1) % 2 == 1
+    return np.where(inside, -d, d)
+
+def coat_signed_np(P):
+    z0, z1, p0, p1 = PATCH_Z
+    x, y, z = P[:, 0], P[:, 1] * PATCH_Y, p0 + (P[:, 2] - z0) * (p1 - p0) / (z1 - z0)
+    best = np.full(len(P), 9.0)
+    for loop, view, side in PATCHES:
+        if view == 'side':
+            d = _signed_dist_np(loop, np.stack([y, z], 1)) + np.maximum(0, 0.25 - x * side) * 2
+        else:
+            d = _signed_dist_np(loop, np.stack([x, y], 1)) + np.maximum(0, 1.10 - z) * 2
+        best = np.minimum(best, d)
+    return best
+
+def hoof_signed_np(P):
+    near = np.min([np.hypot(P[:, 0] - x, P[:, 1] - y) for x, y in LEGS], axis=0) < LEG_FOOT_R + 0.08
+    return np.where(near, P[:, 2] - HOOF_Z, 1.0)
+
+def hexrgb(h):
+    return np.array([int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)])
+
+def bake_coat(obj, size=512, path='/tmp/cute-cow-coat.png'):
+    # UV-unwrap, then rasterize every UV triangle and color each texel from its 3D point on the body,
+    # so the patch curves are smooth at any triangle count and normals stay continuous across them
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.select_all(action='DESELECT'); obj.select_set(True)
+    for u in list(obj.data.uv_layers):
+        obj.data.uv_layers.remove(u)
+    obj.data.uv_layers.new(name='UVMap')
+    bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=0.02)
+    bpy.ops.object.mode_set(mode='OBJECT')
+    me = obj.data; me.calc_loop_triangles()
+    uvs = me.uv_layers[0].data
+    pos = np.zeros((size, size, 3)); hit = np.zeros((size, size), bool)
+    for lt in me.loop_triangles:
+        U = np.array([uvs[l].uv[:] for l in lt.loops]) * size - 0.5
+        V = np.array([me.vertices[i].co[:] for i in lt.vertices])
+        x0, y0 = np.floor(U.min(0)).astype(int) - 1; x1, y1 = np.ceil(U.max(0)).astype(int) + 1
+        x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, size - 1), min(y1, size - 1)
+        if x1 < x0 or y1 < y0: continue
+        gx, gy = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
+        q = np.stack([gx.ravel(), gy.ravel()], 1).astype(float)
+        (ax, ay), (bx, by), (cx, cy) = U
+        den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(den) < 1e-12: continue
+        w0 = ((by - cy) * (q[:, 0] - cx) + (cx - bx) * (q[:, 1] - cy)) / den
+        w1 = ((cy - ay) * (q[:, 0] - cx) + (ax - cx) * (q[:, 1] - cy)) / den
+        w2 = 1 - w0 - w1
+        m = (w0 >= -0.02) & (w1 >= -0.02) & (w2 >= -0.02)
+        W = np.stack([w0, w1, w2], 1)[m]
+        px, py = gx.ravel()[m], gy.ravel()[m]
+        pos[py, px] = W @ V; hit[py, px] = True
+    P = pos[hit]
+    cs, hs = coat_signed_np(P), hoof_signed_np(P)
+    aa = 0.006                                              # antialias width in world units (about a texel)
+    tc = np.clip(0.5 + cs / aa, 0, 1)[:, None]
+    th = np.clip(0.5 - hs / aa, 0, 1)[:, None]
+    col = hexrgb('#9a5a36') * (1 - tc) + hexrgb('#fbf3e6') * tc
+    col = col * (1 - th) + hexrgb('#5a3a28') * th
+    img = np.zeros((size, size, 3)); img[hit] = col
+    for _ in range(6):                                      # bleed past UV island edges so filtering never sees black
+        grown = hit.copy(); acc = np.zeros_like(img); cnt = np.zeros((size, size))
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            sh = np.roll(np.roll(hit, dy, 0), dx, 1); si = np.roll(np.roll(img, dy, 0), dx, 1)
+            acc += si * sh[..., None]; cnt += sh
+        new = (~hit) & (cnt > 0)
+        img[new] = acc[new] / cnt[new][:, None]; hit = hit | new
+    im = bpy.data.images.new('cute-cow-coat', size, size, alpha=False)
+    im.colorspace_settings.name = 'sRGB'
+    rgba = np.concatenate([img, np.ones((size, size, 1))], 2)
+    im.pixels.foreach_set(rgba.astype(np.float32).ravel())
+    im.filepath_raw = path; im.file_format = 'PNG'; im.save()
+    # white vertex colors (multiplied by the texture at runtime), material with the coat as base color
+    attr = me.color_attributes.new('Col', 'BYTE_COLOR', 'CORNER')
+    for d in attr.data:
+        d.color = (1, 1, 1, 1)
+    mat = bpy.data.materials.new('body'); mat.use_nodes = True
+    nt = mat.node_tree; tex = nt.nodes.new('ShaderNodeTexImage'); tex.image = im
+    nt.links.new(tex.outputs['Color'], nt.nodes['Principled BSDF'].inputs['Base Color'])
+    me.materials.clear(); me.materials.append(mat)
+    return im
+
 def set_origin(obj, pivot):
     obj.data.transform(Matrix.Translation(-pivot))
     obj.location = pivot
@@ -392,7 +522,7 @@ def horns(seg=8, tip=True):
                                    (base + Vector((s * 0.045, 0, 0.18)), 0.055),
                                    (base + Vector((s * 0.06, 0, 0.23)), 0.03)], seg=seg))
         if tip:
-            parts.append(ellipsoid(base + Vector((s * 0.06, 0, 0.23)), (0.032, 0.032, 0.026), seg=8, rings=4))
+            parts.append(ellipsoid(base + Vector((s * 0.06, 0, 0.23)), (0.032, 0.032, 0.03), seg=14, rings=7))
     return parts
 
 def build_eyes(detail=True):
@@ -415,15 +545,19 @@ def build_eyes(detail=True):
 
 def build_ear(s, detail=True):
     root = HEAD_PIVOT + Vector((s * 0.42, -0.24, 0.40))
-    ear = ellipsoid(Vector((0.20, 0, 0)), (0.22, 0.05, 0.125), seg=12 if detail else 6, rings=7 if detail else 3)
+    # poles face front/back so the mesh rings run concentric with the pink lining (no zigzag at its rim)
+    ear = ellipsoid(Vector((0.20, 0, 0)), (0.22, 0.125, 0.05), rot=(math.pi / 2, 0, 0),
+                    seg=20 if detail else 6, rings=12 if detail else 3)
     for v in ear.data.vertices:
         t = v.co.x / 0.42
         if v.co.y < 0:   # cup the pink front
             v.co.y += 0.035 * max(0.0, 1 - ((v.co.x - 0.22) / 0.18) ** 2 - (v.co.z / 0.10) ** 2)
         v.co.z -= 0.08 * t * t   # floppy droop
     def ear_col(co, n):
-        inner = n.y < -0.2 and ((co.x - 0.22) / 0.17) ** 2 + (co.z / 0.085) ** 2 < 1
-        return PINK_IN if inner else CARAMEL
+        # soft pink lining fading into a caramel rim, so the edge reads round instead of stair-stepped
+        r = math.sqrt(((co.x - 0.20) / 0.17) ** 2 + (co.z / 0.095) ** 2)
+        t = smooth(1.15, 0.80, r) * smooth(0.012, -0.012, co.y)   # front (cupped) face only, by position not normal
+        return mix(CARAMEL, PINK_IN, t)
     paint(ear, ear_col)
     ear.data.transform(Matrix.Rotation(math.radians(-22), 4, 'Y') @ Matrix.Rotation(math.radians(-15), 4, 'Z'))
     if s < 0:
@@ -444,12 +578,13 @@ def build_tail(detail=True):
     return t
 
 def build_head(voxel, target):
-    shell = budget(build_head_shell(voxel), target)
+    shell, dense = bubble_shell(head_parts(), 'head', 0.07, NEAR_HEAD_TRIS)
+    bubble_normals(shell, dense)
     paint(shell, head_col)
-    nm = nostrils_and_mouth()
+    nm = nostrils_and_mouth(seg=12)
     for o in nm:
         paint(o, lambda co, n: ROSE)
-    hn = horns()
+    hn = horns(seg=14)
     for o in hn:
         paint(o, lambda co, n: HORN)
     head = join([shell] + nm + hn, 'head')
@@ -471,18 +606,19 @@ def export(path, objs):
 def tris(objs):
     return sum(len(p.vertices) - 2 for o in objs for p in o.data.polygons)
 
-# ---------- near: ~3k triangles, six animated nodes ----------
+# ---------- near: subdivided smooth bubble, six animated nodes ----------
+NEAR_BODY_TRIS, NEAR_HEAD_TRIS = 3600, 1500
 bpy.ops.wm.read_factory_settings(use_empty=True)
-body = budget(build_body(0.05), 1000)
-refine_border(body, coat_signed)
-contour_cut(body, coat_signed); contour_cut(body, hoof_signed)
-paint_regions(body, coat_region)
-head = grow_head(build_head(0.04, 700))
+body, body_dense = bubble_shell(body_parts(), 'body', 0.09, NEAR_BODY_TRIS, floor=True)
+bubble_normals(body, body_dense)
+bake_coat(body)
+body.name = body.data.name = 'body'
+head = grow_head(build_head(None, None))
 eyes = grow_head(build_eyes())
 earL, earR = grow_head(build_ear(1)), grow_head(build_ear(-1))
 tail = build_tail()
 near = [body, head, eyes, earL, earR, tail]
-for o in near:
+for o in near[1:]:
     add_material(o)
 print('cute-cow triangles:', tris(near), {o.name: ntris(o) for o in near})
 export(out_near, near)
