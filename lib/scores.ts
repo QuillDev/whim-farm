@@ -410,6 +410,7 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
     if (damage.home) s.pendingDeathDay = utcDay(now);
   }
   if (damage.home) { Object.assign(cow, DOOR, { at: now }); save(cow); }
+  if (damage.kept) stmt(d, 'update scores set pts=pts+? where room=? and name=?').run(damage.kept, cow.room, cow.name);
   s.rev++; storeGrazing(d, cow, s);
   const event = wrongLife ? { home: true, reason: 'death', cause: s.deathCause } : damage;
   const changes = damage.home ? undefined : walked.changes;
@@ -529,15 +530,16 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
     if (typeof item !== "string" || !repairChange(d, room, w, cow, item, activeBales(w, changes))) throw new Refusal(409, "no broken bridge in reach");
   }
   const edible = kind === "hay" || kind === "forage";
+  let taste: string | undefined;
   if (edible) {
     let food: Food | undefined, ready = now + BALE_RESPAWN_MS, aftermath = false;
     if (kind === "forage" && typeof item === "string" && item.startsWith("storm-")) {
       const { e, scale } = checked.weather;
       if (e?.stage !== "aftermath" || item !== "storm-" + e.biome) throw new Refusal(409, "nothing growing here yet");
-      food = { x: e.x, z: e.z, id: `storm:${e.slot}` }; ready = e.start + 420000 / scale; aftermath = true; pts = 12;
+      food = { x: e.x, z: e.z, id: `storm:${e.slot}` }; ready = e.start + 420000 / scale; aftermath = true; pts = 12; taste = 'storm';
     } else if (kind === "forage") {
       const p = patchesAt(w, cow.x, cow.z).find(p => PATCHES[p.i].zone === item);
-      if (p) { food = p; pts = PATCHES[p.i].pts; }
+      if (p) { food = p; pts = PATCHES[p.i].pts; taste = PATCHES[p.i].zone; }
     } else if (typeof item === "number" && Number.isInteger(item)) food = hayOf(w)[item];
     if (!food) throw new Refusal(409, "no food there");
     if (Math.hypot(food.x - cow.x, food.z - cow.z) > EAT_RANGE + rangeBonus(checked.s.run)) throw new Refusal(409, "too far from the food");
@@ -584,7 +586,7 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
       if (day > previous) countVisit('retention');
       checked.s.lastBiteDay = Math.max(previous, day);
     }
-    grazeOnFood(checked.s, pts, now);
+    grazeOnFood(checked.s, pts, now, taste);
     storeGrazing(d, cow, checked.s);
   }
   stmt(d,

@@ -533,6 +533,58 @@ test('a charging bison takes two hearts, once, even before the first bite', asyn
   assert.equal((await report()).health, 1);
 });
 
+test('a cud stash keeps a quarter of the cargo as points when BISON1 rounds the cow up', async (t) => {
+  let n = 530; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  const room = 'test-stash', c = await cow('stasher', room);
+  const report = async () => (await post(move, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z })).body;
+  assert.equal((await c.eatNearest()).body.pts, 2);
+  const runtime = globalThis as { whimFarmDb?: import('node:sqlite').DatabaseSync };
+  runtime.whimFarmDb!.prepare("update grazing set state=json_set(state,'$.hp',2,'$.run.hp',2,'$.run.cargo',41,'$.run.buffs.stash',1) where room=? and name=?")
+    .run(room, 'stasher');
+  let d = await report();
+  const home = bisonAt(d.bison, d.now); await c.travelTo(home.x, home.z); d = await report();
+  for (let i = 0; d.bison.mode !== 'snort' && i < 300; i++) {
+    const p = bisonAt(d.bison, Date.now()), dist = Math.hypot(p.x-d.x,p.z-d.z), step = Math.min(5, Math.max(0, dist-5));
+    tick(1000); c.x = d.x + (p.x-d.x)*step/(dist||1); c.z = d.z + (p.z-d.z)*step/(dist||1); d = await report();
+  }
+  assert.equal(d.bison.mode, 'snort');
+  const { charge } = d.bison, lane = bisonAt(charge, charge.t1);
+  tick(Math.max(0, charge.t0 - 50 - Date.now()));
+  c.x = lane.x; c.z = lane.z; const stood = await report(); // trot into her lane during the snort
+  tick(Math.ceil(charge.t1 - Date.now()) + 1);
+  const dead = await report();
+  assert.deepEqual([dead.home, dead.grazing, dead.kept, dead.pts], [true, null, 10, 12]); // 41 cargo / 4 = 10
+  assert.equal((await report()).pts, 12);
+  assert.deepEqual(await boardOf(room), [{ name: 'stasher', pts: 12 }]);
+});
+
+test('a taste tour adds cargo for the first bite of each forage kind, not for repeats or hay', async () => {
+  const room = 'test-tour', c = await cow('taster', room);
+  const first = (await c.eatNearest()).body;
+  assert.equal(first.grazing.cargo, 2);
+  const runtime = globalThis as { whimFarmDb?: import('node:sqlite').DatabaseSync };
+  runtime.whimFarmDb!.prepare("update grazing set state=json_set(state,'$.run.buffs.tour',1) where room=? and name=?").run(room, 'taster');
+  assert.equal((await c.eatNearest()).body.grazing.cargo, 4);
+  const eat = async (zone: string) => {
+    await c.report();
+    const p = c.forage.find(f => f.zone === zone)!;
+    await c.travelTo(p.x, p.z);
+    if (p.in) tick(p.in);
+    tick(1300);
+    const r = await c.act('forage', { zone });
+    assert.equal(r.status, 200);
+    return r.body;
+  };
+  await c.report();
+  const [a, b] = c.forage.map(f => f.zone);
+  const one = await eat(a);
+  assert.deepEqual([one.grazing.cargo, one.grazing.tasted], [4 + one.awarded + 5, 1]);
+  const again = await eat(a);
+  assert.deepEqual([again.grazing.cargo, again.grazing.tasted], [one.grazing.cargo + again.awarded, 1]);
+  const two = await eat(b);
+  assert.deepEqual([two.grazing.cargo, two.grazing.tasted], [again.grazing.cargo + two.awarded + 5, 2]);
+});
+
 test('active disasters take hearts on exposure; death returns only this cow to the barn and keeps paid points', async (t) => {
   let n = 924; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
   const room = 'test-hazard-hearts', c = await cow('storm rider', room), other = await cow('quiet cow', room);
@@ -587,7 +639,7 @@ test('active disasters take hearts on exposure; death returns only this cow to t
 
 test('taking the same food magnet twice extends reach without multiplying food points', async () => {
   const { begin, feed, need, pick, rangeBonus, bonus } = await import('../lib/grazing.mjs');
-  const run = begin('grazing-5', Date.now()); // this picker offers the magnet at both levels
+  const run = begin('grazing-6', Date.now()); // this picker offers the magnet at both levels
   for (const level of [1, 2]) {
     const before = rangeBonus(run);
     while (run.xp < need(level)) feed(run, 2);

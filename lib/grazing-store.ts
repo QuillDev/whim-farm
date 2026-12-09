@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { stmt } from './stmt.ts';
 import { at, type Seg } from './bison.ts';
-import { applyHit, begin, feed, MAX_HP, need, offers } from './grazing.mjs';
+import { applyHit, begin, feed, MAX_HP, need, offers, stashed } from './grazing.mjs';
 
 type Spot = { x: number; z: number };
 type Identity = { room: string; name: string };
@@ -23,9 +23,9 @@ export function loadGrazing(db: DatabaseSync, cow: Identity, now: number): State
 export function storeGrazing(db: DatabaseSync, cow: Identity, s: State) {
   stmt(db, 'insert into grazing values(?,?,?) on conflict(room,name) do update set state=excluded.state').run(cow.room, cow.name, JSON.stringify(s));
 }
-export function grazeOnFood(s: State, foodPoints: number, now: number) {
+export function grazeOnFood(s: State, foodPoints: number, now: number, taste?: string) {
   s.run ??= begin(randomBytes(16).toString('hex'), now, s.hp);
-  feed(s.run, foodPoints);
+  feed(s.run, foodPoints, taste);
   s.hp = s.run.hp;
 }
 export const utcDay = (now: number) => Math.floor(now / 86_400_000);
@@ -33,7 +33,7 @@ export function snapshot(s: State) {
   const r = s.run;
   return { health: s.hp, maxHealth: MAX_HP, life: s.life, deathCause: s.deathCause,
     grazing: r && { level: r.level, xp: r.xp, need: need(r.level), buffs: r.buffs, cargo: r.cargo,
-      hitsTaken: r.hitsTaken, offer: r.xp >= need(r.level) ? offers(r.seed, r.level) : [] } };
+      hitsTaken: r.hitsTaken, tasted: r.tasted?.length ?? 0, offer: r.xp >= need(r.level) ? offers(r.seed, r.level) : [] } };
 }
 export function rememberCharge(db: DatabaseSync, room: string, charge: Seg) {
   stmt(db, 'delete from bison_charges where room=? and t0<?').run(room, charge.t0 - 60_000);
@@ -90,6 +90,7 @@ export function settleDamage(db: DatabaseSync, room: string, s: State, a: Spot, 
   }
   s.checked = now;
   if (s.hp > 0) return cause ? { cause } : {};
+  const kept = s.run ? stashed(s.run) : 0;
   s.life++; s.deathCause = cause!; s.run = s.storm = null; s.hp = MAX_HP;
-  return { cause, home: true, reason: 'death' };
+  return { cause, home: true, reason: 'death', kept };
 }

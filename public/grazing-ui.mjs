@@ -1,4 +1,4 @@
-import { BUFFS, rangeBonus } from './grazing.mjs';
+import { BUFFS, TASTES, rangeBonus } from './grazing.mjs';
 import { BARN } from './world.mjs';
 
 const HEART_PATH =
@@ -55,6 +55,7 @@ export function grazingUI(send, notify) {
   let awayFromDoor = true;
   let run = null;
   let healthBefore = null;
+  let tastedBefore = 0;
   let lastOffer = '';
   let busy = false;
   let deathTimer = null;
@@ -102,6 +103,13 @@ export function grazingUI(send, notify) {
       healthBefore = d.health ?? null;
 
       run = d.grazing ?? null;
+      const tasted = run?.tasted ?? 0;
+      // After the bite's own toast, which the same reply shows next.
+      if (run?.buffs.tour && tasted > tastedBefore) {
+        const text = `new taste · +${5 * run.buffs.tour} cargo · ${tasted}/${TASTES} tasted`;
+        setTimeout(() => notify(text, 2000), 1700);
+      }
+      tastedBefore = tasted;
       xp.hidden = !run;
       if (run) renderLevel(run);
       else cargo.hidden = true;
@@ -109,7 +117,7 @@ export function grazingUI(send, notify) {
       const icons = Object.entries(run?.buffs || {}).map(([id, rank]) => {
         const icon = document.createElement('span');
         icon.textContent = `${BUFFS[id].icon} ${rank}`;
-        icon.title = `${BUFFS[id].name} · level ${rank}`;
+        icon.title = `${BUFFS[id].name} · level ${rank}${id === 'tour' ? ` · ${tasted}/${TASTES} tasted` : ''}`;
         icon.setAttribute('aria-label', icon.title);
         return icon;
       });
@@ -157,6 +165,7 @@ export function grazingUI(send, notify) {
 
       if (died) {
         death.textContent = `rounded up by ${d.deathCause || d.cause || 'the farm'} · back at the barn`;
+        if (d.kept) notify(`cud stash kept +${d.kept} points`);
         death.hidden = false;
         clearTimeout(deathTimer);
         deathTimer = setTimeout(() => {
