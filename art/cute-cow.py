@@ -170,11 +170,31 @@ SKULL_C, SKULL_R = Vector((0.0, -0.27, 0.20)), (0.52, 0.46, 0.48)
 MUZZLE_C, MUZZLE_R = Vector((0.0, -0.60, -0.12)), (0.50, 0.30, 0.31)
 EYE_X, EYE_Z = 0.20, 0.26
 
+LEG_R, LEG_TOP = 0.20, 0.40           # stubby legs: only the part below the haunch shows
+HAUNCH_R, HAUNCH_Z = (0.25, 0.25, 0.20), 0.50
+ROOT_Z = HAUNCH_Z - HAUNCH_R[2] + 0.02  # where the leg disappears under the barrel
+HOOF_Z = 0.11
+
 def body_parts():
     parts = [(BODY_C, BODY_R), (BELLY_C, BELLY_R)]
     for x, y in LEGS:
-        parts.append(('cap', (x, y, 0.14), (x, y, 0.62), 0.21))
+        # the barrel bulges down over each leg root; the leg is a short post tucked up inside it
+        parts.append((Vector((x * 0.86, y * 0.90, HAUNCH_Z)), HAUNCH_R))
+        parts.append(('cap', (x, y, 0.14), (x, y, LEG_TOP), LEG_R))
     return parts
+
+def tuck_leg_roots(obj):
+    # soft inset crease where each leg meets the haunch, so the barrel reads as overhanging the leg
+    for v in obj.data.vertices:
+        for x, y in LEGS:
+            d = math.hypot(v.co.x - x, v.co.y - y)
+            if d < LEG_R + 0.10 and v.co.z < HAUNCH_Z:
+                k = math.exp(-((v.co.z - ROOT_Z) / 0.035) ** 2) * smooth(LEG_R + 0.10, LEG_R - 0.02, d)
+                if k > 1e-3 and d > 1e-4:
+                    pull = 0.035 * k
+                    v.co.x -= (v.co.x - x) / d * pull
+                    v.co.y -= (v.co.y - y) / d * pull
+                    v.co.z += 0.015 * k
 
 def head_parts():
     return [(HEAD_PIVOT + SKULL_C, SKULL_R), (HEAD_PIVOT + MUZZLE_C, MUZZLE_R),
@@ -182,24 +202,78 @@ def head_parts():
 
 # Organic caramel spots: (center, radii) in world space
 SPOTS = [
-    (Vector((0.92, -0.10, 0.98)), Vector((0.38, 0.44, 0.36))),   # big flank patch (right)
-    (Vector((-0.92, 0.38, 0.92)), Vector((0.36, 0.34, 0.32))),
-    (Vector((0.10, 0.66, 1.40)), Vector((0.38, 0.26, 0.18))),   # rump saddle
-    (Vector((-0.44, -0.45, 1.38)), Vector((0.26, 0.20, 0.15))),  # shoulder dab
+    (Vector((0.92, -0.06, 1.00)), Vector((0.40, 0.50, 0.38))),   # big flank patch (right)
+    (Vector((-0.92, 0.34, 0.98)), Vector((0.40, 0.42, 0.36))),   # left flank patch
+    (Vector((0.18, 0.70, 1.42)), Vector((0.42, 0.30, 0.22))),   # rump saddle
 ]
 
 def spot_field(co):
     best = 9.0
     for c, r in SPOTS:
         d = Vector(((co.x - c.x) / r.x, (co.y - c.y) / r.y, (co.z - c.z) / r.z)).length
-        d += 0.09 * math.sin(co.y * 9 + co.z * 5) + 0.06 * math.sin(co.z * 13 - co.x * 7)
+        d += 0.08 * math.sin(co.y * 4.5 + co.z * 3.0 + c.x) + 0.05 * math.sin(co.z * 6.0 - co.y * 3.5)
         best = min(best, d)
     return best
 
+def coat_signed(co):
+    # < 0 inside a caramel patch, > 0 on cream
+    return spot_field(co) - 1.0
+
+def hoof_signed(co):
+    # < 0 on a hoof
+    near = min(math.hypot(co.x - x, co.y - y) for x, y in LEGS) < LEG_R + 0.08
+    return co.z - HOOF_Z if near else 1.0
+
 def coat(co, n):
-    base = mix(CARAMEL, CREAM, smooth(0.95, 1.02, spot_field(co)))
-    leg = min(math.hypot(co.x - x, co.y - y) for x, y in LEGS) < 0.30
-    return mix(base, HOOF, smooth(0.15, 0.12, co.z)) if leg else base
+    # per-vertex blend, for the far model where there are too few vertices to cut contours
+    base = mix(CARAMEL, CREAM, smooth(-0.04, 0.04, coat_signed(co)))
+    return mix(base, HOOF, smooth(0.02, -0.02, hoof_signed(co)))
+
+def coat_region(co):
+    if hoof_signed(co) < 0:
+        return HOOF
+    return CARAMEL if coat_signed(co) < 0 else CREAM
+
+def contour_cut(obj, field):
+    # insert vertices where `field` crosses zero and split faces along them, so patch borders follow a
+    # clean curve instead of zigzagging along whatever edges the decimated mesh happens to have
+    bm = bmesh.new(); bm.from_mesh(obj.data)
+    val = {v: field(v.co) for v in bm.verts}
+    for v in bm.verts:     # nudge values off zero so every crossing is a real split
+        if abs(val[v]) < 1e-4:
+            val[v] = 1e-4
+    new = set()
+    for e in [e for e in bm.edges if (val[e.verts[0]] < 0) != (val[e.verts[1]] < 0)]:
+        a, b = e.verts
+        if a in new or b in new:   # an end already sits on the contour
+            continue
+        t = val[a] / (val[a] - val[b])
+        if t < 0.12:
+            a.co = a.co.lerp(b.co, t); val[a] = 0.0; new.add(a); continue
+        if t > 0.88:
+            b.co = b.co.lerp(a.co, 1 - t); val[b] = 0.0; new.add(b); continue
+        _, nv = bmesh.utils.edge_split(e, a, t)
+        val[nv] = 0.0; new.add(nv)
+    for f in list(bm.faces):
+        on = [v for v in f.verts if v in new]
+        if len(on) == 2 and not any(e for e in f.edges if on[0] in e.verts and on[1] in e.verts):
+            bmesh.utils.face_split(f, on[0], on[1])
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    bm.to_mesh(obj.data); bm.free()
+    for p in obj.data.polygons:
+        p.use_smooth = True
+
+def paint_regions(obj, region_fn):
+    # flat color per face (so cut contours stay crisp), toon light per corner from the smooth normal
+    attr = obj.data.color_attributes.new('Col', 'BYTE_COLOR', 'CORNER')
+    uv = obj.data.uv_layers.new(name='UVMap')
+    for poly in obj.data.polygons:
+        base = region_fn(poly.center)
+        for li in poly.loop_indices:
+            v = obj.data.vertices[obj.data.loops[li].vertex_index]
+            rgb = toon(base, v.normal.normalized())
+            attr.data[li].color = (min(1, rgb.x), min(1, rgb.y), min(1, rgb.z), 1.0)
+            uv.data[li].uv = (v.co.x * 0.7 + v.co.y * 0.3, v.co.z * 0.7)
 
 def head_col(co, n):
     p = co - HEAD_PIVOT
@@ -213,6 +287,7 @@ def on_head(rel_c, r, x, z, out=0.0):
 
 def build_body(voxel):
     b = blob('body', body_parts(), voxel)
+    tuck_leg_roots(b)
     tidy(b, floor=True)
     return b
 
@@ -321,7 +396,9 @@ def tris(objs):
 
 # ---------- near: ~3k triangles, six animated nodes ----------
 bpy.ops.wm.read_factory_settings(use_empty=True)
-body = budget(build_body(0.05), 1700); paint(body, coat)
+body = budget(build_body(0.05), 1550)
+contour_cut(body, coat_signed); contour_cut(body, hoof_signed)
+paint_regions(body, coat_region)
 head = build_head(0.04, 900)
 eyes = build_eyes()
 earL, earR = build_ear(1), build_ear(-1)
