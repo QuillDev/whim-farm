@@ -143,14 +143,18 @@ export function skyGradient(bottomColor, seed) {
   return { material, compactMaterial, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
-// One streamed paint sample. Integer harmonics repeat at the 256 m terrain rebase.
-export function terrainMaterial(colorMap) {
+// Biome borders are baked per chunk (see fillChunkSlot in biomes.mjs): the nearest texel
+// names the two materials that meet there, and the filtered alpha is their coverage
+// difference, so the border is where it crosses one half. Only the pixel on it is mixed.
+// Integer harmonics in the island highlight repeat at the 256 m terrain rebase.
+export function terrainMaterial(colorMap, palette) {
   return new THREE.ShaderMaterial({
     fog: true,
     uniforms: {
       ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
       ...LIGHT_UNIFORMS,
       uColorMap: { value: colorMap },
+      uPalette: { value: palette.map(([r, g, b]) => new THREE.Vector3(r / 255, g / 255, b / 255)) },
       uStrength: { value: solarStrength },
     },
     vertexShader: `
@@ -175,6 +179,7 @@ export function terrainMaterial(colorMap) {
     fragmentShader: `
       ${FAST_SRGB_GLSL}
       uniform sampler2D uColorMap;
+      uniform vec3 uPalette[10];
       uniform vec3 fogColor;
       varying vec2 vTerrainUv;
       varying vec2 vPhase;
@@ -185,12 +190,56 @@ export function terrainMaterial(colorMap) {
           gl_FragColor = vec4(fogColor, 1.0);
           return;
         }
-        vec4 paint = texture2D(uColorMap, vTerrainUv);
+        vec4 soft = texture2D(uColorMap, vTerrainUv);
+        ivec2 size = textureSize(uColorMap, 0);
+        vec2 t = vTerrainUv * vec2(size) - 0.5, f = fract(t);
+        // Derivatives stay outside the branches so they are defined for every pixel.
+        float side = soft.a - 0.5, slope = fwidth(side) + 1e-4;
+        float px = max(fwidth(t.x), fwidth(t.y));
+        ivec2 top = size - 1;
+        vec4 hard = texelFetch(uColorMap, clamp(ivec2(vTerrainUv * vec2(size)), ivec2(0), top), 0);
+        int r = int(hard.r * 255.0 + 0.5);
+        int a = r & 127, b = int(hard.g * 255.0 + 0.5);
+        float edge;
+        if (r < 128) {
+          edge = clamp(side / slope + 0.5, 0.0, 1.0);
+        } else {
+          ivec2 o = ivec2(floor(t));
+          vec4 h0 = texelFetch(uColorMap, clamp(o, ivec2(0), top), 0);
+          vec4 h1 = texelFetch(uColorMap, clamp(o + ivec2(1, 0), ivec2(0), top), 0);
+          vec4 h2 = texelFetch(uColorMap, clamp(o + ivec2(0, 1), ivec2(0), top), 0);
+          vec4 h3 = texelFetch(uColorMap, clamp(o + ivec2(1, 1), ivec2(0), top), 0);
+          // Junction: the texels name different pairs, so each votes for its own owner.
+          vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+          vec4 hs[4] = vec4[4](h0, h1, h2, h3);
+          int own[4];
+          float margin[4];
+          for (int k = 0; k < 4; k++) {
+            own[k] = int((hs[k].a >= 0.5 ? hs[k].r : hs[k].g) * 255.0 + 0.5) & 127;
+            margin[k] = abs(hs[k].a - 0.5);
+          }
+          float best = -2.0, second = -2.0;
+          int bestM = own[0], secondM = own[0];
+          for (int k = 0; k < 4; k++) {
+            float score = 0.0;
+            for (int l = 0; l < 4; l++) score += w[l] * (own[l] == own[k] ? margin[l] : -margin[l]);
+            if (own[k] == bestM && best > -2.0) continue;
+            if (score > best) { if (own[k] != bestM) { second = best; secondM = bestM; } best = score; bestM = own[k]; }
+            else if (own[k] != bestM && score > second) { second = score; secondM = own[k]; }
+          }
+          a = bestM; b = second > -2.0 ? secondM : bestM;
+          // Margins climb about 0.375 per texel; spread the mix over one pixel.
+          edge = clamp(0.5 + (best - second) / (0.75 * px + 1e-4), 0.5, 1.0);
+        }
+        int owner = edge >= 0.5 ? a : b;
+        vec3 paint = mix(uPalette[b], uPalette[a], edge);
+        // Burn scars only char plant cover, so they stop at the woods edge.
+        paint = mix(paint, vec3(0.133, 0.110, 0.094), owner < 4 ? 0.78 * soft.b : 0.0);
         float islands = sin(6.0 * vPhase.x + 1.7 * sin(5.0 * vPhase.y))
           + 0.68 * cos(dot(vPhase, vec2(2.0, 14.0)))
           + 0.23 * cos(dot(vPhase, vec2(16.0, -4.0)));
-        float highlight = paint.a * smoothstep(0.18, 0.26, islands);
-        vec3 col = paint.rgb * (1.0 + vec3(0.29, 0.194, 0.29) * highlight) * vLight;
+        float highlight = (owner < 8 ? 1.0 : 0.0) * smoothstep(0.18, 0.26, islands);
+        vec3 col = paint * (1.0 + vec3(0.29, 0.194, 0.29) * highlight) * vLight;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, vFog);

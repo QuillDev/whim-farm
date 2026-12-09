@@ -7,6 +7,7 @@ const {
   mat3, mix, modelViewMatrix, modelWorldMatrix, normalGeometry, normalLocal,
   positionGeometry, positionView, reference, renderOutput, smoothstep, texture,
   uniform, uv, varying, vec2, vec3, vec4,
+  float, fwidth, int, ivec2, select, textureLoad, textureSize, uniformArray,
 } = THREE.TSL;
 
 // Encode in each draw so radial fog and the sky foot blend in display space, as on GL.
@@ -116,22 +117,63 @@ export function skyGradient(bottomColor, seed) {
     top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
-export function terrainMaterial(colorMap) {
+// Same baked border lookup as the GL terrain shader (gpu.mjs terrainMaterial).
+export function terrainMaterial(colorMap, palette) {
   const ground = material();
   const phase = varying(positionGeometry.xz.mul(2 * Math.PI / 256));
   const macroPhase = positionGeometry.xz.mul(Math.PI / 16);
   const macro = macroPhase.x.sin().mul(macroPhase.y.cos()).mul(0.055).add(0.96);
   const day = frameUniform(solarStrength);
   const lit = varying(mix(lambert(normalGeometry).mul(macro), vec3(0.95), day.x.mul(0.45)));
+  const colors = uniformArray(palette.map(([r, g, b]) => new THREE.Color(r / 255, g / 255, b / 255)), 'color');
   ground.fragmentNode = Fn(() => {
     const result = displayHaze.toVar();
+    const soft = texture(colorMap, uv()).toVar();
+    const size = ivec2(textureSize(textureLoad(colorMap), 0));
+    const t = uv().mul(vec2(size)).sub(0.5), f = t.fract();
+    // Derivatives stay outside the branches so they are defined for every pixel.
+    const side = soft.a.sub(0.5), slope = fwidth(side).add(1e-4);
+    const px = fwidth(t.x).max(fwidth(t.y));
     If(depth.lessThan(far), () => {
-      const paint = texture(colorMap, uv()).toVar();
+      const top = size.sub(1), zero = ivec2(0, 0);
+      const id = v => int(v.mul(255).add(0.5));
+      // R bit 7 flags a junction (see fillChunkSlot); clear it to get the material id.
+      const clean = v => { const n = id(v); return select(n.greaterThanEqual(128), n.sub(128), n); };
+      const hard = textureLoad(colorMap, ivec2(uv().mul(vec2(size))).clamp(zero, top)).toVar();
+      const a = clean(hard.r).toVar(), b = id(hard.g).toVar();
+      const edge = float(0).toVar();
+      If(id(hard.r).lessThan(128), () => {
+        edge.assign(side.div(slope).add(0.5).saturate());
+      }).Else(() => {
+        const o = ivec2(t.floor());
+        const h = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) =>
+          textureLoad(colorMap, o.add(ivec2(x, y)).clamp(zero, top)).toVar());
+        // Junction: the texels name different pairs, so each votes for its own owner.
+        const w = [f.x.oneMinus().mul(f.y.oneMinus()), f.x.mul(f.y.oneMinus()), f.x.oneMinus().mul(f.y), f.x.mul(f.y)];
+        const own = h.map(v => clean(select(v.a.greaterThanEqual(0.5), v.r, v.g)).toVar());
+        const margin = h.map(v => v.a.sub(0.5).abs());
+        const score = own.map(m => own.reduce((sum, other, l) =>
+          sum.add(w[l].mul(select(other.equal(m), margin[l], margin[l].negate()))), float(0)).toVar());
+        const best = score[0].toVar(), bestM = own[0].toVar();
+        for (let k = 1; k < 4; k++) If(score[k].greaterThan(best), () => { best.assign(score[k]); bestM.assign(own[k]); });
+        const second = float(-2).toVar(), secondM = bestM.toVar();
+        for (let k = 0; k < 4; k++) If(own[k].notEqual(bestM).and(score[k].greaterThan(second)), () => {
+          second.assign(score[k]); secondM.assign(own[k]);
+        });
+        a.assign(bestM);
+        b.assign(select(second.greaterThan(-2), secondM, bestM));
+        // Margins climb about 0.375 per texel; spread the mix over one pixel.
+        edge.assign(best.sub(second).div(px.mul(0.75).add(1e-4)).add(0.5).clamp(0.5, 1));
+      });
+      const owner = select(edge.greaterThanEqual(0.5), a, b);
+      const paint = mix(colors.element(b), colors.element(a), edge).toVar();
+      // Burn scars only char plant cover, so they stop at the woods edge.
+      paint.assign(mix(paint, vec3(0.133, 0.110, 0.094), select(owner.lessThan(int(4)), soft.b.mul(0.78), float(0))));
       const islands = phase.x.mul(6).add(phase.y.mul(5).sin().mul(1.7)).sin()
         .add(phase.dot(vec2(2, 14)).cos().mul(0.68))
         .add(phase.dot(vec2(16, -4)).cos().mul(0.23));
-      const patch = smoothstep(0.18, 0.26, islands).mul(paint.a);
-      const rgb = paint.rgb.mul(vec3(0.29, 0.194, 0.29).mul(patch).add(1)).mul(lit);
+      const patch = smoothstep(0.18, 0.26, islands).mul(select(owner.lessThan(int(8)), float(1), float(0)));
+      const rgb = paint.mul(vec3(0.29, 0.194, 0.29).mul(patch).add(1)).mul(lit);
       result.assign(fogged(rgb, smoothstep(near, far, depth)).rgb);
     });
     return vec4(result, 1);

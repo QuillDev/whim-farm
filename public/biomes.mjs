@@ -160,7 +160,7 @@ function sampleNbY(nb, cx, cz, gx, gz) {
   return heightY(c.heights[lb * (N + 1) + la], gx * CELL, gz * CELL);
 }
 
-// Linear RGB bytes. The padded cells blend across chunk and biome boundaries.
+// Linear RGB bytes, indexed by the material ids the ground atlas stores.
 const GROUND_BY_BIOME = [
   [57, 88, 29],    // pasture, sage
   [78, 101, 33],   // clover meadow
@@ -174,86 +174,139 @@ const GROUND_BY_BIOME = [
 const RIVERBED = [45, 82, 78];
 const BRIDGE_DECK = [90, 58, 36];
 const TRAIL = [156, 119, 74];
+const RIVER = 7, DECK = 8, PATH = 9;
+const GROUND_PALETTE = [...GROUND_BY_BIOME, RIVERBED, BRIDGE_DECK, TRAIL];
 
-const ATLAS_SIDE = 12; // 144 chunk slots (408x408 RGBA = 665 KB)
+// Ground atlas: TEX texels per 2 m cell, one padded cell around each chunk slot.
+const TEX = 2;
+const ATLAS_SIDE = 12; // 144 chunk slots (816x816 RGBA = 2.7 MB)
 const SLOT_SIZE = N + 2;
-const ATLAS_DIM = ATLAS_SIDE * SLOT_SIZE;
+const SLOT_TEX = SLOT_SIZE * TEX;
+const ATLAS_DIM = ATLAS_SIDE * SLOT_TEX;
 
-// Biome ground colour mixed over the surrounding 5x5 cells with tent weights, so a
-// border is a soft 8 m band that follows the land instead of a 2 m cell staircase.
+// Biome borders are hard, rounded contours between solid fills, baked once per chunk.
+// Each cell has one material (biome, riverbed, deck or trail; specks of one or two cells
+// are voted away, water and roads keep their exact cells). A quadratic B-spline of each
+// material's cells gives a smooth coverage field; the material with the most coverage owns
+// each point. Every texel stores the two materials that meet near it (R, G, lower id first;
+// R bit 7 flags a junction where neighbouring texels name another pair),
+// burn scar strength (B) and coverage(R) - coverage(G) (A). The shader reads the ids from
+// the nearest texel and the filtered A channel, so the border runs where A crosses zero,
+// antialiased over one pixel. Interior texels borrow a neighbour's pair so the filtered
+// value keeps its sign up to the line.
 const TENT = [1, 2, 3, 2, 1];
-const mixed = [0, 0, 0];
-let plantShare = 0; // share of the blended cells that are plant cover, for burn scars
-function biomePaint(nb, cx, cz, gx, gz) {
-  let r = 0, g = 0, b = 0, w = 0, plants = 0;
-  for (let dz = -2; dz <= 2; dz++) {
-    const z = gz + dz, ncz = Math.floor(z / N), row = (ncz - cz + 1) * 3;
-    for (let dx = -2; dx <= 2; dx++) {
-      const x = gx + dx, ncx = Math.floor(x / N), c = nb[row + ncx - cx + 1];
-      if (!c) continue;
-      const i = (z - ncz * N) * N + x - ncx * N;
-      if (c.ch[i] < 0) continue;
-      const k = TENT[dz + 2] * TENT[dx + 2], p = GROUND_BY_BIOME[c.biome[i]];
-      r += p[0] * k; g += p[1] * k; b += p[2] * k; w += k;
-      if (c.biome[i] <= 3) plants += k;
-    }
-  }
-  plantShare = w ? plants / w : 0;
-  if (!w) return RIVERBED;
-  mixed[0] = r / w; mixed[1] = g / w; mixed[2] = b / w;
-  return mixed;
-}
+const CELL_LO = -3, CELLS = N + 6;           // spline cells, relative to the chunk's first cell
+const RAW_LO = CELL_LO - 2, RAWS = CELLS + 4; // plus the despeckle vote's reach
+const MARGIN = 3, GRID = SLOT_TEX + 2 * MARGIN;
+const FLAG = SLOT_TEX + 2;
+const finalA = new Int8Array(FLAG * FLAG), finalB = new Int8Array(FLAG * FLAG), finalD = new Float32Array(FLAG * FLAG);
+const raw = new Uint8Array(RAWS * RAWS), cells = new Uint8Array(CELLS * CELLS);
+const votes = new Float32Array(GROUND_BY_BIOME.length);
+const pairA = new Int8Array(GRID * GRID), pairB = new Int8Array(GRID * GRID);
+const edge = new Float32Array(GRID * GRID), owner = new Int8Array(GRID * GRID);
+const mats = new Int8Array(9), weights = new Float32Array(9);
 
-function fillChunkSlot(ch, nb, changes, closed, cDst, dstRowStride, sx, sy) {
-  const S = SLOT_SIZE;
+function fillChunkSlot(ch, nb, changes, closed, dst, rowStride, sx, sy) {
   const baseCellX = ch.cx * N, baseCellZ = ch.cz * N;
   const x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
   const hasClosed = closed.size > 0;
 
   const burns = changes.burns.length
     ? changes.burns.filter(b =>
-        Math.abs(b.x - x0 - CHUNK / 2) <= CHUNK / 2 + b.radius + CELL * 2 &&
-        Math.abs(b.z - z0 - CHUNK / 2) <= CHUNK / 2 + b.radius + CELL * 2)
+        Math.abs(b.x - x0 - CHUNK / 2) <= CHUNK / 2 + b.radius + CELL * 3 &&
+        Math.abs(b.z - z0 - CHUNK / 2) <= CHUNK / 2 + b.radius + CELL * 3)
     : [];
 
-  for (let py = 0; py < S; py++) {
-    const gz = baseCellZ + py - 1;
-    const wz = (gz + 0.5) * CELL;
-    const dz = Math.floor(gz / N) - ch.cz;
-    const rowOff = (dz + 1) * 3;
-    const dstRow = (sy + py) * dstRowStride + sx;
-    for (let px = 0; px < S; px++) {
-      const gx = baseCellX + px - 1;
-      const wx = (gx + 0.5) * CELL;
-      const c = nb[rowOff + (Math.floor(gx / N) - ch.cx) + 1];
-      const lx = gx - c.cx * N, lz = gz - c.cz * N, ci = lz * N + lx;
-      const e = c.ch[ci], bIdx = c.biome[ci];
-      const isPool = c.pool[ci];
+  for (let ry = 0; ry < RAWS; ry++) {
+    const gz = baseCellZ + RAW_LO + ry, ncz = Math.floor(gz / N);
+    for (let rx = 0; rx < RAWS; rx++) {
+      const gx = baseCellX + RAW_LO + rx, ncx = Math.floor(gx / N);
+      const c = nb[(ncz - ch.cz + 1) * 3 + ncx - ch.cx + 1];
+      const ci = (gz - ncz * N) * N + gx - ncx * N, e = c.ch[ci];
       const isRoad = c.road[ci] && !(hasClosed && e < 0 && closed.has(`${gx}:${gz}`));
+      raw[ry * RAWS + rx] = c.pool[ci] || (e < 0 && !isRoad) ? RIVER : isRoad ? (e < 0 ? DECK : PATH) : c.biome[ci];
+    }
+  }
+  for (let fy = 0; fy < CELLS; fy++) for (let fx = 0; fx < CELLS; fx++) {
+    const own = raw[(fy + 2) * RAWS + fx + 2];
+    if (own >= RIVER) { cells[fy * CELLS + fx] = own; continue; }
+    votes.fill(0);
+    for (let dy = 0; dy < 5; dy++) for (let dx = 0; dx < 5; dx++) {
+      const m = raw[(fy + dy) * RAWS + fx + dx];
+      if (m < RIVER) votes[m] += TENT[dy] * TENT[dx];
+    }
+    let best = own;
+    for (let m = 0; m < votes.length; m++) if (votes[m] > votes[best]) best = m;
+    cells[fy * CELLS + fx] = best;
+  }
 
-      let paint = biomePaint(nb, ch.cx, ch.cz, gx, gz);
-      let patch = 255;
-      if (isPool || (e < 0 && !isRoad)) {
-        paint = RIVERBED;
-      } else if (isRoad) {
-        paint = e < 0 ? BRIDGE_DECK : TRAIL;
-        patch = 0;
+  // Coverage at every texel centre, with a margin so neighbours can lend their pair.
+  const wx = [0, 0, 0], wz = [0, 0, 0];
+  for (let gy = 0; gy < GRID; gy++) {
+    const tz = (gy - MARGIN + 0.5) / TEX - 1 - 0.5, iz = Math.round(tz), fz = tz - iz;
+    wz[0] = 0.5 * (0.5 - fz) ** 2; wz[1] = 0.75 - fz * fz; wz[2] = 0.5 * (0.5 + fz) ** 2;
+    for (let gx = 0; gx < GRID; gx++) {
+      const tx = (gx - MARGIN + 0.5) / TEX - 1 - 0.5, ix = Math.round(tx), fx = tx - ix;
+      wx[0] = 0.5 * (0.5 - fx) ** 2; wx[1] = 0.75 - fx * fx; wx[2] = 0.5 * (0.5 + fx) ** 2;
+      let kinds = 0;
+      for (let dy = 0; dy < 3; dy++) for (let dx = 0; dx < 3; dx++) {
+        const m = cells[(iz + dy - 1 - CELL_LO) * CELLS + ix + dx - 1 - CELL_LO], w = wz[dy] * wx[dx];
+        let k = 0;
+        while (k < kinds && mats[k] !== m) k++;
+        if (k === kinds) { mats[kinds] = m; weights[kinds++] = 0; }
+        weights[k] += w;
       }
-      let [r, g, b] = paint;
-      // Fire chars plant cover only. Bare salt, snow, sand and water keep their paint,
-      // so a scar fades out with the woods edge instead of smearing across the next biome.
-      if (plantShare > 0 && !isPool && e >= 0) for (const bn of burns) {
-        const d = Math.hypot(wx - bn.x, wz - bn.z);
-        if (d < bn.radius) {
-          const a = plantShare * (d < bn.radius - 4 ? 0.78 : 0.78 * (bn.radius - d) / 4);
-          r = r * (1 - a) + 34 * a; g = g * (1 - a) + 28 * a; b = b * (1 - a) + 24 * a;
-        }
+      let b1 = 0, b2 = -1;
+      for (let k = 1; k < kinds; k++) {
+        if (weights[k] > weights[b1]) { b2 = b1; b1 = k; }
+        else if (b2 < 0 || weights[k] > weights[b2]) b2 = k;
       }
-      const p = (dstRow + px) * 4;
-      cDst[p] = r;
-      cDst[p + 1] = g;
-      cDst[p + 2] = b;
-      cDst[p + 3] = patch;
+      const i = gy * GRID + gx;
+      owner[i] = mats[b1];
+      if (b2 < 0) { pairA[i] = pairB[i] = -1; edge[i] = 1; continue; }
+      const lo = mats[b1] < mats[b2] ? b1 : b2, hi = lo === b1 ? b2 : b1;
+      pairA[i] = mats[lo]; pairB[i] = mats[hi]; edge[i] = weights[lo] - weights[hi];
+    }
+  }
+  // Final pair for every slot texel and a one-texel ring around it.
+  for (let fy = 0; fy < FLAG; fy++) for (let fx = 0; fx < FLAG; fx++) {
+    const gy = fy - 1 + MARGIN, gx = fx - 1 + MARGIN, i = gy * GRID + gx, m = owner[i];
+    let A = pairA[i], B = pairB[i], d = edge[i];
+    if (A < 0) {
+      // A one-material texel takes the nearest neighbouring pair that includes it.
+      A = B = m; d = 1;
+      search: for (let r = 1; r <= 2; r++) for (let oy = -r; oy <= r; oy++) for (let ox = -r; ox <= r; ox++) {
+        const j = (gy + oy) * GRID + gx + ox, pa = pairA[j];
+        if (pa < 0 || (pa !== m && pairB[j] !== m)) continue;
+        A = pa; B = pairB[j]; d = m === pa ? 1 : -1;
+        break search;
+      }
+    }
+    const k = fy * FLAG + fx;
+    finalA[k] = A; finalB[k] = B; finalD[k] = d;
+  }
+  for (let ty = 0; ty < SLOT_TEX; ty++) {
+    const wzp = z0 + ((ty + 0.5) / TEX - 1) * CELL;
+    const dstRow = (sy + ty) * rowStride + sx;
+    for (let tx = 0; tx < SLOT_TEX; tx++) {
+      const k = (ty + 1) * FLAG + tx + 1, A = finalA[k], B = finalB[k];
+      // Junction flag (R bit 7): a neighbour names another pair, so the shader's 2x2 texel
+      // footprint may span two pairs and it has to vote among them.
+      let junction = 0;
+      for (let oy = -1; oy <= 1 && !junction; oy++) for (let ox = -1; ox <= 1; ox++) {
+        const j = k + oy * FLAG + ox;
+        if (finalA[j] !== A || finalB[j] !== B) { junction = 128; break; }
+      }
+      let burn = 0;
+      const wxp = x0 + ((tx + 0.5) / TEX - 1) * CELL;
+      for (const bn of burns) {
+        const dist = Math.hypot(wxp - bn.x, wzp - bn.z);
+        if (dist < bn.radius) burn = Math.max(burn, dist < bn.radius - 4 ? 1 : (bn.radius - dist) / 4);
+      }
+      const p = (dstRow + tx) * 4;
+      dst[p] = A | junction; dst[p + 1] = B;
+      dst[p + 2] = Math.round(burn * 255);
+      dst[p + 3] = Math.round((finalD[k] * 0.5 + 0.5) * 255);
     }
   }
 }
@@ -280,8 +333,8 @@ function chunkGroundY(ch, x, z) {
 function groundData(ch, stride, nb, slotId) {
   const n = N / stride, x0 = ch.cx * CHUNK, z0 = ch.cz * CHUNK;
   const S = SLOT_SIZE, row = n + 1;
-  const sx = (slotId % ATLAS_SIDE) * S;
-  const sy = Math.floor(slotId / ATLAS_SIDE) * S;
+  const sx = (slotId % ATLAS_SIDE) * SLOT_TEX;
+  const sy = Math.floor(slotId / ATLAS_SIDE) * SLOT_TEX;
   const invAtlas = 1 / ATLAS_DIM;
   const topVerts = row * row;
   const totalVerts = topVerts + 8 * row;
@@ -311,7 +364,7 @@ function groundData(ch, stride, nb, slotId) {
       paddedY[(N + 2) * PADDED_N + a + 1] = sampleNbY(nb, ch.cx, ch.cz, gx, baseGz + N + 1);
     }
     for (let j = 0; j <= n; j++) {
-      const vCoord = (sy + 1 + j) * invAtlas, bz = j * CELL, gRow = (j + 1) * PADDED_N;
+      const vCoord = (sy + TEX * (1 + j)) * invAtlas, bz = j * CELL, gRow = (j + 1) * PADDED_N;
       for (let i = 0; i <= n; i++) {
         const gIdx = gRow + i + 1;
         const y = paddedY[gIdx];
@@ -324,7 +377,7 @@ function groundData(ch, stride, nb, slotId) {
         const v3 = vi * 3, v2 = vi * 2;
         xyz[v3] = i * CELL; xyz[v3 + 1] = y; xyz[v3 + 2] = bz;
         norms[v3] = nx * inv; norms[v3 + 1] = ny * inv; norms[v3 + 2] = nz * inv;
-        uv[v2] = (sx + 1 + i) * invAtlas; uv[v2 + 1] = vCoord;
+        uv[v2] = (sx + TEX * (1 + i)) * invAtlas; uv[v2 + 1] = vCoord;
         if (i < n && j < n) {
           indices[ii++] = vi; indices[ii++] = vi + row; indices[ii++] = vi + 1;
           indices[ii++] = vi + 1; indices[ii++] = vi + row; indices[ii++] = vi + row + 1;
@@ -335,7 +388,7 @@ function groundData(ch, stride, nb, slotId) {
   } else {
     const V = N + 1, chH = ch.heights;
     for (let j = 0; j <= n; j++) {
-      const b = j * stride, gz = baseGz + b, vCoord = (sy + 1 + b) * invAtlas;
+      const b = j * stride, gz = baseGz + b, vCoord = (sy + TEX * (1 + b)) * invAtlas;
       const bz = b * CELL, wz = z0 + bz, hRow = b * V;
       const innerZ = b > 0 && b < N;
       for (let i = 0; i <= n; i++) {
@@ -352,7 +405,7 @@ function groundData(ch, stride, nb, slotId) {
         const v3 = vi * 3, v2 = vi * 2;
         xyz[v3] = ax; xyz[v3 + 1] = y; xyz[v3 + 2] = bz;
         norms[v3] = nx * inv; norms[v3 + 1] = ny * inv; norms[v3 + 2] = nz * inv;
-        uv[v2] = (sx + 1 + a) * invAtlas; uv[v2 + 1] = vCoord;
+        uv[v2] = (sx + TEX * (1 + a)) * invAtlas; uv[v2 + 1] = vCoord;
         if (i < n && j < n) {
           indices[ii++] = vi; indices[ii++] = vi + row; indices[ii++] = vi + 1;
           indices[ii++] = vi + 1; indices[ii++] = vi + row; indices[ii++] = vi + row + 1;
@@ -491,19 +544,19 @@ export function addBiomes(scene, label, world, art, renderer) {
     distantPrototypes[id] = distantLandmark(id);
   }
 
-  // RGB holds ground paint, alpha controls patch contrast (zero on roads).
+  // See fillChunkSlot for the texel layout.
   const colorAtlasData = new Uint8Array(ATLAS_DIM * ATLAS_DIM * 4);
   const colorAtlas = new THREE.DataTexture(colorAtlasData, ATLAS_DIM, ATLAS_DIM, THREE.RGBAFormat);
   colorAtlas.flipY = false;
   colorAtlas.minFilter = colorAtlas.magFilter = THREE.LinearFilter;
   colorAtlas.generateMipmaps = false;
-  const slotCData = new Uint8Array(SLOT_SIZE * SLOT_SIZE * 4);
-  const slotCTex = new THREE.DataTexture(slotCData, SLOT_SIZE, SLOT_SIZE, THREE.RGBAFormat);
+  const slotCData = new Uint8Array(SLOT_TEX * SLOT_TEX * 4);
+  const slotCTex = new THREE.DataTexture(slotCData, SLOT_TEX, SLOT_TEX, THREE.RGBAFormat);
   slotCTex.flipY = false; slotCTex.generateMipmaps = false;
   const slotCopyPos = new THREE.Vector2();
   let atlasUploaded = false;
   const freeSlots = Array.from({ length: ATLAS_SIDE * ATLAS_SIDE }, (_, i) => ATLAS_SIDE * ATLAS_SIDE - 1 - i);
-  const terrainMat = terrainMaterial(colorAtlas);
+  const terrainMat = terrainMaterial(colorAtlas, GROUND_PALETTE);
 
   // Single merged terrain mesh for all loaded chunks, rebased on a 256m grid for float32 precision.
   let tVertCap = 16384, tIdxCap = 98304;
@@ -663,9 +716,9 @@ export function addBiomes(scene, label, world, art, renderer) {
     const dispose = [];
     const nb = neighborsOf(world, ch);
     const slotId = freeSlots.pop();
-    const sx = (slotId % ATLAS_SIDE) * SLOT_SIZE, sy = Math.floor(slotId / ATLAS_SIDE) * SLOT_SIZE;
+    const sx = (slotId % ATLAS_SIDE) * SLOT_TEX, sy = Math.floor(slotId / ATLAS_SIDE) * SLOT_TEX;
     if (atlasUploaded && renderer?.copyTextureToTexture) {
-      fillChunkSlot(ch, nb, changes, closed, slotCData, SLOT_SIZE, 0, 0);
+      fillChunkSlot(ch, nb, changes, closed, slotCData, SLOT_TEX, 0, 0);
       // WebGPU copies GPU textures; upload the refilled staging slots before each copy.
       if (renderer.backend?.isWebGPUBackend) {
         slotCTex.needsUpdate = true;
