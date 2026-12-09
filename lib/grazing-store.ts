@@ -7,6 +7,7 @@ import { applyHit, begin, feed, MAX_HP, need, offers } from './grazing.mjs';
 type Spot = { x: number; z: number };
 type Identity = { room: string; name: string };
 type State = {
+  awaitingFirstBite?: boolean; pendingDeathDay?: number; lastBiteDay?: number;
   barn?: { balance: number; day: number; paid: number; remainder?: number };
   hp: number; rev: number; life: number; deathCause: string | null; run: ReturnType<typeof begin> | null;
   checked: number; lastCharge: number; storm: { slot: number; kind: string; next: number; until: number; pulses: number } | null;

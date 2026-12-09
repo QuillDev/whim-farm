@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { currentSofr, initSofr } from './sofr.ts';
+import { currentSofr, initSofr, utcDay } from './sofr.ts';
 import { accrueBarn, grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing } from './grazing-store.ts';
 import { bonus, pick, rangeBonus } from './grazing.mjs';
 import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
@@ -142,7 +142,7 @@ function db(): DatabaseSync {
   return d;
 }
 
-export function countVisit(event: "landing" | "play" | "joined") {
+export function countVisit(event: "landing" | "play" | "joined" | "first_bite" | "retry" | "retention") {
   db().prepare("insert into visits values (date('now'), ?, 1) on conflict(day,event) do update set n=n+1").run(event);
 }
 
@@ -397,6 +397,13 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   save(cow);
   const bison = bisonOf(cow.room, now);
   const damage = settleDamage(d, cow.room, s, before, cow, now, safe, exposure);
+  if (cow.room === 'pasture') {
+    if (opening) {
+      s.awaitingFirstBite = true;
+      delete s.pendingDeathDay;
+    }
+    if (damage.home) s.pendingDeathDay = utcDay(now);
+  }
   if (damage.home) { Object.assign(cow, DOOR, { at: now }); save(cow); }
   s.rev++; storeGrazing(d, cow, s);
   const event = wrongLife ? { home: true, reason: 'death', cause: s.deathCause } : damage;
@@ -538,6 +545,21 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   );
   let interest = 0;
   if (edible) {
+    if (checked.s.awaitingFirstBite) {
+      countVisit('first_bite');
+      delete checked.s.awaitingFirstBite;
+    }
+    if (room === 'pasture') {
+      const day = utcDay(now);
+      if (checked.s.pendingDeathDay === day) countVisit('retry');
+      delete checked.s.pendingDeathDay;
+      // A cow can return after a day when she joined but never ate.
+      const previous = checked.s.lastBiteDay ?? utcDay(Number(d.prepare(
+        'select min(created_at) as first from sessions where room=? and name=?',
+      ).get(room, name)!.first));
+      if (day > previous) countVisit('retention');
+      checked.s.lastBiteDay = Math.max(previous, day);
+    }
     grazeOnFood(checked.s, pts, now);
     interest = accrueBarn(checked.s, now, checked.sofr);
     storeGrazing(d, cow, checked.s);
