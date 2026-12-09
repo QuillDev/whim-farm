@@ -1,5 +1,7 @@
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cloneModel } from './assets.mjs';
 import { lambertMaterial } from './gpu.mjs';
+import { cuteCowMaterial } from './sim/cow-skins.mjs';
 import { CHUNK, COW_RADIUS } from './world.mjs';
 
 const GUIDE_NAMES = ['Hazel', 'Buttercup', 'Mabel', 'Fern', 'Clover', 'Juniper'];
@@ -85,12 +87,86 @@ export function trailWalk(world) {
   };
 }
 
-// Sculpted Jersey trail guide cow with bandana (or fallback geometry if GLB hasn't loaded).
+// Chibi trail guide: the one-mesh far cow with a red neckerchief merged in, so each guide is one draw.
+// Falls back to the sculpted Jersey guide, then to block geometry, if the GLBs haven't loaded.
 let fallbackGeometry;
 let fallbackMaterial;
 let guideMaterial;
+let cuteGuideGeometry;
+let cuteGuideMaterial;
+
+// Same attribute layout as the cow (float copies), so the two merge into one geometry.
+function neckerchief(THREE, like) {
+  const red = new THREE.Color('#c8323a');
+  const knot = new THREE.Color('#9e2530');
+  const parts = [];
+  const band = new THREE.TorusGeometry(0.4, 0.08, 6, 18);
+  band.scale(1.05, 0.9, 1);
+  band.rotateX(Math.PI / 2 - 0.85);
+  band.translate(0, 1.0, 0.95);
+  parts.push([band, red]);
+  const flap = new THREE.ConeGeometry(0.36, 0.5, 3, 1);
+  flap.rotateZ(Math.PI);
+  flap.scale(1, 1, 0.3);
+  flap.rotateX(-0.25);
+  flap.translate(0, 0.66, 1.16);
+  parts.push([flap, knot.clone().lerp(red, 0.5)]);
+  const tie = new THREE.SphereGeometry(0.11, 8, 6);
+  tie.translate(0, 0.9, 1.18);
+  parts.push([tie, knot]);
+
+  return parts.map(([g, ink]) => {
+    const out = g.index ? g : g.toNonIndexed();
+    const n = out.attributes.position.count;
+    for (const [name, attr] of Object.entries(like.attributes)) {
+      if (name === 'position' || name === 'normal') continue;
+      const data = new Float32Array(n * attr.itemSize);
+      if (name === 'color') {
+        for (let i = 0; i < n; i++) {
+          data[i * attr.itemSize] = ink.r;
+          data[i * attr.itemSize + 1] = ink.g;
+          data[i * attr.itemSize + 2] = ink.b;
+          if (attr.itemSize === 4) data[i * 4 + 3] = 1;
+        }
+      }
+      out.setAttribute(name, new THREE.BufferAttribute(data, attr.itemSize));
+    }
+    for (const name of Object.keys(out.attributes)) if (!like.attributes[name]) out.deleteAttribute(name);
+    return out;
+  });
+}
+
+function asFloat(THREE, geometry) {
+  const g = new THREE.BufferGeometry();
+  for (const [name, attr] of Object.entries(geometry.attributes)) {
+    const data = new Float32Array(attr.count * attr.itemSize);
+    for (let i = 0; i < attr.count; i++) {
+      for (let k = 0; k < attr.itemSize; k++) data[i * attr.itemSize + k] = attr.getComponent(i, k);
+    }
+    g.setAttribute(name, new THREE.BufferAttribute(data, attr.itemSize));
+  }
+  g.setIndex(geometry.index ? Array.from(geometry.index.array) : null);
+  return g;
+}
 
 export function guideMesh(THREE, art) {
+  if (art?.models?.cuteCowFar) {
+    if (!cuteGuideGeometry) {
+      let cow;
+      art.models.cuteCowFar.traverse(o => {
+        if (o.isMesh && !cow) cow = o;
+      });
+      const body = asFloat(THREE, cow.geometry);
+      body.applyMatrix4(cow.matrixWorld);
+      cuteGuideGeometry = mergeGeometries([body, ...neckerchief(THREE, body)]);
+      cuteGuideGeometry.computeBoundingSphere();
+      cuteGuideMaterial = cuteCowMaterial();
+    }
+    const g = new THREE.Mesh(cuteGuideGeometry, cuteGuideMaterial);
+    g.rotation.y = Math.PI;
+    return g;
+  }
+
   if (art?.models?.guide) {
     guideMaterial ||= lambertMaterial({ vertexColors: true, map: art.tex?.cowFur || null });
     const g = cloneModel(art.models.guide, () => guideMaterial);

@@ -28,6 +28,7 @@ export async function loadArtAssets() {
     grass, road, forest, sand, rock, bog, water,
     woodBarn, roofShingles, woodFence, hay, cowFur, bisonFur, pineFoliage,
     cow, guide, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
+    cuteCow, cuteCowFar, oldCowFar, cuteSnout,
   ] = await Promise.all([
     loadTex(tl, './textures/grass.webp', 2),
     loadTex(tl, './textures/dirt-road.webp', 2),
@@ -53,10 +54,17 @@ export async function loadArtAssets() {
     loadGlb(gl, './models/forage.glb'),
     loadGlb(gl, './models/snout.glb'),
     loadGlb(gl, './models/brush.glb'),
+    loadGlb(gl, './models/cute-cow.glb'),
+    loadGlb(gl, './models/cute-cow-far.glb'),
+    loadGlb(gl, './models/old-cow-far.glb'),
+    loadGlb(gl, './models/cute-snout.glb'),
   ]);
   return {
     tex: { grass, road, forest, sand, rock, bog, water, woodBarn, roofShingles, woodFence, hay, cowFur, bisonFur, pineFoliage },
-    models: { cow, guide, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush },
+    models: {
+      cow, guide, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
+      cuteCow, cuteCowFar, oldCowFar, cuteSnout,
+    },
   };
 }
 

@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cloneModel } from '../assets.mjs';
 import { combineParts, waterTime } from '../biomes.mjs';
 import { cloudMaterial, lambertMaterial } from '../gpu.mjs';
+import { cuteCowMaterial } from './cow-skins.mjs';
 import { BARN, BRUSH_SPOT, fences } from '../world.mjs';
 
 const flatMat = color => lambertMaterial({ color });
@@ -514,25 +515,51 @@ export function buildClouds(scene) {
 }
 
 export function buildSnout(art, camera) {
-  let snout;
+  const snout = new THREE.Group();
+  let old;
   if (art?.models?.snout) {
     const snoutMat = lambertMaterial({ vertexColors: true });
-    snout = cloneModel(art.models.snout, () => snoutMat);
+    old = cloneModel(art.models.snout, () => snoutMat);
   } else {
-    snout = new THREE.Group();
+    old = new THREE.Group();
     const pink = flatMat('#f4a9b8');
     const black = flatMat('#2b2a28');
     const s = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), pink);
     s.scale.set(0.34, 0.12, 0.2);
-    snout.add(s);
+    old.add(s);
     for (const x of [-0.12, 0.12]) {
       const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.035, 10, 6), black);
       nostril.scale.set(1, 0.5, 1.5);
       nostril.position.set(x, 0.1, -0.12);
-      snout.add(nostril);
+      old.add(nostril);
     }
   }
+  // Meshes sit directly under the camera-held root; setSnoutCoat picks which coat shows.
+  for (const m of [...old.children]) {
+    m.userData.brushedCoat = false;
+    snout.add(m);
+  }
+  if (art?.models?.cuteSnout) {
+    // The muzzle is an open shell seen from behind, so it draws both sides.
+    const material = cuteCowMaterial().clone();
+    material.side = THREE.DoubleSide;
+    for (const m of [...cloneModel(art.models.cuteSnout, () => material).children]) {
+      m.userData.brushedCoat = true;
+      snout.add(m);
+    }
+  }
+  setSnoutCoat(snout, false);
   snout.position.set(0, -0.5, -0.6);
   camera.add(snout);
   return snout;
+}
+
+// Show the brushed (cute) or plain muzzle; falls back to whichever one loaded.
+export function setSnoutCoat(snout, brushed) {
+  const children = snout.children;
+  let has = false;
+  for (let i = 0; i < children.length; i++) if (children[i].userData.brushedCoat === brushed) has = true;
+  for (let i = 0; i < children.length; i++) {
+    children[i].visible = !has || children[i].userData.brushedCoat === brushed;
+  }
 }
