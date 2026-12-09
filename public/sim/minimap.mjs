@@ -218,6 +218,26 @@ export function createMinimap({ canvas, world, phone, trail, onZoneChange }) {
       ink.fillRect(0, 0, size, size);
     }
 
+    // Home pasture pointer on the rim once the pasture is off the map
+    const rim = size / 2 - 12;
+    if (Math.hypot(px, pz) * k > rim) {
+      const toHome = Math.atan2(-pz, -px);
+      ink.save();
+      ink.translate(size / 2 + Math.cos(toHome) * rim, size / 2 + Math.sin(toHome) * rim);
+      ink.rotate(toHome + Math.PI / 2);
+      ink.beginPath();
+      ink.moveTo(0, -8);
+      ink.lineTo(7, 6);
+      ink.lineTo(-7, 6);
+      ink.closePath();
+      ink.fillStyle = '#784237';
+      ink.fill();
+      ink.strokeStyle = '#fffdf7';
+      ink.lineWidth = 2;
+      ink.stroke();
+      ink.restore();
+    }
+
     // Player heading arrow
     ink.save();
     ink.translate(size / 2, size / 2);
