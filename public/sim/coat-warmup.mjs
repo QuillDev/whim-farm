@@ -15,7 +15,10 @@ export async function warmCoats(renderer, camera, scene, sources) {
       for (const m of [o.material].flat()) {
         for (const key of ['map', 'matcap']) if (m?.[key]?.isTexture) textures.add(m[key]);
       }
-      const key = `${o.isSprite ? 'S' : 'M'}:${o.material?.uuid ?? ''}:${o.geometry?.attributes?.color ? 1 : 0}`;
+      const mat = o.material;
+      const key = o.isSprite
+        ? `S:${mat?.type}:${mat?.fog ? 1 : 0}:${mat?.transparent ? 1 : 0}`
+        : `M:${mat?.type}:${mat?.side}:${mat?.vertexColors ? 1 : 0}:${mat?.map ? 1 : 0}:${mat?.matcap ? 1 : 0}:${o.geometry?.attributes?.color?.itemSize ?? 0}:${mat?.vertexShader?.length ?? 0}:${mat?.fragmentShader?.length ?? 0}:${mat?.defines ? Object.keys(mat.defines).join(',') : ''}`;
       if (seen.has(key)) return;
       seen.add(key);
       const proxy = o.isSprite ? new THREE.Sprite(o.material) : new THREE.Mesh(o.geometry, o.material);

@@ -395,8 +395,8 @@ export function buildCowBrush(art, pastureGroup) {
   group.add(brushFrame);
 
   const profile = [];
-  for (let i = 0; i <= 16; i++) {
-    const y = i / 16;
+  for (let i = 0; i <= 10; i++) {
+    const y = i / 10;
     profile.push(new THREE.Vector2(state.r - 0.14 * Math.sin(y * Math.PI), 0.45 + y * 1.55));
   }
 
@@ -419,7 +419,7 @@ export function buildCowBrush(art, pastureGroup) {
   bristleTex.repeat.set(2, 2);
 
   const roll = new THREE.Mesh(
-    new THREE.LatheGeometry(profile, 28),
+    new THREE.LatheGeometry(profile, 20),
     lambertMaterial({ map: bristleTex }),
   );
   roll.castShadow = true;
@@ -447,7 +447,7 @@ export function buildCowBrush(art, pastureGroup) {
   const fuzzGeos = [0.05, 0.1].map(offset => {
     const fg = new THREE.LatheGeometry(
       profile.map(v => new THREE.Vector2(v.x + offset, v.y)),
-      28,
+      20,
     );
     fg.rotateY(offset * 20);
     return fg;

@@ -62,8 +62,10 @@ export function skyGradient(bottomColor, seed) {
   const storm = frameUniform(0);
   const ridges = new THREE.CanvasTexture(paintHorizon(seed));
   ridges.wrapS = THREE.RepeatWrapping;
+  ridges.minFilter = THREE.LinearMipmapNearestFilter;
   const marksTexture = new THREE.CanvasTexture(paintSkyMarks(seed));
   marksTexture.wrapS = THREE.RepeatWrapping;
+  marksTexture.minFilter = THREE.LinearMipmapNearestFilter;
   const farRidge = frameUniform(new THREE.Color()), middleRidge = frameUniform(new THREE.Color());
   const nearRidge = frameUniform(new THREE.Color()), stars = frameUniform(0);
   const body = frameUniform(sunlight), strength = frameUniform(solarStrength);

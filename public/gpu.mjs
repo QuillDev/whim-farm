@@ -14,6 +14,17 @@ const VERTEX_LAMBERT_GLSL = `
   }
 `;
 
+// Matches gpu-webgpu.mjs encodeSky: avoids three pow() calls per pixel (<0.5/255 error).
+const FAST_SRGB_GLSL = `
+  vec3 fastLinearToSRGB(vec3 c) {
+    vec3 cl = max(c, vec3(0.0));
+    vec3 s = sqrt(cl);
+    vec3 t = sqrt(s);
+    vec3 enc = 0.662002687 * s + 0.684122060 * t - 0.323583601 * sqrt(t) - 0.022541147 * cl;
+    return mix(enc, cl * 12.92, step(cl, vec3(0.0031308)));
+  }
+`;
+
 const LIGHT_UNIFORMS = {
   uHemiSky: { value: light.sky },
   uHemiGround: { value: light.ground },
@@ -59,8 +70,10 @@ export function skyGradient(bottomColor, seed) {
   const nearRidge = { value: new THREE.Color() }, stars = { value: 0 };
   const marks = new THREE.CanvasTexture(paintSkyMarks(seed));
   marks.wrapS = THREE.RepeatWrapping;
+  marks.minFilter = THREE.LinearMipmapNearestFilter;
   const ridges = new THREE.CanvasTexture(paintHorizon(seed));
   ridges.wrapS = THREE.RepeatWrapping;
+  ridges.minFilter = THREE.LinearMipmapNearestFilter;
   const haze = { value: new THREE.Color() };
   const storm = { value: 0 };
   const options = {
@@ -90,6 +103,7 @@ export function skyGradient(bottomColor, seed) {
       varying vec3 vGlow, vCloud;
       varying vec2 vMarksLight;
       ${SKY_LIGHT_GLSL}
+      ${FAST_SRGB_GLSL}
       uniform vec3 uFar, uMiddle, uNear;
       uniform sampler2D uMarks;
       uniform sampler2D uRidges;
@@ -121,8 +135,7 @@ export function skyGradient(bottomColor, seed) {
           color += vec3(0.65, 0.35, 0.12) * marks.b * marksLight.y * (1.0 - ridge.b);
         }
         float cap = max(1.0 - smoothstep(0.008, 0.055, dir.y), uStorm);
-        gl_FragColor = vec4(mix(color, uHaze, cap), 1.0);
-        #include <colorspace_fragment>
+        gl_FragColor = vec4(fastLinearToSRGB(mix(color, uHaze, cap)), 1.0);
       }
     `,
   };
@@ -166,6 +179,7 @@ export function terrainMaterial(tex, colorMap, splatMap) {
       }
     `,
     fragmentShader: `
+      ${FAST_SRGB_GLSL}
       uniform sampler2D uColorMap;
       uniform sampler2D uSplatMap;
       uniform sampler2D uGrass;
@@ -219,8 +233,7 @@ export function terrainMaterial(tex, colorMap, splatMap) {
         vec3 col = withRoad * cSample.rgb * vLight;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, vFog);
+        gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, vFog);
       }
     `,
   });
@@ -252,6 +265,7 @@ export function waterMaterial(waterTex, timeUniform, instanced = false) {
       }
     `,
     fragmentShader: `
+      ${FAST_SRGB_GLSL}
       uniform vec3 uWaterLight;
       ${waterTex ? 'uniform sampler2D uWaterTex; uniform float uTime;' : 'uniform vec3 uFlatColor;'}
       uniform vec3 fogColor;
@@ -272,8 +286,7 @@ export function waterMaterial(waterTex, timeUniform, instanced = false) {
         float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
         gl_FragColor = vec4(col, alpha);
         #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
+        gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, fogFactor);
       }
     `,
   });
@@ -339,6 +352,7 @@ export function instancedLambert(params) {
       }
     `,
     fragmentShader: `
+      ${FAST_SRGB_GLSL}
       uniform vec3 fogColor;
       ${map ? 'uniform sampler2D uMap; varying vec2 vUv;' : ''}
       varying vec3 vLitColor;
@@ -347,8 +361,7 @@ export function instancedLambert(params) {
         vec3 col = ${map ? 'texture2D(uMap, vUv).rgb * vLitColor' : 'vLitColor'};
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, vFog);
+        gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, vFog);
       }
     `,
   });
@@ -400,6 +413,7 @@ export function lambertMaterial(params) {
       }
     `,
     fragmentShader: `
+      ${FAST_SRGB_GLSL}
       uniform vec3 fogColor;
       ${map ? 'uniform sampler2D uMap; varying vec2 vUv;' : ''}
       varying vec3 vLitColor;
@@ -408,8 +422,7 @@ export function lambertMaterial(params) {
         ${map && alphaTest ? `vec4 texel = texture2D(uMap, vUv); if (texel.a < ${alphaTest}) discard; vec3 col = texel.rgb * vLitColor;` : `vec3 col = ${map ? 'texture2D(uMap, vUv).rgb * vLitColor' : 'vLitColor'};`}
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, vFog);
+        gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, vFog);
       }
     `,
   });
