@@ -594,6 +594,11 @@ export function addBiomes(scene, label, world, art, renderer) {
     const sx = (slotId % ATLAS_SIDE) * SLOT_SIZE, sy = Math.floor(slotId / ATLAS_SIDE) * SLOT_SIZE;
     if (atlasUploaded && renderer?.copyTextureToTexture) {
       fillChunkSlot(ch, nb, changes, closed, slotCData, slotSData, SLOT_SIZE, 0, 0);
+      // WebGPU copies GPU textures; upload the refilled staging slots before each copy.
+      if (renderer.backend?.isWebGPUBackend) {
+        slotCTex.needsUpdate = true;
+        slotSTex.needsUpdate = true;
+      }
       slotCopyPos.set(sx, sy);
       renderer.copyTextureToTexture(slotCTex, colorAtlas, null, slotCopyPos);
       renderer.copyTextureToTexture(slotSTex, splatAtlas, null, slotCopyPos);

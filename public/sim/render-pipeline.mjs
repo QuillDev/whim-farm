@@ -216,7 +216,7 @@ export function createRenderPipeline({ renderer, backend, scene, camera, sky, sn
     try {
       renderer.info.reset();
       renderer.render(scene, camera);
-      calls = renderer.info.render.calls;
+      calls = renderer.info.render.drawCalls ?? renderer.info.render.calls;
       triangles = renderer.info.render.triangles;
     } finally {
       for (let i = 0; i < skipped.length; i++) skipped[i].visible = true;

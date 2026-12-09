@@ -16,11 +16,20 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐄</text></svg>">
 <link rel="stylesheet" href="farm.css">
 <link rel="stylesheet" href="sim-ui.css">
-<script type="importmap">
-{ "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.184.0/examples/jsm/"
-} }
+<script>
+{
+  const native = new URLSearchParams(location.search).get('renderer') === 'webgpu';
+  const three = 'https://cdn.jsdelivr.net/npm/three@0.184.0/';
+  const imports = {
+    three: three + (native ? 'build/three.webgpu.min.js' : 'build/three.module.js'),
+    'three/addons/': three + 'examples/jsm/'
+  };
+  if (native) imports['./gpu.mjs'] = './gpu-webgpu.mjs';
+  const map = document.createElement('script');
+  map.type = 'importmap';
+  map.textContent = JSON.stringify({ imports });
+  document.head.append(map);
+}
 </script>
 </head>
 <body>

@@ -36,19 +36,20 @@ const BRUSH_KEY = 'cow1-brushed';
 const NAME_KEY = 'whimfarm-name';
 const EYE_HEIGHT = 1.55;
 
-function showWebGlNeeded() {
+function showGraphicsNeeded() {
+  const api = new URLSearchParams(location.search).get('renderer') === 'webgpu' ? 'WebGPU' : 'WebGL 2';
   document.body.innerHTML =
     '<main class="webgl-error" role="alert">' +
     '<h1>3D graphics needed</h1>' +
-    '<p>whim.farm needs WebGL 2 to run the 3D pasture. enable hardware acceleration or try a browser with WebGL 2 support.</p>' +
+    `<p>whim.farm needs ${api} to run the 3D pasture. enable hardware acceleration or try a browser with ${api} support.</p>` +
     '<a class="slab dark" href="./">back to the farm</a>' +
     '</main>';
 }
 
 async function boot() {
-  const gpu = createRenderer();
+  const gpu = await createRenderer();
   if (!gpu) {
-    showWebGlNeeded();
+    showGraphicsNeeded();
     return;
   }
 
