@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cloneModel } from '../assets.mjs';
-import { combineParts, waterTime } from '../biomes.mjs';
-import { cloudMaterial, lambertMaterial } from '../gpu.mjs';
+import { combineParts } from '../biomes.mjs';
+import { lambertMaterial } from '../gpu.mjs';
 import { cuteCowMaterial } from './cow-material.mjs';
 import { BARN, BRUSH_SPOT, fences } from '../world.mjs';
 
@@ -459,59 +459,6 @@ export function buildCowBrush(art, pastureGroup) {
 
   pastureGroup.add(group);
   return { group, roll, state };
-}
-
-export function buildClouds(scene, skyBottom) {
-  const puffGeo = new THREE.IcosahedronGeometry(1, 1);
-  const pos = puffGeo.attributes.position;
-  const cols = new Float32Array(pos.count * 3);
-  const topC = new THREE.Color('#fffdf8');
-  const botC = new THREE.Color('#cfe4f6');
-  const tmpC = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    const t = Math.max(0, Math.min(1, pos.getY(i) * 0.6 + 0.52));
-    tmpC.lerpColors(botC, topC, t).toArray(cols, i * 3);
-  }
-  puffGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-
-  const puffs = [
-    [-6, 0, 0, 4.4, 2.5, 3.6],
-    [-2, 1.3, 0.8, 5.2, 3.3, 4.2],
-    [2.8, 0.9, -0.6, 4.8, 2.9, 3.9],
-    [6.6, -0.2, 0.4, 3.6, 2.1, 3.1],
-    [0, -0.4, 2.2, 4.0, 2.2, 3.0],
-  ];
-  const puffGeos = puffs.map(([px, py, pz, sx, sy, sz]) => {
-    const g = puffGeo.clone();
-    g.scale(sx, sy, sz);
-    g.translate(px, py, pz);
-    return g;
-  });
-  const baseCloudGeo = mergeGeometries(puffGeos);
-  puffGeos.forEach(g => g.dispose());
-  puffGeo.dispose();
-
-  const cloudGeo = new THREE.InstancedBufferGeometry();
-  cloudGeo.index = baseCloudGeo.index;
-  for (const [k, a] of Object.entries(baseCloudGeo.attributes)) cloudGeo.setAttribute(k, a);
-
-  const count = 14;
-  const data = new Float32Array(count * 4);
-  for (let i = 0; i < count; i++) {
-    data[i * 4] = (Math.random() * 2 - 1) * 180;
-    data[i * 4 + 1] = 48 + Math.random() * 24;
-    data[i * 4 + 2] = (Math.random() * 2 - 1) * 180;
-    data[i * 4 + 3] = 0.8 + Math.random() * 0.65;
-  }
-  cloudGeo.setAttribute('iCloud', new THREE.InstancedBufferAttribute(data, 4));
-  cloudGeo.instanceCount = count;
-  cloudGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 60, 0), 300);
-
-  const cloudMesh = new THREE.Mesh(cloudGeo, cloudMaterial(waterTime, skyBottom));
-  cloudMesh.frustumCulled = false;
-  cloudMesh.matrixAutoUpdate = false;
-  cloudMesh.updateMatrix();
-  scene.add(cloudMesh);
 }
 
 export function buildSnout(art, camera) {

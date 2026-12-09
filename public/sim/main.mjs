@@ -22,7 +22,6 @@ import { createMinimap } from './minimap.mjs';
 import { createMultiplayer } from './multiplayer.mjs';
 import {
   buildBarn,
-  buildClouds,
   buildCowBrush,
   buildFence,
   buildHayProps,
@@ -150,21 +149,22 @@ async function boot() {
   sky.updateMatrix();
   scene.add(sky);
 
-  const updateWeather = weatherScene(scene, gradient, world);
-
-  scene.add(new THREE.HemisphereLight('#eef7ff', '#9c9b7a', 1.15));
-  const sun = new THREE.DirectionalLight('#fff4da', 2.05);
-  sun.position.set(40, 60, 25);
+  const hemisphere = new THREE.HemisphereLight('#eef7ff', '#9c9b7a', 1.15);
+  // Three reads the hemisphere's world position as a direction. Keep it vertical
+  // when the render pipeline rebases the scene around a travelling player.
+  hemisphere.updateMatrixWorld();
+  hemisphere.matrixWorldAutoUpdate = false;
+  const sun = new THREE.DirectionalLight();
   sun.matrixAutoUpdate = false;
-  sun.updateMatrix();
   sun.target.matrixAutoUpdate = false;
   sun.target.updateMatrix();
-  scene.add(sun, sun.target);
+  scene.add(hemisphere, sun, sun.target);
+  const updateWeather = weatherScene(scene, gradient, world, hemisphere, sun);
 
   // Load 3D art assets
   const art = await loadArtAssets();
 
-  // Build pasture hub, world chunks, sea cow, clouds, snout, and animals
+  // Build pasture hub, world chunks, sea cow, snout, and animals
   const pastureGroup = new THREE.Group();
   pastureGroup.matrixAutoUpdate = false;
   pastureGroup.updateMatrix();
@@ -178,7 +178,6 @@ async function boot() {
   const streamChunks = addBiomes(scene, createLabelTexture, world, art, renderer);
   const seaCow = makeSeaCow(world, art);
   scene.add(seaCow);
-  buildClouds(scene, gradient.bottom);
   const snout = buildSnout(art, camera);
 
   const renderPipeline = createRenderPipeline({

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { inStorm } from './storms.mjs';
 import { FENCE } from './world.mjs';
-import { RIDGE_HAZE } from './horizon.mjs';
+import { updateDaylight } from './daylight.mjs';
 
 export function paintWeather(g, X, Y, k, world, event) {
   if (!event) return;
@@ -28,7 +28,7 @@ export function paintWeather(g, X, Y, k, world, event) {
 }
 
 // One instanced batch for active weather particles; no per-flake lights or shadows.
-export function weatherScene(scene, gradient, world) {
+export function weatherScene(scene, gradient, world, hemisphere, sun) {
   const count = 160;
   const dummy = new THREE.Object3D();
   const motes = new THREE.InstancedMesh(
@@ -41,50 +41,33 @@ export function weatherScene(scene, gradient, world) {
 
   // The strip foot and the fully fogged terrain must meet at the same display color.
   gradient.haze.value = scene.fog.color;
-  const top = new THREE.Color(), bottom = new THREE.Color(), haze = new THREE.Color();
-  let lastStage, lastTint, lastBlowing, lastRange;
-  let remaining = 0, near = 0, far = 0;
+  const tint = new THREE.Color();
+  let warning = 0, cover = 0, dustCover = 0, previousTint;
+  const approach = (value, target, step) => value + Math.sign(target - value) * Math.min(Math.abs(target - value), step);
 
   return (event, x, z, t, range, dt) => {
     const local = inStorm(world, event, x, z);
     const blowing = local && event?.stage === 'active';
     const sand = blowing && event.kind === 'sandstorm';
-    const stage = event?.stage;
-    const tint = event?.tint;
-    const cap = range * 0.91;
-    if (stage !== lastStage || tint !== lastTint || blowing !== lastBlowing || range !== lastRange) {
-      const first = lastRange === undefined;
-      lastStage = stage;
-      lastTint = tint;
-      lastBlowing = blowing;
-      lastRange = range;
-      top.set(stage === 'warning' || blowing ? tint : '#5fa8f0');
-      bottom.set(blowing ? tint : '#bfe3ff');
-      haze.set(blowing ? tint : RIDGE_HAZE);
-      far = Math.min(cap, sand ? 20 : blowing ? 58 : Infinity);
-      near = blowing ? 3 : Math.min(55, cap * 0.67);
-      if (event) motes.material.color.set(tint);
-      remaining = first ? 0 : 0.85;
-      if (first) {
-        gradient.top.value.copy(top);
-        gradient.bottom.value.copy(bottom);
-        scene.fog.color.copy(haze);
-        gradient.storm.value = Number(blowing);
-        scene.fog.near = near;
-        scene.fog.far = far;
-      }
+    if (event && previousTint !== event.tint) {
+      previousTint = event.tint;
+      tint.set(event.tint);
+      motes.material.color.copy(tint);
     }
+    const step = dt / 0.85;
+    warning = approach(warning, Number(event?.stage === 'warning' || blowing), step);
+    cover = approach(cover, Number(blowing), step);
+    dustCover = approach(dustCover, Number(sand), step);
 
-    if (remaining > 0) {
-      const step = Math.min(1, dt / remaining);
-      gradient.top.value.lerp(top, step);
-      gradient.bottom.value.lerp(bottom, step);
-      scene.fog.color.lerp(haze, step);
-      gradient.storm.value += (Number(blowing) - gradient.storm.value) * step;
-      scene.fog.far = Math.min(cap, scene.fog.far + (far - scene.fog.far) * step);
-      scene.fog.near = Math.min(scene.fog.far - 1, scene.fog.near + (near - scene.fog.near) * step);
-      remaining = Math.max(0, remaining - dt);
-    }
+    updateDaylight(t, gradient, hemisphere, sun);
+    gradient.top.value.lerp(tint, warning);
+    gradient.bottom.value.lerp(tint, cover);
+    scene.fog.color.lerp(tint, cover);
+    gradient.storm.value = cover;
+    const cap = range * 0.91;
+    const stormFar = Math.min(cap, 58);
+    scene.fog.far = cap + (stormFar - cap) * cover + (Math.min(cap, 20) - stormFar) * dustCover;
+    scene.fog.near = THREE.MathUtils.lerp(Math.min(55, cap * 0.67), 3, cover);
 
     motes.visible =
       event?.stage === 'active' && Math.hypot(x - event.x, z - event.z) < range + event.radius;

@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { HORIZON_HEIGHT, RIDGE_HAZE, paintHorizon } from './horizon.mjs';
+import { HORIZON_HEIGHT, paintHorizon, paintSkyMarks } from './horizon.mjs';
+import { light, sunlight } from './daylight.mjs';
 
 const {
-  Fn, If, attribute, cameraProjectionMatrix, cameraViewMatrix, color, context, dFdx, dFdy,
+  Fn, If, attribute, frameGroup, cameraProjectionMatrix, cameraViewMatrix, color, context, dFdx, dFdy,
   mat3, mix, modelViewMatrix, modelWorldMatrix, normalGeometry, normalLocal,
   positionGeometry, positionView, reference, renderOutput, smoothstep, texture,
   uniform, uv, varying, vec2, vec3, vec4,
@@ -33,19 +34,19 @@ export async function createRenderer() {
   }
 }
 
-const lightColor = (hex, intensity) => color(new THREE.Color(hex).multiplyScalar(intensity));
-const sun = lightColor('#fff4da', 2.05);
-const sunDir = vec3(new THREE.Vector3(40, 60, 25).normalize());
-const hemiSky = lightColor('#eef7ff', 1.15);
-const hemiGround = lightColor('#9c9b7a', 1.15);
+// All landscape draws in a frame see the same irradiance.
+const frameUniform = value => uniform(value).setGroup(frameGroup);
+const sun = frameUniform(light.direct), sunDir = frameUniform(light.direction);
+const hemiSky = frameUniform(light.sky), hemiGround = frameUniform(light.ground);
+const upLight = frameUniform(light.up);
 function lambert(n) {
   return mix(hemiGround, hemiSky, n.y.mul(0.5).add(0.5))
     .add(sun.mul(n.dot(sunDir).max(0))).mul(1 / Math.PI);
 }
 
-const near = uniform(60).onRenderUpdate(({ scene }) => scene.fog?.near ?? 60);
-const far = uniform(190).onRenderUpdate(({ scene }) => scene.fog?.far ?? 190);
-const hazeColor = uniform(new THREE.Color()).onRenderUpdate(({ scene }) => scene.fog?.color);
+const near = frameUniform(60).onRenderUpdate(({ scene }) => scene.fog?.near ?? 60);
+const far = frameUniform(190).onRenderUpdate(({ scene }) => scene.fog?.far ?? 190);
+const hazeColor = frameUniform(new THREE.Color()).onRenderUpdate(({ scene }) => scene.fog?.color);
 const displayHaze = vec4(hazeColor, 1).workingToColorSpace(THREE.SRGBColorSpace).rgb;
 const depth = varying(positionView.length());
 const fogAtVertex = varying(smoothstep(near, far, positionView.length()));
@@ -57,27 +58,38 @@ const material = options => new THREE.MeshBasicNodeMaterial({ fog: false, ...opt
 export function skyGradient(bottomColor, seed) {
   const top = uniform(new THREE.Color('#4d94e6'));
   const bottom = uniform(new THREE.Color(bottomColor));
-  const haze = uniform(new THREE.Color(RIDGE_HAZE));
+  const haze = uniform(new THREE.Color());
   const storm = uniform(0);
   const ridges = new THREE.CanvasTexture(paintHorizon(seed));
   ridges.wrapS = THREE.RepeatWrapping;
-  ridges.colorSpace = THREE.SRGBColorSpace;
+  const marksTexture = new THREE.CanvasTexture(paintSkyMarks(seed));
+  marksTexture.wrapS = THREE.RepeatWrapping;
+  const farRidge = uniform(new THREE.Color()), middleRidge = uniform(new THREE.Color());
+  const nearRidge = uniform(new THREE.Color()), stars = uniform(0);
   const sky = material({ side: THREE.BackSide, depthWrite: false, depthFunc: THREE.LessEqualDepth });
   // Rotation-only projection, with Z=W at the far depth in WebGPU clip space.
   const clip = cameraProjectionMatrix.mul(vec4(mat3(cameraViewMatrix).mul(positionGeometry), 1));
   sky.vertexNode = vec4(clip.xy, clip.w, clip.w);
-  const y = varying(positionGeometry).normalize().y;
-  const h = y.saturate();
-  const base = mix(bottom, top, h.pow(0.72).mul(1.25).saturate());
-  const glow = h.mul(5.5).saturate().oneMinus().pow(2).mul(0.32);
-  const skyColor = mix(base, color('#fff3dc'), glow);
-  const ridge = texture(ridges, vec2(uv().x.add(0.75), y.div(HORIZON_HEIGHT).saturate()));
-  const painted = mix(skyColor, ridge.rgb, y.lessThan(HORIZON_HEIGHT).select(ridge.a, 0));
-  const cap = smoothstep(0.008, 0.052, y).oneMinus().max(storm.mul(smoothstep(0.42, 0.85, y).oneMinus()));
-  const hazeRGB = vec4(haze, 1).workingToColorSpace(THREE.SRGBColorSpace).rgb;
-  sky.fragmentNode = vec4(mix(display(vec4(painted, 1)).rgb, hazeRGB, cap), 1);
-  // Weather and lighting write these same four uniform values on either backend.
-  return { material: sky, top, bottom, haze, storm };
+  const dir = varying(positionGeometry).normalize();
+  const y = dir.y, h = y.saturate(), longitude = uv().x.add(0.75);
+  const body = uniform(sunlight), facing = dir.dot(body);
+  const day = smoothstep(-0.12, 0.04, body.y), corona = smoothstep(0.85, 1, facing);
+  const low = smoothstep(0.13, 0.55, body.y.abs()).oneMinus();
+  const marks = texture(marksTexture, vec2(longitude, h));
+  const ridge = texture(ridges, vec2(longitude, y.div(HORIZON_HEIGHT).saturate()));
+  const base = mix(bottom, top, smoothstep(0.045, 0.59, h));
+  const glow = mix(base, vec3(1, 0.47, 0.055), corona.mul(corona).mul(day).mul(low).mul(0.92));
+  const starry = glow.add(vec3(0.83, 0.86, 1).mul(marks.r).mul(stars).mul(smoothstep(0.08, 0.36, h)));
+  const cloud = mix(top.mul(0.58), bottom.mul(1.28), corona.mul(day).mul(0.45).add(0.45));
+  const veil = mix(starry, cloud, marks.g).add(vec3(1, 0.69, 0.26).mul(day).mul(smoothstep(0.988, 1, facing)).mul(0.38));
+  const disc = mix(veil, vec3(1, 0.93, 0.70), smoothstep(0.99967, 0.99976, facing).mul(day));
+  const skyColor = mix(disc, vec3(0.76, 0.85, 1), smoothstep(0.99980, 0.99987, facing.negate()).mul(day.oneMinus()));
+  const slopes = farRidge.mul(ridge.r).add(middleRidge.mul(ridge.g)).add(nearRidge.mul(ridge.b));
+  const shafts = vec3(0.65, 0.35, 0.12).mul(marks.b).mul(corona).mul(day).mul(low).mul(ridge.b.oneMinus());
+  const painted = y.lessThan(HORIZON_HEIGHT).select(mix(skyColor, slopes, ridge.a).add(shafts), skyColor);
+  const cap = smoothstep(0.008, 0.055, y).oneMinus().max(storm);
+  sky.fragmentNode = vec4(mix(painted, haze, cap), 1).workingToColorSpace(THREE.SRGBColorSpace);
+  return { material: sky, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
 export function terrainMaterial(tex, colorMap, splatMap) {
@@ -118,20 +130,20 @@ export function waterMaterial(map, clock, instanced = false) {
   const rgb = map ? mix(texture(map, base.add(vec2(0.018, 0.012).mul(t))).rgb,
     texture(map, base.mul(0.75).add(vec2(-0.014, 0.016).mul(t))).rgb, 0.45).mul(vec3(0.95, 1, 1.03))
     : color('#4589a8');
-  water.fragmentNode = fogged(rgb.mul(lambert(vec3(0, 1, 0))), smoothstep(near, far, depth), map ? 0.92 : 1);
+  water.fragmentNode = fogged(rgb.mul(upLight), smoothstep(near, far, depth), map ? 0.92 : 1);
   return water;
 }
 
-function shadeProps(mat, params, n) {
+function shadeProps(mat, params, irradiance) {
   const tint = uniform(mat.color);
-  const lit = varying(lambert(n).mul(tint).mul(params.vertexColors ? attribute('color', 'vec3') : 1));
+  const lit = varying(irradiance.mul(tint).mul(params.vertexColors ? attribute('color', 'vec3') : 1));
   const rgb = params.map ? texture(params.map, uv().mul(uniform(params.map.repeat))).rgb.mul(lit) : lit;
   mat.fragmentNode = fogged(rgb, fogAtVertex);
   return mat;
 }
 export function lambertMaterial(params = {}) {
   const mat = material({ color: params.color ?? 0xffffff, side: params.side ?? THREE.FrontSide });
-  return shadeProps(mat, params, mat3(modelWorldMatrix).mul(normalLocal).normalize());
+  return shadeProps(mat, params, lambert(mat3(modelWorldMatrix).mul(normalLocal).normalize()));
 }
 
 export function instancedLambert(params = {}) {
@@ -145,14 +157,5 @@ export function instancedLambert(params = {}) {
     const clip = cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(mat.positionNode, 1)));
     mat.vertexNode = offset.dot(offset).greaterThan(cull.z).select(vec4(2, 2, 2, 1), clip);
   }
-  return shadeProps(mat, params, params.keepFrontNormal ? vec3(0, 1, 0) : rotate(normalGeometry));
-}
-
-export function cloudMaterial(clock, skyBottom) {
-  const clouds = material();
-  const data = attribute('iCloud', 'vec4');
-  const x = data.x.add(reference('value', 'float', clock).mul(1.2)).add(200).mod(400).sub(200);
-  clouds.positionNode = positionGeometry.mul(data.w).add(vec3(x, data.yz));
-  clouds.fragmentNode = display(vec4(mix(attribute('color', 'vec3'), skyBottom, fogAtVertex.mul(0.45)), 1));
-  return clouds;
+  return shadeProps(mat, params, params.keepFrontNormal ? upLight : lambert(rotate(normalGeometry)));
 }

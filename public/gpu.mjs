@@ -1,16 +1,6 @@
 import * as THREE from 'three';
-import { HORIZON_HEIGHT, RIDGE_HAZE, paintHorizon } from './horizon.mjs';
-
-// Matches the scene's HemisphereLight('#eef7ff', '#9c9b7a', 1.15) + DirectionalLight('#fff4da', 2.05) at (40,60,25).
-const HEMI_SKY = new THREE.Color('#eef7ff').multiplyScalar(1.15);
-const HEMI_GROUND = new THREE.Color('#9c9b7a').multiplyScalar(1.15);
-const SUN_COLOR = new THREE.Color('#fff4da').multiplyScalar(2.05);
-const SUN_DIR = new THREE.Vector3(40, 60, 25).normalize();
-const UP_LIGHT = new THREE.Vector3(
-  (HEMI_SKY.r + SUN_COLOR.r * SUN_DIR.y) * (1 / Math.PI),
-  (HEMI_SKY.g + SUN_COLOR.g * SUN_DIR.y) * (1 / Math.PI),
-  (HEMI_SKY.b + SUN_COLOR.b * SUN_DIR.y) * (1 / Math.PI),
-);
+import { HORIZON_HEIGHT, paintHorizon, paintSkyMarks } from './horizon.mjs';
+import { light, sunlight } from './daylight.mjs';
 
 const VERTEX_LAMBERT_GLSL = `
   uniform vec3 uHemiSky;
@@ -25,10 +15,10 @@ const VERTEX_LAMBERT_GLSL = `
 `;
 
 const LIGHT_UNIFORMS = {
-  uHemiSky: { value: HEMI_SKY },
-  uHemiGround: { value: HEMI_GROUND },
-  uSunColor: { value: SUN_COLOR },
-  uSunDir: { value: SUN_DIR },
+  uHemiSky: { value: light.sky },
+  uHemiGround: { value: light.ground },
+  uSunColor: { value: light.direct },
+  uSunDir: { value: light.direction },
 };
 
 export function createRenderer() {
@@ -50,18 +40,21 @@ export function createRenderer() {
 export function skyGradient(bottomColor, seed) {
   const top = { value: new THREE.Color('#4d94e6') };
   const bottom = { value: new THREE.Color(bottomColor) };
-  const horizon = { value: new THREE.Color('#fff3dc') };
+  const farRidge = { value: new THREE.Color() }, middleRidge = { value: new THREE.Color() };
+  const nearRidge = { value: new THREE.Color() }, stars = { value: 0 };
+  const marks = new THREE.CanvasTexture(paintSkyMarks(seed));
+  marks.wrapS = THREE.RepeatWrapping;
   const ridges = new THREE.CanvasTexture(paintHorizon(seed));
   ridges.wrapS = THREE.RepeatWrapping;
-  ridges.colorSpace = THREE.SRGBColorSpace;
-  const haze = { value: new THREE.Color(RIDGE_HAZE) };
+  const haze = { value: new THREE.Color() };
   const storm = { value: 0 };
   const material = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     fog: false,
     depthWrite: false,
     depthFunc: THREE.LessEqualDepth,
-    uniforms: { uTop: top, uBottom: bottom, uHorizon: horizon, uRidges: { value: ridges }, uHaze: haze, uStorm: storm },
+    uniforms: { uTop: top, uBottom: bottom, uFar: farRidge, uMiddle: middleRidge, uNear: nearRidge,
+      uSun: { value: sunlight }, uStars: stars, uMarks: { value: marks }, uRidges: { value: ridges }, uHaze: haze, uStorm: storm },
     vertexShader: `
       varying vec3 vLocalPos;
       varying float vLongitude;
@@ -77,7 +70,9 @@ export function skyGradient(bottomColor, seed) {
     fragmentShader: `
       uniform vec3 uTop;
       uniform vec3 uBottom;
-      uniform vec3 uHorizon;
+      uniform vec3 uFar, uMiddle, uNear, uSun;
+      uniform float uStars;
+      uniform sampler2D uMarks;
       uniform sampler2D uRidges;
       uniform vec3 uHaze;
       uniform float uStorm;
@@ -86,23 +81,34 @@ export function skyGradient(bottomColor, seed) {
       void main() {
         vec3 dir = normalize(vLocalPos);
         float h = clamp(dir.y, 0.0, 1.0);
-        vec3 baseSky = mix(uBottom, uTop, clamp(pow(h, 0.72) * 1.25, 0.0, 1.0));
-        float horizonGlow = pow(1.0 - clamp(h * 5.5, 0.0, 1.0), 2.0) * 0.32;
-        vec3 color = mix(baseSky, uHorizon, horizonGlow);
-        float cap = max(1.0 - smoothstep(0.008, 0.052, dir.y),
-                        uStorm * (1.0 - smoothstep(0.42, 0.85, dir.y)));
+        float facing = dot(dir, uSun);
+        float sun = smoothstep(-0.12, 0.04, uSun.y);
+        float corona = smoothstep(0.85, 1.0, facing);
+        float low = 1.0 - smoothstep(0.13, 0.55, abs(uSun.y));
+        vec3 color = mix(uBottom, uTop, smoothstep(0.045, 0.59, h));
+        color = mix(color, vec3(1.0, 0.47, 0.055), corona * corona * sun * low * 0.92);
+        vec3 marks = texture2D(uMarks, vec2(vLongitude, h)).rgb;
+        color += vec3(0.83, 0.86, 1.0) * marks.r * uStars * smoothstep(0.08, 0.36, h);
+        vec3 cloud = mix(uTop * 0.58, uBottom * 1.28, 0.45 + 0.45 * corona * sun);
+        color = mix(color, cloud, marks.g);
+        float disc = smoothstep(0.99967, 0.99976, facing) * sun;
+        float moon = smoothstep(0.99980, 0.99987, -facing) * (1.0 - sun);
+        color += vec3(1.0, 0.69, 0.26) * sun * smoothstep(0.988, 1.0, facing) * 0.38;
+        color = mix(color, vec3(1.0, 0.93, 0.70), disc);
+        color = mix(color, vec3(0.76, 0.85, 1.0), moon);
         if (dir.y < ${HORIZON_HEIGHT}) {
           vec4 ridge = texture2D(uRidges, vec2(vLongitude, clamp(dir.y / ${HORIZON_HEIGHT}, 0.0, 1.0)));
-          color = mix(color, ridge.rgb, ridge.a);
+          vec3 slopes = uFar * ridge.r + uMiddle * ridge.g + uNear * ridge.b;
+          color = mix(color, slopes, ridge.a);
+          color += vec3(0.65, 0.35, 0.12) * marks.b * corona * sun * low * (1.0 - ridge.b);
         }
-        gl_FragColor = vec4(color, 1.0);
-        #include <tonemapping_fragment>
+        float cap = max(1.0 - smoothstep(0.008, 0.055, dir.y), uStorm);
+        gl_FragColor = vec4(mix(color, uHaze, cap), 1.0);
         #include <colorspace_fragment>
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(uHaze, 1.0)).rgb, cap);
       }
     `,
   });
-  return { material, top, bottom, haze, storm };
+  return { material, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
 // Lean vertex-lit painterly terrain shader with conditional textureGrad biome splatting.
@@ -203,7 +209,6 @@ export function terrainMaterial(tex, colorMap, splatMap) {
 
 // Lean animated painterly water surface (constant upward normal lighting).
 export function waterMaterial(waterTex, timeUniform, instanced = false) {
-  const tint = new THREE.Vector3(UP_LIGHT.x * 0.95, UP_LIGHT.y * 1.0, UP_LIGHT.z * 1.03);
   const flatColor = new THREE.Color('#4589a8');
   return new THREE.ShaderMaterial({
     fog: true,
@@ -212,8 +217,8 @@ export function waterMaterial(waterTex, timeUniform, instanced = false) {
       ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
       uWaterTex: { value: waterTex },
       uTime: timeUniform,
-      uWaterLight: { value: tint },
-      uFlatColor: { value: new THREE.Vector3(flatColor.r * UP_LIGHT.x, flatColor.g * UP_LIGHT.y, flatColor.b * UP_LIGHT.z) },
+      uWaterLight: { value: light.up },
+      uFlatColor: { value: flatColor },
     },
     vertexShader: `
       ${instanced ? 'attribute vec3 iOffset;' : ''}
@@ -228,7 +233,8 @@ export function waterMaterial(waterTex, timeUniform, instanced = false) {
       }
     `,
     fragmentShader: `
-      ${waterTex ? 'uniform sampler2D uWaterTex; uniform float uTime; uniform vec3 uWaterLight;' : 'uniform vec3 uFlatColor;'}
+      uniform vec3 uWaterLight;
+      ${waterTex ? 'uniform sampler2D uWaterTex; uniform float uTime;' : 'uniform vec3 uFlatColor;'}
       uniform vec3 fogColor;
       uniform float fogNear;
       uniform float fogFar;
@@ -238,10 +244,10 @@ export function waterMaterial(waterTex, timeUniform, instanced = false) {
         ${waterTex ? `
           vec2 uv1 = vWaterUv + vec2(uTime * 0.018, uTime * 0.012);
           vec2 uv2 = vWaterUv * 0.75 + vec2(uTime * -0.014, uTime * 0.016);
-          vec3 col = mix(texture2D(uWaterTex, uv1).rgb, texture2D(uWaterTex, uv2).rgb, 0.45) * uWaterLight;
+          vec3 col = mix(texture2D(uWaterTex, uv1).rgb, texture2D(uWaterTex, uv2).rgb, 0.45) * uWaterLight * vec3(0.95, 1.0, 1.03);
           float alpha = 0.92;
         ` : `
-          vec3 col = uFlatColor;
+          vec3 col = uFlatColor * uWaterLight;
           float alpha = 1.0;
         `}
         float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
@@ -264,13 +270,13 @@ export function instancedLambert(params) {
     side: side ?? THREE.FrontSide,
     uniforms: {
       ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
-      ...LIGHT_UNIFORMS,
+      ...(keepFrontNormal ? { uUpLight: { value: light.up } } : LIGHT_UNIFORMS),
       uColor: { value: baseColor },
       ...(map ? { uMap: { value: map } } : {}),
       ...(grassCull ? { uGrassCull: grassCull } : {}),
     },
     vertexShader: `
-      ${VERTEX_LAMBERT_GLSL}
+      ${keepFrontNormal ? 'uniform vec3 uUpLight;' : VERTEX_LAMBERT_GLSL}
       attribute vec4 iTransform;
       attribute vec2 iRot;
       uniform vec3 uColor;
@@ -290,11 +296,11 @@ export function instancedLambert(params) {
           ${map ? 'vUv = vec2(0.0);' : ''}
           return;
         }` : ''}
-        vec3 n = ${keepFrontNormal ? 'vec3(0.0, 1.0, 0.0)' : `vec3(
+        ${keepFrontNormal ? '' : `vec3 n = vec3(
           normal.x * iRot.x + normal.z * iRot.y,
           normal.y,
           normal.z * iRot.x - normal.x * iRot.y
-        )`};
+        );`}
         vec3 p = vec3(
           position.x * iRot.x + position.z * iRot.y,
           position.y,
@@ -308,7 +314,7 @@ export function instancedLambert(params) {
         #elif defined(USE_COLOR)
           vcol *= color;
         #endif
-        vLitColor = vcol * evalLambert(n);
+        vLitColor = vcol * ${keepFrontNormal ? 'uUpLight' : 'evalLambert(n)'};
         vFog = smoothstep(fogNear, fogFar, length(mvPosition.xyz));
         ${map ? 'vUv = uv;' : ''}
       }
@@ -390,43 +396,4 @@ export function lambertMaterial(params) {
   });
   mat.color = baseColor;
   return mat;
-}
-
-// GPU-drifting instanced cloud material (zero per-frame CPU or buffer uploads).
-export function cloudMaterial(timeUniform, skyBottom) {
-  return new THREE.ShaderMaterial({
-    fog: true,
-    vertexColors: true,
-    uniforms: {
-      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
-      uTime: timeUniform,
-      uSkyBottom: skyBottom,
-    },
-    vertexShader: `
-      attribute vec4 iCloud;
-      uniform float uTime;
-      uniform float fogNear;
-      uniform float fogFar;
-      varying vec3 vColor;
-      varying float vFog;
-      void main() {
-        float cx = mod(iCloud.x + uTime * 1.2 + 200.0, 400.0) - 200.0;
-        vec3 p = position * iCloud.w + vec3(cx, iCloud.y, iCloud.z);
-        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
-        gl_Position = projectionMatrix * mvPosition;
-        vColor = color;
-        vFog = smoothstep(fogNear, fogFar, length(mvPosition.xyz));
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uSkyBottom;
-      varying vec3 vColor;
-      varying float vFog;
-      void main() {
-        gl_FragColor = vec4(mix(vColor, uSkyBottom, vFog * 0.45), 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  });
 }

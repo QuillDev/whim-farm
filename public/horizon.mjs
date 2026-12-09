@@ -3,7 +3,6 @@ import { BARN, SPAWN, rng } from './world.mjs';
 const width = 4096;
 const height = 256;
 export const HORIZON_HEIGHT = 0.46; // sine of the elevation at the top of the strip
-export const RIDGE_HAZE = '#c6b69e';
 const turn = 2 * Math.PI;
 const barnYaw = Math.atan2(SPAWN.x - BARN.x, SPAWN.z - BARN.z);
 
@@ -71,10 +70,11 @@ export function paintHorizon(seed) {
     return summit;
   }
 
-  ridge(0.235, 0.094, 13, '#829fb6', '#bacbd2', 'rgba(73,100,126,.13)');
-  ridge(0.165, 0.067, 9, '#d89d9b', '#edd1bb', 'rgba(148,90,98,.18)');
-  ridge(0.099, 0.045, 16, '#c38b57', '#e4bc96', 'rgba(136,83,64,.19)');
-  const foothill = ridge(0.043, 0.029, 11, '#84795e', RIDGE_HAZE, 'rgba(99,90,71,.16)');
+  // RGB stores coverage of each distance band; darker inks model facets and trees.
+  ridge(0.235, 0.094, 13, '#ff0000', '#dd0000', 'rgba(0,0,0,.09)');
+  ridge(0.165, 0.067, 9, '#00ff00', '#00d800', 'rgba(0,0,0,.13)');
+  ridge(0.099, 0.045, 16, '#0000ff', '#0000db', 'rgba(0,0,0,.14)');
+  const foothill = ridge(0.043, 0.029, 11, '#0000bb', '#000099', 'rgba(0,0,0,.13)');
 
   const branches = [[0.23, 0.38], [0.14, 0.36], [0.48, 0.59], [0.28, 0.55],
     [0.78, 0.80], [0.44, 0.74], [1, 0.96], [0.1, 0.91], [0.1, 1]];
@@ -87,7 +87,7 @@ export function paintHorizon(seed) {
       const base = py(foothill(x)) + 3;
       const tall = 13 + random() * 41 * (1 - 0.45 * Math.abs(offset / spread));
       const half = tall * (0.20 + random() * 0.055);
-      ctx.fillStyle = random() < 0.45 ? '#394f4c' : '#435a51';
+      ctx.fillStyle = random() < 0.45 ? '#000069' : '#00007b';
       for (const dx of [-width, 0, width]) {
         const cx = x + dx;
         ctx.beginPath();
@@ -102,6 +102,65 @@ export function paintHorizon(seed) {
   grove(barnYaw + 0.35, 0.18, 23);
   for (const yaw of [-2.72, -1.84, -0.91, 1.82, 2.48]) {
     grove(yaw + (random() - 0.5) * 0.26, 0.12 + random() * 0.17, 10 + Math.floor(random() * 16));
+  }
+  return canvas;
+}
+
+// One immutable panorama of painted marks. The sky pass controls their light.
+export function paintSkyMarks(seed) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = 768;
+  const ctx = canvas.getContext('2d');
+  const random = rng(seed ^ 0x73746172);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, width, canvas.height);
+  for (let i = 0; i < 2400; i++) {
+    const x = random() * width, y = random() * canvas.height;
+    const r = 0.45 + random() ** 3 * 1.5;
+    ctx.fillStyle = 'rgb(' + (80 + random() * 170) + ' 0 0)';
+    ctx.beginPath();
+    ctx.ellipse(x, y, r / Math.max(0.32, Math.sqrt(y / canvas.height)), r, 0, 0, turn);
+    ctx.fill();
+  }
+
+  // Long, torn cloud banks, built from overlapping flat brush strokes.
+  for (let i = 0; i < 55; i++) {
+    const x = random() * width, y = (0.16 + random() * 0.70) * canvas.height;
+    const length = 85 + random() ** 2 * 410;
+    const thick = 4 + random() * 15;
+    const slope = (random() - 0.55) * 0.08;
+    for (let j = 0; j < 4; j++) {
+      const left = x + (random() - 0.5) * length * 0.42;
+      const high = y + j * thick * 0.38;
+      const len = length * (1 - j * 0.15);
+      ctx.fillStyle = 'rgb(0 ' + (74 + j * 17) + ' 0)';
+      for (const shift of [-width, 0, width]) {
+        const at = left + shift;
+        ctx.beginPath();
+        ctx.moveTo(at, high);
+        ctx.bezierCurveTo(at + len * 0.36, high - thick * 1.2, at + len * 0.46, high + len * slope, at + len, high + len * slope);
+        ctx.lineTo(at + len * 0.65, high + len * slope + thick * 0.26);
+        ctx.quadraticCurveTo(at + len * 0.38, high + thick * 0.88, at, high);
+        ctx.fill();
+      }
+    }
+  }
+  // Broken shafts in the air between the two fir groves framing the barn.
+  for (let i = 0; i < 6; i++) {
+    const x = width * (0.5 + (barnYaw + 0.18 + random() * 0.36) / turn);
+    const base = canvas.height * (0.90 + random() * 0.07);
+    const rise = 75 + random() * 115, run = rise * (0.28 + random() * 0.14);
+    const wash = ctx.createLinearGradient(0, base - rise, 0, base);
+    wash.addColorStop(0, 'rgba(0,0,255,0)');
+    wash.addColorStop(0.62, 'rgba(0,0,255,.18)');
+    wash.addColorStop(1, 'rgba(0,0,255,0)');
+    ctx.fillStyle = wash;
+    ctx.beginPath();
+    ctx.moveTo(x + run, base - rise);
+    ctx.lineTo(x, base);
+    ctx.lineTo(x + 5 + random() * 10, base);
+    ctx.fill();
   }
   return canvas;
 }
