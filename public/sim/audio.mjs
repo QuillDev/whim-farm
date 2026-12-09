@@ -239,3 +239,78 @@ export function playSniff(volume = 0.18) {
     // Ignore audio failures.
   }
 }
+
+// Dinner bell: one struck chime, panned toward its patch. Higher pitch for rarer food.
+export function playChime(freq = 660, pan = 0, delay = 0, volume = 0.2) {
+  try {
+    const ctx = getContext();
+    const t = ctx.currentTime + delay;
+    const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (panner) {
+      panner.pan.value = pan;
+      panner.connect(ctx.destination);
+    }
+    for (const ratio of [1, 2.4]) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq * ratio;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(volume / ratio, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+      osc.connect(gain);
+      gain.connect(panner ?? ctx.destination);
+      osc.start(t);
+      osc.stop(t + 1.12);
+    }
+  } catch {
+    // Ignore audio failures.
+  }
+}
+
+// Muddy boots: a wet plop.
+export function playClod(volume = 0.25) {
+  try {
+    const ctx = getContext();
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(220, t);
+    osc.frequency.exponentialRampToValueAtTime(70, t + 0.18);
+    gain.gain.setValueAtTime(volume, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.22);
+  } catch {
+    // Ignore audio failures.
+  }
+}
+
+// Fence runner: a rising rush of air.
+export function playWhoosh(volume = 0.2) {
+  try {
+    const ctx = getContext();
+    const t = ctx.currentTime;
+    const dur = 0.6;
+    const buf = ctx.createBuffer(1, ctx.sampleRate * dur, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.sin((Math.PI * i) / data.length);
+    const src = ctx.createBufferSource();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    src.buffer = buf;
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(400, t);
+    filter.frequency.exponentialRampToValueAtTime(2400, t + dur);
+    gain.gain.value = volume;
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(t);
+  } catch {
+    // Ignore audio failures.
+  }
+}

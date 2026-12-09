@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { lambertMaterial } from '../gpu.mjs';
 import { playBell, playSniff } from './audio.mjs';
+import { createB2Cues } from './perks-b2.mjs';
 
 // Page-side cues for buffs the server already priced: the sniffing snout, the barn owl,
 // the cowbell and recipe toasts. Nothing here changes points.
@@ -52,8 +53,10 @@ export function createPerkCues({ scene, camera, snout, toast }) {
   const riding = new THREE.Vector3(0.42, -0.36, -0.95);
   const scratch = new THREE.Vector3();
   let flying = false;
+  const b2 = createB2Cues({ scene, camera, toast });
 
   return {
+    b2,
     // Where the snout points, for tests; null when the nose has nothing to say.
     sniff: null,
     get owl() {
@@ -61,6 +64,7 @@ export function createPerkCues({ scene, camera, snout, toast }) {
     },
     update(grazing) {
       run = grazing ?? null;
+      b2.update(run);
       if (!run) {
         gates = mixes = null;
         owlKey = '';
@@ -87,6 +91,7 @@ export function createPerkCues({ scene, camera, snout, toast }) {
       }
     },
     tick({ player, forage, now, t }) {
+      b2.tick({ player, now });
       // Barn owl: ride on her back until a fresh call, circle the patch, land when she arrives.
       if (owl.visible) {
         const wings = owl.userData.wings;

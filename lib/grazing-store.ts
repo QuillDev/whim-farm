@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { stmt } from './stmt.ts';
 import { at, type Seg } from './bison.ts';
 import { applyHit, begin, feed, GATE_RANGE, MAX_HP, need, offers, stashed } from './grazing.mjs';
+import { batch2 } from './grazing-b2.mjs';
 
 type Spot = { x: number; z: number };
 type Identity = { room: string; name: string };
@@ -35,6 +36,7 @@ export function snapshot(s: State) {
     grazing: r && { level: r.level, xp: r.xp, need: need(r.level), buffs: r.buffs, cargo: r.cargo,
       hitsTaken: r.hitsTaken, tasted: r.tasted?.length ?? 0, ate: r.ate ?? [], recipe: r.recipe ?? [], mixes: r.mixes ?? 0,
       owl: r.owl ?? null, gate: !!r.gate, gates: r.gates ?? 0,
+      ...batch2(r),
       offer: r.xp >= need(r.level) ? offers(r.seed, r.level, r.buffs) : [] } };
 }
 export function rememberCharge(db: DatabaseSync, room: string, charge: Seg) {

@@ -630,12 +630,115 @@ test('a barn owl circles the nearest ripe forage patch after every third bite', 
 
 test('the deck never offers a card past its last useful rank', async () => {
   const { offers } = await import('../lib/grazing.mjs');
-  const maxed = { nose: 1, owl: 1, gate: 1, stash: 3, clover: 4 };
+  const maxed = { nose: 1, owl: 1, gate: 1, stash: 3, clover: 4, butter: 1, fence: 1, dinner: 1, mud: 1, picky: 1 };
   for (let level = 1; level < 200; level++) {
     const deck = offers(`deck-${level}`, level, maxed);
     assert.equal(deck.length, 3);
     for (const id of deck) assert.ok(!(id in maxed), `${id} offered at max rank`);
   }
+});
+
+test('fence runner: three seconds trotting along a fence charges a burst, turning away spends it; a walk or open ground does not', async () => {
+  const room = 'test-fence', c = await cow('railer', room, '', { speed: 7 });
+  await c.eatNearest();
+  setRun(room, 'railer', "'$.run.buffs.fence',1");
+  await c.travelTo(-43, 8);
+  const trot = async (dx: number, dz: number) => { tick(1000); return (await c.report(c.x + dx, c.z + dz)).grazing; };
+  const charging = [await trot(0, 7), await trot(0, 7), await trot(0, 7)];
+  assert.deepEqual(charging.map(g => g.charged), [false, false, true]);
+  const spent = await trot(7, 0);
+  assert.deepEqual([spent.charged, spent.bursts], [false, 1]);
+  await c.travelTo(-43, 10);
+  const walked = [await trot(0, 3.6), await trot(0, 3.6), await trot(0, 3.6), await trot(0, 3.6)];
+  assert.deepEqual(walked.map(g => g.charged), [false, false, false, false]); // a walk is no fence run
+  await c.travelTo(-34, 10);
+  const open = [await trot(0, 7), await trot(0, 7), await trot(0, 7), await trot(0, 7)];
+  assert.deepEqual([open.map(g => g.charged), open[3].bursts], [[false, false, false, false], 1]);
+});
+
+test('muddy boots: crossing the bog makes the next three bites on dry land pay +3 cargo each; no bog, no clods', async () => {
+  const room = 'test-mud', c = await cow('wader', room), dry = await cow('tiptoe', room);
+  for (const [k, name] of [[c, 'wader'], [dry, 'tiptoe']] as const) { await k.eatNearest(); setRun(room, name, "'$.run.buffs.mud',1"); }
+  const plain = (await dry.eatNearest()).body;
+  assert.deepEqual([plain.grazing.mud, plain.grazing.clods], [0, 0]);
+  await c.travelTo(0, 48);
+  assert.equal(c.world.biomeAt(c.x, c.z).id, 'bog');
+  await c.travelTo(0, 30);
+  let before = (await c.report()).grazing;
+  assert.equal(before.mud, 3);
+  const gains = [];
+  for (let i = 0; i < 4; i++) {
+    const b = (await c.eatNearest()).body;
+    gains.push(b.grazing.cargo - before.cargo - b.awarded); before = b.grazing;
+  }
+  assert.deepEqual([gains, before.mud, before.clods], [[3, 3, 3, 0], 0, 3]);
+
+  // a bite still standing in the bog keeps the mud on her hooves
+  const boggy = 'test-mud-5', b = await cow('bog snacker', boggy);
+  await b.eatNearest();
+  setRun(boggy, 'bog snacker', "'$.run.buffs.mud',1");
+  await b.report();
+  const inBog = (await b.report()).grazing;
+  const honey = await eatZone(b, 'bog');
+  assert.equal(b.world.biomeAt(b.x, b.z).id, 'bog');
+  assert.deepEqual([honey.grazing.cargo - inBog.cargo, honey.grazing.mud], [honey.awarded, 3]);
+});
+
+test('dinner bell: a moo rings every ripe patch within 30m once, priced by rarity; eaten, far or unbuffed food stays quiet', async () => {
+  const room = 'test-dinner', c = await cow('ringer', room), deaf = await cow('quiet', room);
+  for (const [k, name] of [[c, 'ringer'], [deaf, 'quiet']] as const) await k.eatNearest();
+  setRun(room, 'ringer', "'$.run.buffs.dinner',1");
+  await c.report();
+  const truffle = c.forage.find(f => f.zone === 'find')!;
+  await c.travelTo(truffle.x + 1, truffle.z);
+  tick(2000);
+  const ring = async () => {
+    const moo = (await c.act('moo')).body;
+    return { moo, rings: moo.grazing.dinner.rings as { zone: string; pts: number }[], near: (f: Bale) => Math.hypot(f.x - moo.x, f.z - moo.z) <= 30 };
+  };
+  const first = await ring();
+  assert.ok(first.moo.forage.some((f: Bale) => !first.near(f)), 'needs food out of earshot');
+  // truffles ring higher than the clover beside them
+  assert.deepEqual(first.rings.map(r => [r.zone, r.pts]).sort(), [['find', 8], ['meadow', 3]]);
+  assert.deepEqual(first.moo.forage.filter((f: Bale & { zone: string }) => first.near(f)).map((f: { zone: string }) => f.zone).sort(), ['find', 'meadow']);
+  await eatZone(c, 'find');
+  tick(2000);
+  assert.deepEqual((await ring()).rings.map(r => r.zone), ['meadow']); // the eaten truffle stays quiet
+  tick(2000);
+  assert.equal((await deaf.act('moo')).body.grazing.dinner, null);
+});
+
+test('picky eater: picking it shows a craving; eating it pays +12 cargo and rolls a different one, other bites pay normally', async (t) => {
+  t.mock.method(Math, 'random', () => 0.999); // always the last kind she could crave, so a repeat would roll it again
+  const { offers, need } = await import('../lib/grazing.mjs');
+  const room = 'test-picky', c = await cow('fussy', room);
+  await c.eatNearest();
+  let seed = 0; while (!offers(`picky-${seed}`, 1, {}).includes('picky')) seed++;
+  setRun(room, 'fussy', "'$.run.seed',?,'$.run.xp',?", `picky-${seed}`, need(1));
+  const picked = (await post(graze, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z, action: 'pick', id: 'picky', level: 1 })).body;
+  const crave = picked.grazing.crave;
+  assert.ok(c.forage.some(f => f.zone === crave.zone));
+  const other = c.forage.find(f => f.zone !== crave.zone)!.zone;
+  const normal = await eatZone(c, other);
+  assert.deepEqual([normal.grazing.cargo - picked.grazing.cargo, normal.grazing.crave, normal.grazing.craved], [normal.awarded, crave, 0]);
+  const craved = await eatZone(c, crave.zone);
+  assert.deepEqual([craved.grazing.cargo - normal.grazing.cargo, craved.grazing.craved], [craved.awarded + 12, 1]);
+  assert.notEqual(craved.grazing.crave.zone, crave.zone);
+  // a new craving is never the kind she just ate, even when it is the only roll left
+  const { craveFrom } = await import('../lib/grazing-b2.mjs');
+  const run = { crave: null, craveLast: 'meadow' };
+  craveFrom(run, [{ zone: 'meadow', name: 'clover' }, { zone: 'salt', name: 'salt lick' }], () => 0);
+  assert.deepEqual(run.crave, { zone: 'salt', name: 'salt lick' });
+});
+
+test('butter hooves: a slide keeps her speed up to a trot, turns wide, and stops on level ground', async () => {
+  const { glide } = await import('../lib/grazing-b2.mjs');
+  const slide = { dx: 0, dz: 1, speed: 6.5 };
+  const next = glide(slide, 1, 0, 0.1, 0.1)!; // steer hard right for a tenth of a second
+  assert.equal(next.speed, 6.5);
+  assert.ok(Math.abs(Math.atan2(next.dx, next.dz) - 0.12) < 1e-9); // 1.2 rad/s, not the 90 degrees asked for
+  assert.equal(glide({ ...slide, speed: 20 }, 0, 0, 0.1, 0.1)!.speed, 7);
+  assert.equal(glide(slide, 0, 0, 0.01, 0.1), null);
 });
 
 async function chargeAt(c: Awaited<ReturnType<typeof cow>>, offset: number, refill: () => void) {
@@ -736,7 +839,7 @@ test('active disasters take hearts on exposure; death returns only this cow to t
 
 test('taking the same food magnet twice extends reach without multiplying food points', async () => {
   const { begin, feed, need, pick, rangeBonus, bonus } = await import('../lib/grazing.mjs');
-  const run = begin('grazing-5', Date.now()); // this picker offers the magnet at both levels
+  const run = begin('grazing-49', Date.now()); // this picker offers the magnet at both levels
   for (const level of [1, 2]) {
     const before = rangeBonus(run);
     while (run.xp < need(level)) feed(run, 2);

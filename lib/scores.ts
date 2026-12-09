@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { stmt } from "./stmt.ts";
 import { grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing, utcDay } from './grazing-store.ts';
 import { bonus, pick, rangeBonus } from './grazing.mjs';
+import { craveFrom, ringDinner, stride } from './grazing-b2.mjs';
 import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
 import { initChunkChanges, localChanges, harvest, applyStormDamage, repairChange } from "./chunk-changes.ts";
@@ -390,6 +391,7 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   const weather = weatherOf(cow.room, now);
   const walked = !opening && fresh && !wrongLife ? walk(cow, x, z, now, weather) : { clamped: false, changes: undefined };
   const clamped = walked.clamped;
+  if (s.run && !opening && fresh && !wrongLife) stride(s.run, worldFor(cow.room).biomeAt, before, cow, now);
   const safe = atDoor(cow) || Math.hypot(cow.x - SPAWN.x, cow.z - SPAWN.z) < 7 ||
     Math.hypot(cow.x - BRUSH.x, cow.z - BRUSH.z) < 7 || memorial(cow.room, cow);
   const { e, scale } = weather;
@@ -436,6 +438,7 @@ export function graze(sessionId: unknown, seq: unknown, x: unknown, z: unknown, 
     if (memorial(cow.room, cow)) throw new Refusal(409, 'quiet ground');
     if (action === 'pick') {
       if (!pick(run, id, level)) throw new Refusal(409, 'not a current choice');
+      if (id === 'picky') craveFrom(run, foodOf(checked.now, cow.room, cow, checked.weather).forage, Math.random);
     } else if (action === 'bank') {
       if (!atDoor(cow)) throw new Refusal(409, 'return to the barn door');
       stmt(db(), 'update scores set pts=pts+? where room=? and name=?').run(bonus(run, true), cow.room, cow.name);
@@ -595,6 +598,12 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
       run.owl = ripe ? { x: ripe.x, z: ripe.z, zone: ripe.zone } : null;
       run.owlCall = false;
     }
+    if (run.buffs.picky) craveFrom(run, foodOf(now, room, cow, checked.weather).forage, Math.random);
+    storeGrazing(d, cow, checked.s);
+  }
+  if (kind === "moo" && checked.s.run?.buffs.dinner) {
+    const food = foodOf(now, room, cow, checked.weather);
+    ringDinner(checked.s.run, now, cow, food.reward ? [...food.forage, food.reward] : food.forage);
     storeGrazing(d, cow, checked.s);
   }
   stmt(d,

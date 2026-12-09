@@ -740,8 +740,19 @@ async function boot() {
     }
 
     const mag = Math.min(1, Math.hypot(mx, mz));
-    if (mag > 0.05) {
-      const speed = (input.isTrotting ? 7 : 3.6) * mag * pace(world, storm, frameX, frameZ);
+    fwd.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
+    right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+    const slide = perks.b2.glide({
+      player, world, dt, trotting: input.isTrotting, pace: pace(world, storm, frameX, frameZ),
+      free: playing && !player.eating && !stunned && !grazing.blocked,
+      wantX: fwd.x * mz + right.x * mx, wantZ: fwd.z * mz + right.z * mx,
+    });
+    if (slide) {
+      walkTo(player.pos, frameX + slide.x, frameZ + slide.z, COW_RADIUS);
+      if (Math.hypot(player.pos.x - frameX - slide.x, player.pos.z - frameZ - slide.z) > 1e-6) perks.b2.blocked();
+      player.bob += dt * slide.speed * 2.2;
+    } else if (mag > 0.05) {
+      const speed = (perks.b2.burst(now) ?? (input.isTrotting ? 7 : 3.6)) * mag * pace(world, storm, frameX, frameZ);
       fwd.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
       right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
       stepVec
