@@ -1,5 +1,4 @@
 import { playMoo, resumeAudio } from './audio.mjs';
-import { formatUsd, leaseScheduleRows } from './lease.mjs';
 
 const HAY_KEY = 'cow1-hay';
 const MOOS = ['moo', 'mooo', 'MOO', 'moo?', 'mooooo'];
@@ -39,13 +38,6 @@ document.getElementById('feed').addEventListener('click', () => {
   renderHay();
   moo(hay % 10 === 0 ? `${hay} bales!` : 'nom');
 });
-
-document.getElementById('lease').innerHTML = leaseScheduleRows()
-  .map(
-    ([label, value], i) =>
-      `<tr${i === 1 ? ' class="total"' : ''}><td>${label}</td><td class="n">${formatUsd(value)}</td></tr>`,
-  )
-  .join('');
 
 const room = new URLSearchParams(location.search).get('room') || 'pasture';
 const query = room === 'pasture' ? '' : '?room=' + encodeURIComponent(room);

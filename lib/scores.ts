@@ -3,8 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { stmt } from "./stmt.ts";
-import { currentSofr, initSofr, utcDay } from './sofr.ts';
-import { accrueBarn, grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing } from './grazing-store.ts';
+import { grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing, utcDay } from './grazing-store.ts';
 import { bonus, pick, rangeBonus } from './grazing.mjs';
 import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
@@ -143,7 +142,6 @@ function db(): DatabaseSync {
     d.exec("alter table cows add column chunk_world integer not null default 0; pragma user_version = 3");
   }
   initGrazing(d);
-  initSofr(d);
   g.whimFarmDb = d;
   return d;
 }
@@ -415,11 +413,11 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   s.rev++; storeGrazing(d, cow, s);
   const event = wrongLife ? { home: true, reason: 'death', cause: s.deathCause } : damage;
   const changes = damage.home ? undefined : walked.changes;
-  return { cow, s, bison, online, weather, changes, now, sofr: currentSofr(d, now), fresh, clamped: clamped || !!event.home, event };
+  return { cow, s, bison, online, weather, changes, now, fresh, clamped: clamped || !!event.home, event };
 }
 type Checked = ReturnType<typeof checkCow>;
-function view({ cow, s, event, now, sofr }: Checked) {
-  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), coat: coatOf(cow.name, now), ...snapshot(s, now, sofr), ...event };
+function view({ cow, s, event, now }: Checked) {
+  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), coat: coatOf(cow.name, now), ...snapshot(s), ...event };
 }
 export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown, life?: unknown) {
   return atomic(() => {
@@ -439,9 +437,7 @@ export function graze(sessionId: unknown, seq: unknown, x: unknown, z: unknown, 
       if (!pick(run, id, level)) throw new Refusal(409, 'not a current choice');
     } else if (action === 'bank') {
       if (!atDoor(cow)) throw new Refusal(409, 'return to the barn door');
-      const hay = bonus(run, true);
-      const points = hay + accrueBarn(s, checked.now, checked.sofr, hay);
-      stmt(db(), 'update scores set pts=pts+? where room=? and name=?').run(points, cow.room, cow.name);
+      stmt(db(), 'update scores set pts=pts+? where room=? and name=?').run(bonus(run, true), cow.room, cow.name);
       s.run = null;
     } else throw new Refusal(400, 'unknown grazing action');
     storeGrazing(db(), cow, s);
@@ -572,7 +568,6 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   );
   if (kind === "brush") stmt(d, `insert into coats values (?, ?, ?) on conflict do update set brushed_until = excluded.brushed_until, brushed_at = excluded.brushed_at`)
     .run(name, now + BRUSHED_MS, now);
-  let interest = 0;
   if (edible) {
     if (checked.s.awaitingFirstBite) {
       countVisit('first_bite');
@@ -590,12 +585,11 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
       checked.s.lastBiteDay = Math.max(previous, day);
     }
     grazeOnFood(checked.s, pts, now);
-    interest = accrueBarn(checked.s, now, checked.sofr);
     storeGrazing(d, cow, checked.s);
   }
   stmt(d,
     "insert into scores values (?, ?, ?) on conflict do update set pts = pts + excluded.pts",
-  ).run(room, name, pts + interest);
+  ).run(room, name, pts);
   const unchanged = !edible && kind !== "repair" ? checked.changes : undefined;
   return { ...view(checked), awarded: pts, ...foodOf(now, room, cow, checked.weather, unchanged), now, coats: coatsOnline(room, now), ...(calf ? { calf } : {}) };
 }
@@ -665,7 +659,7 @@ function bisonOf(room: string, now: number, online: { name: string; x: number; z
 }
 
 // a herd-up at the brush can end in a calf, at most one per room every 10 minutes.
-// the cow that called the herd is the dam. every dam here is leased, so the calf goes to the lessor.
+// the cow that called the herd is the dam.
 function calve(room: string, dam: Cow, now: number) {
   const d = db();
   const last = stmt(d, "select max(n) as n, max(born) as born from calves where room = ?").get(room) as {

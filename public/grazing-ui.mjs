@@ -1,11 +1,10 @@
 import { BUFFS, rangeBonus } from './grazing.mjs';
 import { BARN } from './world.mjs';
 
-const rateDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const HEART_PATH =
   '<path d="M12 20.5C5.5 15.6 3 12.3 3 8.8A4.6 4.6 0 0 1 12 7a4.6 4.6 0 0 1 9 1.8c0 3.5-2.5 6.8-9 11.7Z"/>';
 
-// Personal grazing HUD: health, cargo, XP bar, buff picker, barn bank prompt, and death screen.
+// Personal grazing HUD: health, cargo, XP bar, buff picker, barn unload prompt, and death screen.
 export function grazingUI(send, notify) {
   const strip = document.createElement('div');
   strip.id = 'graze-strip';
@@ -29,7 +28,7 @@ export function grazingUI(send, notify) {
     bar.firstElementChild.style.width = `${Math.min(100, (100 * run.xp) / run.need)}%`;
     count.textContent = `${run.xp}/${run.need}`;
     cargo.hidden = !run.cargo;
-    cargo.innerHTML = `<b>${run.cargo}</b>cargo<span> to bank at the barn</span>`;
+    cargo.innerHTML = `<b>${run.cargo}</b>cargo<span> to unload at the barn</span>`;
   }
 
   const picker = document.createElement('dialog');
@@ -43,18 +42,15 @@ export function grazingUI(send, notify) {
   bank.id = 'graze-bank';
   bank.className = 'slab';
   bank.hidden = true;
-  bank.innerHTML = 'bank at the barn <kbd>B</kbd>';
+  bank.innerHTML = 'unload at the barn <kbd>B</kbd>';
 
-  const account = document.createElement('span');
-  account.id = 'graze-account';
-  account.hidden = true;
 
   const death = document.createElement('div');
   death.id = 'graze-death';
   death.hidden = true;
   death.setAttribute('role', 'status');
 
-  document.body.append(strip, picker, bank, account, death);
+  document.body.append(strip, picker, bank, death);
 
   let awayFromDoor = true;
   let run = null;
@@ -105,8 +101,6 @@ export function grazingUI(send, notify) {
       }
       healthBefore = d.health ?? null;
 
-      const rate = d.barn?.sofr;
-      account.textContent = rate ? `barn: ${d.barn.balance.toLocaleString()} hay · SOFR ${rate.percentRate.toFixed(2)}% (${rateDate.format(new Date(rate.effectiveDate))}) · +${d.barn.interestToday} today` : '';
       run = d.grazing ?? null;
       xp.hidden = !run;
       if (run) renderLevel(run);
@@ -170,13 +164,11 @@ export function grazingUI(send, notify) {
           death.textContent = '';
         }, 1000);
       } else if (d.reason === 'bank') {
-        notify('banked. eat to start again.');
+        notify('unloaded. eat to start again.');
       }
-      account.hidden = !d.barn || awayFromDoor || picker.open || !death.hidden;
     },
     position(x, z) {
       awayFromDoor = Math.hypot(x - BARN.x, z - BARN.z - BARN.d / 2) > 4;
-      account.hidden = !account.textContent || picker.open || !death.hidden || awayFromDoor;
       bank.hidden = !run || picker.open || !death.hidden || awayFromDoor;
     },
   };
