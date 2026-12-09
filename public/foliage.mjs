@@ -26,26 +26,28 @@ const radial = (radius, angle, y, lean = 0) =>
 
 export function conifer(snag, distant) {
   const shape = facets(), sides = distant ? 4 : 6;
-  const bark = snag ? ['#403c40', '#59504a', '#36383c'] : ['#584a41', '#6e5948', '#51463e'];
+  // Charred bark stays a warm charcoal so a snag reads as burned wood, not an ink stroke.
+  const bark = snag ? ['#5a4f48', '#6f6157', '#4b433e'] : ['#584a41', '#6e5948', '#51463e'];
   const ring = (r, y, lean, snapped) => Array.from({length: sides}, (_, i) =>
     radial(r, i * 2 * Math.PI / sides, y + (snapped ? [0, .82, -.29, .1, .42, -.2][i] : 0), lean));
-  const foot = ring(.43, 0, 0, false);
-  const waist = ring(.22, 2.4, .05, false);
-  const top = ring(snag ? .12 : .035, snag ? 6.45 : 9.3, snag ? .28 : .12, snag);
+  const foot = ring(snag ? .58 : .43, 0, 0, false);
+  const waist = ring(snag ? .32 : .22, 2.4, .05, false);
+  const top = ring(snag ? .2 : .035, snag ? 5.6 : 9.3, snag ? .22 : .12, snag);
   for (let i = 0; i < sides; i++) {
     const j = (i + 1) % sides, ink = bark[i % bark.length];
     for (const [lower, upper] of [[foot, waist], [waist, top]]) {
       shape.triangle(lower[i], upper[i], upper[j], ink);
       shape.triangle(lower[i], upper[j], lower[j], ink);
     }
-    if (snag) shape.triangle(top[j], top[i], [.28, 6.25, 0], '#81674e');
+    if (snag) shape.triangle(top[j], top[i], [.22, 5.45, 0], '#8a6f55');
   }
-  // Thin broken laterals read against the sky even below the lowest live bough.
-  const stubs = snag ? (distant ? 3 : 5) : (distant ? 0 : 2);
+  // Broken limbs: a snag keeps two or three short upturned stubs, not a row of thorns.
+  const stubs = snag ? (distant ? 2 : 3) : (distant ? 0 : 2);
   for (let i = 0; i < stubs; i++) {
-    const a = 1.8 + i * 2.41, y = 1.65 + i * .89;
+    const a = 1.8 + i * 2.41, y = (snag ? 2.3 : 1.65) + i * (snag ? 1.05 : .89);
+    const reach = snag ? (i === 0 ? .78 : .52) : (i % 3 === 0 ? 1.18 : .76);
     const left = radial(.21, a - .64, y, .10), right = radial(.21, a + .64, y, .10);
-    const ridge = radial(.22, a, y + .18, .10), tip = radial(i % 3 === 0 ? 1.18 : .76, a, y + .28);
+    const ridge = radial(.22, a, y + .18, .10), tip = radial(reach, a, y + (snag ? .55 : .28));
     shape.triangle(left, ridge, tip, bark[1]);
     shape.triangle(ridge, right, tip, bark[0]);
     shape.triangle(right, left, tip, bark[2]);
