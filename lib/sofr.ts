@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { stmt } from './stmt.ts';
 
 export type Sofr = { percentRate: number; effectiveDate: string };
 export const utcDay = (now: number) => Math.floor(now / 86_400_000);
@@ -17,14 +18,14 @@ async function refresh(db: DatabaseSync, day: number) {
     if (rate?.type !== 'SOFR' || !Number.isFinite(rate.percentRate) || rate.percentRate <= 0 ||
         !/^\d{4}-\d{2}-\d{2}$/.test(rate.effectiveDate) || !Number.isFinite(Date.parse(rate.effectiveDate)) ||
         new Date(rate.effectiveDate).toISOString().slice(0, 10) !== rate.effectiveDate || Date.parse(rate.effectiveDate) > Date.now()) return;
-    db.prepare('update sofr set percentRate=?, effectiveDate=? where id=1 and attempted=? and effectiveDate<=?')
+    stmt(db, 'update sofr set percentRate=?, effectiveDate=? where id=1 and attempted=? and effectiveDate<=?')
       .run(rate.percentRate, rate.effectiveDate, day, rate.effectiveDate);
   } catch { /* Banking continues with the last published observation. */ }
 }
 export function currentSofr(db: DatabaseSync, now: number): Sofr {
-  const { attempted, ...rate } = db.prepare('select percentRate,effectiveDate,attempted from sofr where id=1').get() as Sofr & { attempted: number };
+  const { attempted, ...rate } = stmt(db, 'select percentRate,effectiveDate,attempted from sofr where id=1').get() as Sofr & { attempted: number };
   const day = utcDay(now);
-  if (attempted < day && db.prepare('update sofr set attempted=? where id=1 and attempted<?').run(day, day).changes) {
+  if (attempted < day && stmt(db, 'update sofr set attempted=? where id=1 and attempted<?').run(day, day).changes) {
     void refresh(db, day);
   }
   return rate;

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { stmt } from './stmt.ts';
 import { utcDay, type Sofr } from './sofr.ts';
 import { at, type Seg } from './bison.ts';
 import { applyHit, begin, feed, MAX_HP, need, offers } from './grazing.mjs';
@@ -18,11 +19,11 @@ export function initGrazing(db: DatabaseSync) {
     create index if not exists sessions_owner on sessions(room,name,created_at)`);
 }
 export function loadGrazing(db: DatabaseSync, cow: Identity, now: number): State {
-  const row = db.prepare('select state from grazing where room=? and name=?').get(cow.room, cow.name);
+  const row = stmt(db, 'select state from grazing where room=? and name=?').get(cow.room, cow.name);
   return row ? JSON.parse(String(row.state)) : { hp: MAX_HP, rev: 0, life: 0, deathCause: null, run: null, checked: now, lastCharge: -1, storm: null };
 }
 export function storeGrazing(db: DatabaseSync, cow: Identity, s: State) {
-  db.prepare('insert into grazing values(?,?,?) on conflict(room,name) do update set state=excluded.state').run(cow.room, cow.name, JSON.stringify(s));
+  stmt(db, 'insert into grazing values(?,?,?) on conflict(room,name) do update set state=excluded.state').run(cow.room, cow.name, JSON.stringify(s));
 }
 export function grazeOnFood(s: State, foodPoints: number, now: number) {
   s.run ??= begin(randomBytes(16).toString('hex'), now, s.hp);
@@ -52,8 +53,8 @@ export function snapshot(s: State, now: number, sofr: Sofr) {
       hitsTaken: r.hitsTaken, offer: r.xp >= need(r.level) ? offers(r.seed, r.level) : [] } };
 }
 export function rememberCharge(db: DatabaseSync, room: string, charge: Seg) {
-  db.prepare('delete from bison_charges where room=? and t0<?').run(room, charge.t0 - 60_000);
-  db.prepare('insert into bison_charges values(?,?,?) on conflict do nothing').run(room, charge.t0, JSON.stringify(charge));
+  stmt(db, 'delete from bison_charges where room=? and t0<?').run(room, charge.t0 - 60_000);
+  stmt(db, 'insert into bison_charges values(?,?,?) on conflict do nothing').run(room, charge.t0, JSON.stringify(charge));
 }
 
 // Check closest approach of the two moving bodies within the charge's lifetime. A
@@ -84,7 +85,7 @@ export function settleDamage(db: DatabaseSync, room: string, s: State, a: Spot, 
     s.hp = hp;
   }
   if (!safe) {
-    const charges = db.prepare('select seg from bison_charges where room=? and t0>? and t0 between ? and ? order by t0')
+    const charges = stmt(db, 'select seg from bison_charges where room=? and t0>? and t0 between ? and ? order by t0')
       .all(room, s.lastCharge, Math.max(s.checked, now - 60_000) - 2500, now);
     for (const row of charges) {
       const c = JSON.parse(String(row.seg)) as Seg;

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { stmt } from "./stmt.ts";
 import { currentSofr, initSofr, utcDay } from './sofr.ts';
 import { accrueBarn, grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing } from './grazing-store.ts';
 import { bonus, pick, rangeBonus } from './grazing.mjs';
@@ -105,6 +106,8 @@ function db(): DatabaseSync {
   const d = new DatabaseSync(path);
   d.exec(`
     pragma journal_mode = wal;
+    pragma synchronous = normal;
+    pragma busy_timeout = 5000;
     create table if not exists visits (day text not null, event text not null, n integer not null, primary key(day,event));
     create table if not exists sessions (
       id text primary key, room text not null, name text not null,
@@ -113,6 +116,7 @@ function db(): DatabaseSync {
     create table if not exists scores (
       room text not null, name text not null, pts integer not null,
       primary key (room, name));
+    create index if not exists scores_room_pts on scores (room, pts desc, name);
     drop table if exists last_award;
     create table if not exists names (name text primary key, key_hash text not null);
     create table if not exists cows (
@@ -145,7 +149,7 @@ function db(): DatabaseSync {
 }
 
 export function countVisit(event: "landing" | "play" | "joined" | "first_bite" | "retry" | "retention") {
-  db().prepare("insert into visits values (date('now'), ?, 1) on conflict(day,event) do update set n=n+1").run(event);
+  stmt(db(), "insert into visits values (date('now'), ?, 1) on conflict(day,event) do update set n=n+1").run(event);
 }
 
 export const cleanName = (n: unknown) =>
@@ -162,13 +166,13 @@ const hash = (key: string) => createHash("sha256").update(key).digest("hex");
 function ownName(name: string, keyIn: unknown) {
   if (typeof keyIn !== "string") throw new Refusal(400, "old page, reload");
   const d = db();
-  const row = d.prepare("select key_hash from names where name = ?").get(name) as { key_hash: string } | undefined;
+  const row = stmt(d, "select key_hash from names where name = ?").get(name) as { key_hash: string } | undefined;
   if (row) {
     if (hash(keyIn) !== row.key_hash) throw new Refusal(403, "that name belongs to another cow");
     return keyIn;
   }
   const key = randomBytes(16).toString("hex");
-  d.prepare("insert into names values (?, ?)").run(name, hash(key));
+  stmt(d, "insert into names values (?, ?)").run(name, hash(key));
   return key;
 }
 
@@ -191,23 +195,23 @@ const stormScaleOf = (room: string) => room.startsWith("test-") && process.env.W
 function weatherOf(room: string, now: number) {
   const d = db(), w = worldFor(room), scale = stormScaleOf(room), clock = stormClock(w, now, scale);
   type Plan = Spot & { slot: number; due: number | null };
-  const get = () => d.prepare("select slot,x,z,due from storm_anchors where room=?").get(room) as Plan | undefined;
+  const get = () => stmt(d, "select slot,x,z,due from storm_anchors where room=?").get(room) as Plan | undefined;
   let plan = get();
   function finish(p: Plan | undefined) {
     if (!p || p.due === null || p.due > now) return;
     const e = stormAt(w, p.due + 1, scale, p);
     if (e) applyStormDamage(d, room, w, e);
-    d.prepare("update storm_anchors set due=null where room=? and slot=?").run(room, p.slot);
+    stmt(d, "update storm_anchors set due=null where room=? and slot=?").run(room, p.slot);
   }
   // If the room slept through a storm it saw coming, keep the damage. Don't
   // invent weather for all the slots nobody visited while it was asleep.
   finish(plan);
   if (!clock) return { anchor: null, e: null, scale };
   if (plan?.slot !== clock.slot) {
-    const near = (d.prepare(`select c.x,c.z from sessions s join cows c on c.session=s.id
+    const near = (stmt(d, `select c.x,c.z from sessions s join cows c on c.session=s.id
       where s.room=? and s.last_seen>? order by (c.x!=? or c.z!=?) desc,s.last_seen desc,s.id limit 1`)
       .get(room, now - ONLINE_MS, SPAWN.x, SPAWN.z) as Spot | undefined) ?? SPAWN;
-    d.prepare(`insert into storm_anchors values(?,?,?,?,?) on conflict(room) do update set
+    stmt(d, `insert into storm_anchors values(?,?,?,?,?) on conflict(room) do update set
       slot=excluded.slot,x=excluded.x,z=excluded.z,due=excluded.due where storm_anchors.slot!=excluded.slot`)
       .run(room, clock.slot, near.x, near.z, clock.start + 60000 / scale);
     plan = get()!; finish(plan);
@@ -215,11 +219,12 @@ function weatherOf(room: string, now: number) {
   const anchor = plan.x === SPAWN.x && plan.z === SPAWN.z ? null : { x: plan.x, z: plan.z };
   return { anchor, e: stormAt(w, now, scale, anchor), scale };
 }
+type Weather = ReturnType<typeof weatherOf>;
 type Changes = ReturnType<typeof localChanges>;
 const readyAt = (changes: Changes, id: string) => changes.harvests.find(h => h.id === id)?.readyAt ?? 0;
-function foodOf(now: number, room: string, position: Spot) {
-  const { anchor, e, scale } = weatherOf(room, now), w = worldFor(room);
-  const changes = localChanges(db(), room, position.x, position.z, now);
+function foodOf(now: number, room: string, position: Spot, weather?: Weather, preloadedChanges?: Changes) {
+  const { anchor, e, scale } = weather ?? weatherOf(room, now), w = worldFor(room);
+  const changes = preloadedChanges ?? localChanges(db(), room, position.x, position.z, now);
   const spot = (p: Food) => ({ x: p.x, z: p.z, in: Math.max(0, readyAt(changes, p.id) - now) });
   const reward = e?.stage === "aftermath" && !readyAt(changes, `storm:${e.slot}`);
   return {
@@ -259,32 +264,30 @@ function openSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   const id = randomBytes(16).toString("hex");
   const now = Date.now();
   const d = db();
-  d.prepare("insert into sessions values (?, ?, ?, ?, ?)").run(id, room, name, now, now);
-  const old = d.prepare(`select c.x,c.z,c.at,c.chunk_world from cows c join sessions s on c.session=s.id
+  stmt(d, "insert into sessions values (?, ?, ?, ?, ?)").run(id, room, name, now, now);
+  const old = stmt(d, `select c.x,c.z,c.at,c.chunk_world from cows c join sessions s on c.session=s.id
     where s.room=? and s.name=? order by s.created_at desc,s.rowid desc limit 1`).get(room, name) as (Spot & { chunk_world: number; at: number }) | undefined;
   // Rotate the bearer token; keep position, food availability and the one cow's build.
   const pos = old ?? SPAWN;
-  d.prepare("insert into cows values (?, ?, ?, ?, 0, 0, ?)").run(id, pos.x, pos.z, old?.at ?? now, old?.chunk_world ?? 1);
-  d.prepare(`delete from cows where session in (select id from sessions where room=? and name=? and id!=?)`).run(room, name, id);
-  d.prepare('update sessions set last_seen=0 where room=? and name=? and id!=? and last_seen!=0').run(room, name, id);
-  d.prepare("insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
+  stmt(d, "insert into cows values (?, ?, ?, ?, 0, 0, ?)").run(id, pos.x, pos.z, old?.at ?? now, old?.chunk_world ?? 1);
+  stmt(d, `delete from cows where session in (select id from sessions where room=? and name=? and id!=?)`).run(room, name, id);
+  stmt(d, 'update sessions set last_seen=0 where room=? and name=? and id!=? and last_seen!=0').run(room, name, id);
+  stmt(d, "insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
   const checked = checkCow(cowOf(id), 0, pos.x, pos.z, undefined, true);
-  return { ...view(checked), session: id, name, room, key, ...foodOf(now, room, checked.cow), now, bison: checked.bison, calves: calvesOf(room), coats: coatsOnline(room, now) };
+  return { ...view(checked), session: id, name, room, key, ...foodOf(checked.now, room, checked.cow, checked.weather), now: checked.now, bison: checked.bison, calves: calvesOf(room, checked.now, checked.online), coats: coatsOnline(room, checked.now) };
 }
 
 type Cow = { session: string; room: string; name: string; x: number; z: number; at: number; seq: number; seen: number; recovered?: boolean };
 
 function cowOf(id: unknown): Cow {
   const session = String(id ?? "");
-  const row = db()
-    .prepare(
-      "select s.room, s.name, c.x, c.z, c.at, c.seq, c.seen, c.chunk_world from sessions s join cows c on c.session = s.id where s.id = ?",
-    )
+  const d = db();
+  const row = stmt(d, "select s.room, s.name, c.x, c.z, c.at, c.seq, c.seen, c.chunk_world from sessions s join cows c on c.session = s.id where s.id = ?")
     .get(session) as (Omit<Cow, "session"> & { chunk_world: number }) | undefined;
-  if (!row && db().prepare('select 1 from sessions where id=?').get(session)) throw new Refusal(410, 'another tab owns this cow');
+  if (!row && stmt(d, 'select 1 from sessions where id=?').get(session)) throw new Refusal(410, 'another tab owns this cow');
   if (!row) throw new Refusal(404, "unknown session");
   // Tabs created before the grazing migration may still have duplicate cow rows.
-  const latest = db().prepare('select id from sessions where room=? and name=? order by created_at desc,rowid desc limit 1').get(row.room, row.name);
+  const latest = stmt(d, 'select id from sessions where room=? and name=? order by created_at desc,rowid desc limit 1').get(row.room, row.name);
   if (latest?.id !== session) throw new Refusal(410, 'another tab owns this cow');
   if (!row.chunk_world) {
     // A legacy land coordinate may now be deep water. Try a nearby exit once;
@@ -293,9 +296,9 @@ function cowOf(id: unknown): Cow {
     const valid = w.free(p.x, p.z) ? p : SPAWN;
     row.recovered = row.x !== valid.x || row.z !== valid.z;
     row.x = valid.x; row.z = valid.z;
-    db().prepare("update cows set x=?,z=?,chunk_world=1 where session=?").run(row.x,row.z,session);
+    stmt(d, "update cows set x=?,z=?,chunk_world=1 where session=?").run(row.x,row.z,session);
   }
-  db().prepare("update sessions set last_seen = ? where id = ?").run(Date.now(), session);
+  stmt(d, "update sessions set last_seen = ? where id = ?").run(Date.now(), session);
   return { session, ...row };
 }
 
@@ -322,20 +325,20 @@ const activeBales = (w: Land, changes: Changes) => hayOf(w).filter(b => !readyAt
 // Clamp the requested step before querying any destination chunk. A straight
 // sweep stops at whatever stands between two reports, so a cow who walked round
 // a bale or a post is only believed when a way round fits in the same trot.
-function walk(cow: Cow, x: unknown, z: unknown, now: number) {
+function walk(cow: Cow, x: unknown, z: unknown, now: number, weather: Weather) {
   if (typeof x !== "number" || typeof z !== "number" || !Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > Number.MAX_SAFE_INTEGER || Math.abs(z) > Number.MAX_SAFE_INTEGER) throw new Refusal(400, "position required");
-  if (cow.recovered) { cow.at = now; return true; }
+  if (cow.recovered) { cow.at = now; return { clamped: true, changes: undefined as Changes | undefined }; }
   const from = Math.min(now, Math.max(cow.at, now - SAVED_WALK_MS));
   const reach = MAX_SPEED * (now - from) / 1000;
   const start = { x: cow.x, z: cow.z }, dist = Math.hypot(x - start.x, z - start.z);
-  const w = worldFor(cow.room), { e } = weatherOf(cow.room, now);
+  const w = worldFor(cow.room), { e } = weather;
   const changes = localChanges(db(), cow.room, cow.x, cow.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
   if (!w.free(cow.x, cow.z, COW_RADIUS, avoid, extras)) {
     const p = w.travel(cow.x, cow.z, cow.x, cow.z, COW_RADIUS, 0, avoid, extras);
     cow.x = p.x; cow.z = p.z; cow.at = now;
-    return true;
+    return { clamped: true, changes: undefined as Changes | undefined };
   }
-  if (!dist || !reach) return !!dist;
+  if (!dist || !reach) return { clamped: !!dist, changes };
   const active = e?.stage === "active";
   let left = reach, spent = 0;
   const trot = (tx: number, tz: number) => {
@@ -374,12 +377,11 @@ function walk(cow: Cow, x: unknown, z: unknown, now: number) {
     if (!arrived()) { cow.x = blocked.x; cow.z = blocked.z; spent = blocked.spent; }
   }
   cow.at = from + Math.min(reach, spent) * 1000 / MAX_SPEED;
-  return !arrived();
+  return { clamped: !arrived(), changes: cow.x === start.x && cow.z === start.z ? changes : undefined };
 }
 
 function save(cow: Cow) {
-  db()
-    .prepare("update cows set x = ?, z = ?, at = ?, seq = ?, seen = ? where session = ?")
+  stmt(db(), "update cows set x = ?, z = ?, at = ?, seq = ?, seen = ? where session = ?")
     .run(cow.x, cow.z, cow.at, cow.seq, cow.seen, cow.session);
 }
 
@@ -387,17 +389,20 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   const now = Date.now(), d = db(), s = loadGrazing(d, cow, now);
   const fresh = opening || takeSeq(cow, seq), before = { x: cow.x, z: cow.z };
   const wrongLife = !opening && (life ?? 0) !== s.life;
-  const clamped = !opening && fresh && !wrongLife ? walk(cow, x, z, now) : false;
+  const weather = weatherOf(cow.room, now);
+  const walked = !opening && fresh && !wrongLife ? walk(cow, x, z, now, weather) : { clamped: false, changes: undefined };
+  const clamped = walked.clamped;
   const safe = atDoor(cow) || Math.hypot(cow.x - SPAWN.x, cow.z - SPAWN.z) < 7 ||
     Math.hypot(cow.x - BRUSH.x, cow.z - BRUSH.z) < 7 || memorial(cow.room, cow);
-  const { e, scale } = weatherOf(cow.room, now);
+  const { e, scale } = weather;
   // A cow who stays at the warned site is exposed even if her next report
   // arrives after the storm. Wildfire spreads from 4m to 27m during activity.
   const exposure = e && e.stage !== 'aftermath' && inStorm(worldFor(cow.room), e, cow.x, cow.z)
     ? { slot: e.slot, kind: e.kind, until: e.start + 180000 / scale,
       starts: e.start + (60000 + (e.kind === 'wildfire' ? 5000 * Math.max(0, Math.hypot(cow.x-e.x,cow.z-e.z)-4) : 0)) / scale } : null;
   save(cow);
-  const bison = bisonOf(cow.room, now);
+  const online = cowsOnline(cow.room, now);
+  const bison = bisonOf(cow.room, now, online);
   const damage = settleDamage(d, cow.room, s, before, cow, now, safe, exposure);
   if (cow.room === 'pasture') {
     if (opening) {
@@ -409,7 +414,8 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   if (damage.home) { Object.assign(cow, DOOR, { at: now }); save(cow); }
   s.rev++; storeGrazing(d, cow, s);
   const event = wrongLife ? { home: true, reason: 'death', cause: s.deathCause } : damage;
-  return { cow, s, bison, now, sofr: currentSofr(d, now), fresh, clamped: clamped || !!event.home, event };
+  const changes = damage.home ? undefined : walked.changes;
+  return { cow, s, bison, online, weather, changes, now, sofr: currentSofr(d, now), fresh, clamped: clamped || !!event.home, event };
 }
 type Checked = ReturnType<typeof checkCow>;
 function view({ cow, s, event, now, sofr }: Checked) {
@@ -418,7 +424,7 @@ function view({ cow, s, event, now, sofr }: Checked) {
 export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown, life?: unknown) {
   return atomic(() => {
     const cow = cowOf(sessionId), checked = checkCow(cow, seq, x, z, life), now = checked.now;
-    return { ...view(checked), clamped: checked.clamped, ...foodOf(now, cow.room, cow), now, bison: checked.bison, calves: calvesOf(cow.room), coats: coatsOnline(cow.room, now) };
+    return { ...view(checked), clamped: checked.clamped, ...foodOf(now, cow.room, cow, checked.weather, checked.changes), now, bison: checked.bison, calves: calvesOf(cow.room, now, checked.online), coats: coatsOnline(cow.room, now) };
   });
 }
 
@@ -435,7 +441,7 @@ export function graze(sessionId: unknown, seq: unknown, x: unknown, z: unknown, 
       if (!atDoor(cow)) throw new Refusal(409, 'return to the barn door');
       const hay = bonus(run, true);
       const points = hay + accrueBarn(s, checked.now, checked.sofr, hay);
-      db().prepare('update scores set pts=pts+? where room=? and name=?').run(points, cow.room, cow.name);
+      stmt(db(), 'update scores set pts=pts+? where room=? and name=?').run(points, cow.room, cow.name);
       s.run = null;
     } else throw new Refusal(400, 'unknown grazing action');
     storeGrazing(db(), cow, s);
@@ -444,39 +450,45 @@ export function graze(sessionId: unknown, seq: unknown, x: unknown, z: unknown, 
 }
 
 function liveCows(room: string) {
-  const row = db()
-    .prepare("select count(distinct name) as n from sessions where room = ? and last_seen > ?")
+  const row = stmt(db(), "select count(distinct name) as n from sessions where room = ? and last_seen > ?")
     .get(room, Date.now() - LIVE_MS) as { n: number };
   return row.n;
 }
 
 // where each cow in the pasture is now (her latest tab if she has two)
 function cowsOnline(room: string, now: number) {
-  return db()
-    .prepare(
-      `select s.name, c.x, c.z from sessions s join cows c on c.session = s.id
-       where s.room = ? and s.last_seen > ? and s.last_seen = (
-         select max(s2.last_seen) from sessions s2 where s2.room = s.room and s2.name = s.name)`,
-    )
-    .all(room, now - ONLINE_MS) as { name: string; x: number; z: number }[];
+  const rows = stmt(
+    db(),
+    `select s.name, c.x, c.z from sessions s join cows c on c.session = s.id
+     where s.room = ? and s.last_seen > ? order by s.last_seen desc`,
+  ).all(room, now - ONLINE_MS) as { name: string; x: number; z: number }[];
+  if (rows.length <= 1) return rows;
+  const seen = new Set<string>();
+  const out: { name: string; x: number; z: number }[] = [];
+  for (const r of rows) {
+    if (seen.has(r.name)) continue;
+    seen.add(r.name);
+    out.push(r);
+  }
+  return out;
 }
 
 // the server alone keeps when each cow was last brushed; pages only draw it.
 // a name is one cow everywhere, so her coat follows her between rooms.
 function coatOf(name: string, now: number) {
-  const row = db().prepare("select brushed_until, brushed_at from coats where name = ?").get(name) as { brushed_until: number; brushed_at: number } | undefined;
+  const row = stmt(db(), "select brushed_until, brushed_at from coats where name = ?").get(name) as { brushed_until: number; brushed_at: number } | undefined;
   const until = row?.brushed_until ?? 0;
   return { brushed: until > now, until, at: row?.brushed_at ?? 0 };
 }
 function coatsOnline(room: string, now: number) {
-  const rows = db().prepare(`select distinct s.name, c.brushed_until, c.brushed_at from sessions s
+  const rows = stmt(db(), `select distinct s.name, c.brushed_until, c.brushed_at from sessions s
     left join coats c on c.name = s.name where s.room = ? and s.last_seen > ?`)
     .all(room, now - ONLINE_MS) as { name: string; brushed_until: number | null; brushed_at: number | null }[];
   return rows.map(r => ({ name: r.name, brushed: (r.brushed_until ?? 0) > now, until: r.brushed_until ?? 0, at: r.brushed_at ?? 0 }));
 }
 
 function ptsOf(room: string, name: string) {
-  const row = db().prepare("select pts from scores where room = ? and name = ?").get(room, name) as
+  const row = stmt(db(), "select pts from scores where room = ? and name = ?").get(room, name) as
     | { pts: number }
     | undefined;
   return row?.pts ?? 0;
@@ -484,8 +496,7 @@ function ptsOf(room: string, name: string) {
 
 // moos from different cows less than 2s apart chain into a chorus of every cow in the chain
 function chorusSize(room: string, now: number) {
-  const moos = db()
-    .prepare("select name, at from moos where room = ? and at > ? order by at desc")
+  const moos = stmt(db(), "select name, at from moos where room = ? and at > ? order by at desc")
     .all(room, now - CHORUS_GAP_MS * MAX_CHORUS * 2) as { name: string; at: number }[];
   const names = new Set<string>();
   let last = now;
@@ -510,7 +521,7 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   if (!checked.fresh) throw new Refusal(409, 'stale claim');
   if (memorial(cow.room, cow)) throw new Refusal(409, 'quiet ground');
   const { room, name } = cow;
-  const last = d.prepare("select at from cooldowns where room = ? and name = ? and kind = ?").get(room, name, kind) as
+  const last = stmt(d, "select at from cooldowns where room = ? and name = ? and kind = ?").get(room, name, kind) as
     | { at: number }
     | undefined;
   if (last && now - last.at < RULES[kind].cooldownMs) throw new Refusal(429, "too soon");
@@ -518,14 +529,14 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   let pts: number = RULES[kind].pts;
   const w = worldFor(room);
   if (kind === "repair") {
-    const changes = localChanges(d, room, cow.x, cow.z, now);
+    const changes = checked.changes ?? localChanges(d, room, cow.x, cow.z, now);
     if (typeof item !== "string" || !repairChange(d, room, w, cow, item, activeBales(w, changes))) throw new Refusal(409, "no broken bridge in reach");
   }
   const edible = kind === "hay" || kind === "forage";
   if (edible) {
     let food: Food | undefined, ready = now + BALE_RESPAWN_MS, aftermath = false;
     if (kind === "forage" && typeof item === "string" && item.startsWith("storm-")) {
-      const { e, scale } = weatherOf(room, now);
+      const { e, scale } = checked.weather;
       if (e?.stage !== "aftermath" || item !== "storm-" + e.biome) throw new Refusal(409, "nothing growing here yet");
       food = { x: e.x, z: e.z, id: `storm:${e.slot}` }; ready = e.start + 420000 / scale; aftermath = true; pts = 12;
     } else if (kind === "forage") {
@@ -539,7 +550,7 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   if (kind === "brush" && Math.hypot(cow.x - BRUSH.x, cow.z - BRUSH.z) > BRUSH_RANGE)
     throw new Refusal(409, "too far from the brush");
   if (kind === "herd") {
-    const herd = cowsOnline(room, now);
+    const herd = checked.online;
     if (herd.length < 2) throw new Refusal(409, "no herd online");
     if (herd.some((c) => Math.hypot(c.x - BRUSH.x, c.z - BRUSH.z) > HERD_RANGE))
       throw new Refusal(409, "not everyone is at the brush");
@@ -547,19 +558,19 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   let calf: ReturnType<typeof calve> = null;
   if (kind === "herd") calf = calve(room, cow, now);
   if (kind === "moo") {
-    d.prepare("delete from moos where at < ?").run(now - 60_000);
-    d.prepare("insert into moos values (?, ?, ?)").run(room, name, now);
+    stmt(d, "delete from moos where at < ?").run(now - 60_000);
+    stmt(d, "insert into moos values (?, ?, ?)").run(room, name, now);
     const k = chorusSize(room, now);
     pts = k >= 2 ? pts * k : 0;
   }
 
-  d.prepare("insert into cooldowns values (?, ?, ?, ?) on conflict do update set at = excluded.at").run(
+  stmt(d, "insert into cooldowns values (?, ?, ?, ?) on conflict do update set at = excluded.at").run(
     room,
     name,
     kind,
     now,
   );
-  if (kind === "brush") d.prepare(`insert into coats values (?, ?, ?) on conflict do update set brushed_until = excluded.brushed_until, brushed_at = excluded.brushed_at`)
+  if (kind === "brush") stmt(d, `insert into coats values (?, ?, ?) on conflict do update set brushed_until = excluded.brushed_until, brushed_at = excluded.brushed_at`)
     .run(name, now + BRUSHED_MS, now);
   let interest = 0;
   if (edible) {
@@ -572,7 +583,7 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
       if (checked.s.pendingDeathDay === day) countVisit('retry');
       delete checked.s.pendingDeathDay;
       // A cow can return after a day when she joined but never ate.
-      const previous = checked.s.lastBiteDay ?? utcDay(Number(d.prepare(
+      const previous = checked.s.lastBiteDay ?? utcDay(Number(stmt(d,
         'select min(created_at) as first from sessions where room=? and name=?',
       ).get(room, name)!.first));
       if (day > previous) countVisit('retention');
@@ -582,17 +593,17 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
     interest = accrueBarn(checked.s, now, checked.sofr);
     storeGrazing(d, cow, checked.s);
   }
-  d.prepare(
+  stmt(d,
     "insert into scores values (?, ?, ?) on conflict do update set pts = pts + excluded.pts",
   ).run(room, name, pts + interest);
-  return { ...view(checked), awarded: pts, ...foodOf(now, room, cow), now, coats: coatsOnline(room, now), ...(calf ? { calf } : {}) };
+  const unchanged = !edible && kind !== "repair" ? checked.changes : undefined;
+  return { ...view(checked), awarded: pts, ...foodOf(now, room, cow, checked.weather, unchanged), now, coats: coatsOnline(room, now), ...(calf ? { calf } : {}) };
 }
 
 export function board(roomIn: unknown, sessionId?: unknown) {
   if (sessionId) cowOf(sessionId);
   const room = cleanRoom(roomIn);
-  const rows = db()
-    .prepare("select name, pts from scores where room = ? order by pts desc, name limit ?")
+  const rows = stmt(db(), "select name, pts from scores where room = ? order by pts desc, name limit ?")
     .all(room, BOARD_SIZE) as { name: string; pts: number }[];
   return { room, live: liveCows(room), board: rows.map((r) => ({ name: r.name, pts: r.pts })) };
 }
@@ -635,21 +646,21 @@ function clearSegment(world: ReturnType<typeof bisonWorld>, s: Seg): boolean {
   }
   return !s.charge || clearSegment(world, s.charge);
 }
-function bisonOf(room: string, now: number): Seg {
+function bisonOf(room: string, now: number, online: { name: string; x: number; z: number }[]): Seg {
   const world = bisonWorld(room, now);
   const d = db();
-  const row = d.prepare("select seg from bison where room = ?").get(room) as { seg: string } | undefined;
+  const row = stmt(d, "select seg from bison where room = ?").get(room) as { seg: string } | undefined;
   const land = worldFor(room), stored = row ? (JSON.parse(row.seg) as Seg) : null;
   const invalid = stored && checkedObstacles.get(land) !== world.obstacles && !clearSegment(world, stored);
   const before = !stored || invalid ? spawnBison(world, now) : stored;
   checkedObstacles.set(land, world.obstacles);
-  const seg = stepBison(world, before, now, cowsOnline(room, now));
+  const seg = stepBison(world, before, now, online);
   if (invalid && stored) {
     const canceled = stored.charge ?? (stored.mode === 'charge' ? stored : null);
-    if (canceled) d.prepare('delete from bison_charges where room=? and t0=?').run(room, canceled.t0);
+    if (canceled) stmt(d, 'delete from bison_charges where room=? and t0=?').run(room, canceled.t0);
   }
   if (seg !== before && seg.mode === 'snort' && seg.charge) rememberCharge(d, room, seg.charge);
-  if (!stored || seg !== stored) d.prepare("insert into bison values (?, ?) on conflict do update set seg = excluded.seg").run(room, JSON.stringify(seg));
+  if (!stored || seg !== stored) stmt(d, "insert into bison values (?, ?) on conflict do update set seg = excluded.seg").run(room, JSON.stringify(seg));
   return seg;
 }
 
@@ -657,7 +668,7 @@ function bisonOf(room: string, now: number): Seg {
 // the cow that called the herd is the dam. every dam here is leased, so the calf goes to the lessor.
 function calve(room: string, dam: Cow, now: number) {
   const d = db();
-  const last = d.prepare("select max(n) as n, max(born) as born from calves where room = ?").get(room) as {
+  const last = stmt(d, "select max(n) as n, max(born) as born from calves where room = ?").get(room) as {
     n: number | null;
     born: number | null;
   };
@@ -666,18 +677,17 @@ function calve(room: string, dam: Cow, now: number) {
   const a = Math.random() * Math.PI * 2;
   const x = BRUSH.x + Math.cos(a) * 4;
   const z = BRUSH.z + Math.abs(Math.sin(a)) * 4 + 1;
-  d.prepare("insert into calves values (?, ?, ?, ?, ?, ?)").run(room, n, dam.name, x, z, now);
+  stmt(d, "insert into calves values (?, ?, ?, ?, ?, ?)").run(room, n, dam.name, x, z, now);
   return { name: "CALF" + n, dam: dam.name, x, z, born: now, mom: { x: dam.x, z: dam.z } };
 }
 
 // each calf comes with where the farm last saw her dam (null when she's offline); pages work out the rest with calfAt
-function calvesOf(room: string) {
-  const rows = db()
-    .prepare("select n, dam, x, z, born from calves where room = ? order by n desc limit ?")
+function calvesOf(room: string, now: number, online?: { name: string; x: number; z: number }[]) {
+  const rows = stmt(db(), "select n, dam, x, z, born from calves where room = ? order by n desc limit ?")
     .all(room, CALVES_SHOWN) as { n: number; dam: string; x: number; z: number; born: number }[];
-  const online = rows.length ? cowsOnline(room, Date.now()) : [];
+  const list = rows.length ? (online ?? cowsOnline(room, now)) : [];
   return rows.map((c) => {
-    const mom = online.find((o) => o.name === c.dam);
+    const mom = list.find((o) => o.name === c.dam);
     return { name: "CALF" + c.n, dam: c.dam, x: c.x, z: c.z, born: c.born, mom: mom ? { x: mom.x, z: mom.z } : null };
   });
 }

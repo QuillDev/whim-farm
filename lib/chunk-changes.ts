@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { repairTarget } from '../public/chunk-changes.mjs';
+import { stmt } from './stmt.ts';
 
 type Spot = { x: number, z: number };
 type Patch = Spot & { id: string };
@@ -29,14 +30,14 @@ export function initChunkChanges(d: DatabaseSync) {
 
 function damageNear(d: DatabaseSync, room: string, x: number, z: number) {
   const reach = VIEW + FIRE_RADIUS;
-  const burns = d.prepare(`select id,x,z,radius from burns where room=? and x between ? and ? and z between ? and ?`)
+  const burns = stmt(d, `select id,x,z,radius from burns where room=? and x between ? and ? and z between ? and ?`)
     .all(room,x-reach,x+reach,z-reach,z+reach) as Burn[];
-  const bridges = d.prepare(`select id,cells from washouts where room=? and x1<=? and x2>=? and z1<=? and z2>=?`)
+  const bridges = stmt(d, `select id,cells from washouts where room=? and x1<=? and x2>=? and z1<=? and z2>=?`)
     .all(room,x+VIEW,x-VIEW,z+VIEW,z-VIEW).map(row => ({id: row.id, cells: JSON.parse(String(row.cells))}) as Bridge);
   return { burns, bridges };
 }
 export function localChanges(d: DatabaseSync, room: string, x: number, z: number, now: number) {
-  const harvests = d.prepare(`select id,x,z,ready_at as readyAt from harvests where room=? and ready_at>? and x between ? and ? and z between ? and ?`)
+  const harvests = stmt(d, `select id,x,z,ready_at as readyAt from harvests where room=? and ready_at>? and x between ? and ? and z between ? and ?`)
     .all(room,now,x-VIEW,x+VIEW,z-VIEW,z+VIEW) as (Patch & {readyAt: number})[];
   return { harvests, ...damageNear(d, room, x, z) };
 }
@@ -44,12 +45,12 @@ export function localChanges(d: DatabaseSync, room: string, x: number, z: number
 // One conditional write arbitrates the harvest even when two connections race.
 export function harvest(d: DatabaseSync, room: string, p: Patch, now: number, readyAt: number, aftermath = false) {
   if (readyAt <= now) return false;
-  const result = d.prepare(`insert into harvests(room,id,x,z,ready_at) select ?,?,?,?,?
+  const result = stmt(d, `insert into harvests(room,id,x,z,ready_at) select ?,?,?,?,?
     where ? or not exists (select 1 from burns where room=? and x between ? and ? and z between ? and ?
       and (x-?)*(x-?)+(z-?)*(z-?)<=radius*radius)
     on conflict(room,id) do update set ready_at=excluded.ready_at, x=excluded.x,z=excluded.z where harvests.ready_at<=?`)
     .run(room,p.id,p.x,p.z,readyAt,Number(aftermath),room,p.x-FIRE_RADIUS,p.x+FIRE_RADIUS,p.z-FIRE_RADIUS,p.z+FIRE_RADIUS,p.x,p.x,p.z,p.z,now);
-  if (result.changes) d.prepare('delete from harvests where room=? and ready_at<=?').run(room, now);
+  if (result.changes) stmt(d, 'delete from harvests where room=? and ready_at<=?').run(room, now);
   return !!result.changes;
 }
 
@@ -63,14 +64,14 @@ export function applyStormDamage(d: DatabaseSync, room: string, world: Pick<Worl
   try {
     // The anchor owner settles pending slots in order. A repaired or skipped
     // event must not deal damage again even after a restart.
-    const fresh = d.prepare(`insert into damage_clock values(?,?) on conflict(room) do update set slot=excluded.slot where slot<excluded.slot`).run(room, slot).changes;
+    const fresh = stmt(d, `insert into damage_clock values(?,?) on conflict(room) do update set slot=excluded.slot where slot<excluded.slot`).run(room, slot).changes;
     if (fresh && kind === 'wildfire') {
-      d.prepare('insert or ignore into burns values(?,?,?,?,?)').run(room,`burn:${world.cellOf(x,z)}`,x,z,FIRE_RADIUS);
+      stmt(d, 'insert or ignore into burns values(?,?,?,?,?)').run(room,`burn:${world.cellOf(x,z)}`,x,z,FIRE_RADIUS);
     } else if (fresh) {
       const points = cells.map(k => world.centre(k)), xs = points.map(p => p.x), zs = points.map(p => p.z);
       const x1=Math.min(...xs), x2=Math.max(...xs), z1=Math.min(...zs), z2=Math.max(...zs);
       // One local loop may lose a crossing, never a second crossing nearby.
-      d.prepare(`insert into washouts select ?,?,?,?,?,?,? where not exists
+      stmt(d, `insert into washouts select ?,?,?,?,?,?,? where not exists
         (select 1 from washouts where room=? and x1<=? and x2>=? and z1<=? and z2>=?)`)
         .run(room,`bridge:${cells[0]}`,JSON.stringify(cells),x1,x2,z1,z2,room,x2+FLOOD_SPACING,x1-FLOOD_SPACING,z2+FLOOD_SPACING,z1-FLOOD_SPACING);
     }
@@ -84,5 +85,5 @@ export function repairChange(d: DatabaseSync, room: string, world: World, cow: S
   const changes = damageNear(d,room,cow.x,cow.z);
   if (!id || repairTarget(world,changes,cow,extras,id) !== id) return false;
   const table = id.startsWith('bridge:') ? 'washouts' : 'burns';
-  return !!d.prepare(`delete from ${table} where room=? and id=?`).run(room,id).changes;
+  return !!stmt(d, `delete from ${table} where room=? and id=?`).run(room,id).changes;
 }
