@@ -183,8 +183,9 @@ const ATLAS_DIM = ATLAS_SIDE * SLOT_SIZE;
 // border is a soft 8 m band that follows the land instead of a 2 m cell staircase.
 const TENT = [1, 2, 3, 2, 1];
 const mixed = [0, 0, 0];
+let plantShare = 0; // share of the blended cells that are plant cover, for burn scars
 function biomePaint(nb, cx, cz, gx, gz) {
-  let r = 0, g = 0, b = 0, w = 0;
+  let r = 0, g = 0, b = 0, w = 0, plants = 0;
   for (let dz = -2; dz <= 2; dz++) {
     const z = gz + dz, ncz = Math.floor(z / N), row = (ncz - cz + 1) * 3;
     for (let dx = -2; dx <= 2; dx++) {
@@ -194,8 +195,10 @@ function biomePaint(nb, cx, cz, gx, gz) {
       if (c.ch[i] < 0) continue;
       const k = TENT[dz + 2] * TENT[dx + 2], p = GROUND_BY_BIOME[c.biome[i]];
       r += p[0] * k; g += p[1] * k; b += p[2] * k; w += k;
+      if (c.biome[i] <= 3) plants += k;
     }
   }
+  plantShare = w ? plants / w : 0;
   if (!w) return RIVERBED;
   mixed[0] = r / w; mixed[1] = g / w; mixed[2] = b / w;
   return mixed;
@@ -238,12 +241,12 @@ function fillChunkSlot(ch, nb, changes, closed, cDst, dstRowStride, sx, sy) {
       }
       let [r, g, b] = paint;
       // Fire chars plant cover only. Bare salt, snow, sand and water keep their paint,
-      // so a scar stops at the woods edge instead of smearing across the next biome.
-      if (bIdx <= 3 && !isPool && e >= 0) for (const bn of burns) {
+      // so a scar fades out with the woods edge instead of smearing across the next biome.
+      if (plantShare > 0 && !isPool && e >= 0) for (const bn of burns) {
         const d = Math.hypot(wx - bn.x, wz - bn.z);
         if (d < bn.radius) {
-          const a = d < bn.radius - 4 ? 0.62 : 0.62 * (bn.radius - d) / 4;
-          r = r * (1 - a) + 66 * a; g = g * (1 - a) + 58 * a; b = b * (1 - a) + 50 * a;
+          const a = plantShare * (d < bn.radius - 4 ? 0.78 : 0.78 * (bn.radius - d) / 4);
+          r = r * (1 - a) + 34 * a; g = g * (1 - a) + 28 * a; b = b * (1 - a) + 24 * a;
         }
       }
       const p = (dstRow + px) * 4;
