@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { combineParts } from '../biomes.mjs';
 import { lambertMaterial } from '../gpu.mjs';
 import { FENCE } from '../world.mjs';
+import { buildRig, cowLayout, cuteCowMaterial, firstGeometry, newAnim, rigOf, tickCow } from './cow-skins.mjs';
 import { createLabelTexture } from './labels.mjs';
 
 export const BISON_R = 1.6;
@@ -37,87 +38,108 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     ownedGeometries.push(geo);
   }
 
-  function makeCow(name) {
+  const oldLayout = cowLayout(art?.models?.cow);
+  const cuteLayout = cowLayout(art?.models?.cuteCow);
+  const oldFarGeo = firstGeometry(art?.models?.oldCowFar);
+  const cuteFarGeo = firstGeometry(art?.models?.cuteCowFar);
+  const cuteMat = cuteLayout ? cuteCowMaterial() : null;
+
+  function farMesh(geometry, material) {
+    if (!geometry) return null;
+    const m = new THREE.Mesh(geometry, material);
+    m.visible = false;
+    return m;
+  }
+
+  // The plain coat as before: the sculpted cow, or blocks when the GLB didn't load.
+  function oldSkin(ownedGeometries) {
+    if (oldLayout) {
+      const s = buildRig(oldLayout, l => new THREE.Mesh(l.geometry, cowPaint), { cute: false });
+      s.far = farMesh(oldFarGeo, cowPaint);
+      return s;
+    }
     const cow = new THREE.Group();
-    const ownedGeometries = [];
     let head;
     let tail;
-
-    if (art?.models?.cow) {
-      const parts = {};
-      art.models.cow.traverse(o => {
-        if (!o.isMesh) return;
-        const m = new THREE.Mesh(o.geometry, cowPaint);
-        m.position.copy(o.position);
-        m.rotation.copy(o.rotation);
-        m.scale.copy(o.scale);
-        m.name = o.name;
-        parts[o.name] = m;
-        cow.add(m);
-      });
-      head = parts.head || new THREE.Group();
-      tail = parts.tail || new THREE.Group();
-    } else {
-      const body = makeBox(1.1, 1.0, 2.2, white);
-      body.position.y = 1.15;
-      cow.add(body);
-      for (let i = 0; i < 4; i++) {
-        const spot = makeBox(1.14, 0.35 + Math.random() * 0.3, 0.4 + Math.random() * 0.4, black);
-        spot.position.set(0, 1.1 + (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 1.6);
-        cow.add(spot);
-      }
-      for (const [x, z] of [
-        [-0.38, 0.8],
-        [0.38, 0.8],
-        [-0.38, -0.8],
-        [0.38, -0.8],
-      ]) {
-        const leg = makeBox(0.25, 0.75, 0.25, white);
-        leg.position.set(x, 0.38, z);
-        cow.add(leg);
-        const hoof = makeBox(0.27, 0.15, 0.27, black);
-        hoof.position.set(x, 0.07, z);
-        cow.add(hoof);
-      }
-      const udder = makeBox(0.45, 0.2, 0.4, pink);
-      udder.position.set(0, 0.6, -0.5);
-      cow.add(udder);
-
-      head = new THREE.Group();
-      head.position.set(0, 1.55, 1.25);
-      cow.add(head);
-      head.add(makeBox(0.7, 0.65, 0.7, white));
-      const snout = makeBox(0.6, 0.35, 0.25, pink);
-      snout.position.set(0, -0.15, 0.42);
-      head.add(snout);
-      for (const s of [-1, 1]) {
-        const eye = makeBox(0.08, 0.1, 0.02, black);
-        eye.position.set(s * 0.2, 0.1, 0.36);
-        head.add(eye);
-        const ear = makeBox(0.3, 0.12, 0.15, white);
-        ear.position.set(s * 0.48, 0.15, 0);
-        head.add(ear);
-        const hr = makeBox(0.1, 0.25, 0.1, horn);
-        hr.position.set(s * 0.22, 0.42, -0.05);
-        head.add(hr);
-      }
-      const tag = makeBox(0.04, 0.16, 0.14, tagM);
-      tag.position.set(0.64, 0.08, 0);
-      head.add(tag);
-
-      tail = makeBox(0.08, 0.8, 0.08, white);
-      tail.position.set(0, 1.0, -1.12);
-      tail.rotation.x = 0.2;
-      ownedGeometries.push(tail.geometry);
-      cow.add(tail);
-
-      const tuft = makeBox(0.14, 0.2, 0.14, black);
-      tuft.position.set(0, 0.55, -1.2);
-      cow.add(tuft);
-
-      bakeBody(head, null, cowPaint, ownedGeometries);
-      bakeBody(cow, tail, cowPaint, ownedGeometries);
+    const body = makeBox(1.1, 1.0, 2.2, white);
+    body.position.y = 1.15;
+    cow.add(body);
+    for (let i = 0; i < 4; i++) {
+      const spot = makeBox(1.14, 0.35 + Math.random() * 0.3, 0.4 + Math.random() * 0.4, black);
+      spot.position.set(0, 1.1 + (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 1.6);
+      cow.add(spot);
     }
+    for (const [x, z] of [
+      [-0.38, 0.8],
+      [0.38, 0.8],
+      [-0.38, -0.8],
+      [0.38, -0.8],
+    ]) {
+      const leg = makeBox(0.25, 0.75, 0.25, white);
+      leg.position.set(x, 0.38, z);
+      cow.add(leg);
+      const hoof = makeBox(0.27, 0.15, 0.27, black);
+      hoof.position.set(x, 0.07, z);
+      cow.add(hoof);
+    }
+    const udder = makeBox(0.45, 0.2, 0.4, pink);
+    udder.position.set(0, 0.6, -0.5);
+    cow.add(udder);
+
+    head = new THREE.Group();
+    head.position.set(0, 1.55, 1.25);
+    cow.add(head);
+    head.add(makeBox(0.7, 0.65, 0.7, white));
+    const snout = makeBox(0.6, 0.35, 0.25, pink);
+    snout.position.set(0, -0.15, 0.42);
+    head.add(snout);
+    for (const s of [-1, 1]) {
+      const eye = makeBox(0.08, 0.1, 0.02, black);
+      eye.position.set(s * 0.2, 0.1, 0.36);
+      head.add(eye);
+      const ear = makeBox(0.3, 0.12, 0.15, white);
+      ear.position.set(s * 0.48, 0.15, 0);
+      head.add(ear);
+      const hr = makeBox(0.1, 0.25, 0.1, horn);
+      hr.position.set(s * 0.22, 0.42, -0.05);
+      head.add(hr);
+    }
+    const tag = makeBox(0.04, 0.16, 0.14, tagM);
+    tag.position.set(0.64, 0.08, 0);
+    head.add(tag);
+
+    tail = makeBox(0.08, 0.8, 0.08, white);
+    tail.position.set(0, 1.0, -1.12);
+    tail.rotation.x = 0.2;
+    ownedGeometries.push(tail.geometry);
+    cow.add(tail);
+
+    const tuft = makeBox(0.14, 0.2, 0.14, black);
+    tuft.position.set(0, 0.55, -1.2);
+    cow.add(tuft);
+
+    bakeBody(head, null, cowPaint, ownedGeometries);
+    bakeBody(cow, tail, cowPaint, ownedGeometries);
+    return rigOf(cow, { head, tail });
+  }
+
+  // Calves are always cute; other cows wear the plain coat until setCowCoat brushes them.
+  // u.head and u.tail are handles: callers set u.head.position.y and u.tail.rotation.z as before,
+  // and tickCow poses whichever coat shows from them.
+  function makeCow(name, { cute = false, calf = false } = {}) {
+    const cow = new THREE.Group();
+    const ownedGeometries = [];
+    const plain = oldSkin(ownedGeometries);
+    const fluffy = cuteLayout ? buildRig(cuteLayout, l => new THREE.Mesh(l.geometry, cuteMat), { calf }) : null;
+    if (fluffy) fluffy.far = farMesh(cuteFarGeo, cuteMat);
+    for (const s of [plain, fluffy]) {
+      if (!s) continue;
+      cow.add(s.rig);
+      if (s.far) cow.add(s.far);
+    }
+    const head = new THREE.Object3D();
+    head.position.y = 1.55;
+    const tail = new THREE.Object3D();
 
     const nameTex = createLabelTexture(name);
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTex, depthWrite: false }));
@@ -125,110 +147,132 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     sprite.position.y = 2.55;
     cow.add(sprite);
 
-    cow.userData = { head, tail, sprite, name, nameTex, ownedGeometries };
+    cow.userData = { head, tail, sprite, name, nameTex, ownedGeometries, anim: newAnim(), skins: { plain, fluffy }, skin: null, cute: false };
+    setCowCoat(cow, cute || calf);
+    cow.userData.cuteLocked = cow.userData.cute;
     return cow;
   }
 
-  // Batched instanced NPC pasture herd (cow2 .. cow6)
+  // Show the brushed (cute) or plain coat by visibility only; cows made cute stay cute.
+  function setCowCoat(cow, brushed) {
+    const u = cow.userData;
+    if (!u.skins || u.cuteLocked) return;
+    const want = brushed && u.skins.fluffy ? u.skins.fluffy : u.skins.plain;
+    if (u.skin === want) return;
+    for (const s of [u.skins.plain, u.skins.fluffy]) {
+      if (!s) continue;
+      s.rig.visible = s === want;
+      if (s.far) s.far.visible = false;
+    }
+    u.skin = want;
+    u.cute = want === u.skins.fluffy;
+    u.anim.far = false;
+  }
+
+  // Batched instanced NPC pasture herd (cow2 .. cow6), always in the cute coat as a preview of a brushed cow.
+  // One instanced batch per near part plus one for the one-mesh far cow; each cow fills one or the other.
   const herd = [];
-  const herdInsts = [];
+  const herdNear = [];
+  let herdFar = null;
   const herdMatrix = new THREE.Matrix4();
+  const herdLayout = cuteLayout || oldLayout;
+  const herdMat = cuteLayout ? cuteMat : cowPaint;
+  const herdFarGeo = cuteLayout ? cuteFarGeo : oldFarGeo;
 
-  if (art?.models?.cow) {
-    const partMeta = [];
-    art.models.cow.traverse(o => {
-      if (!o.isMesh) return;
-      const inst = new THREE.InstancedMesh(o.geometry, cowPaint, 5);
-      inst.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), FENCE * 1.5);
-      inst.matrixAutoUpdate = false;
-      inst.updateMatrix();
-      pastureGroup.add(inst);
-      herdInsts.push(inst);
-      partMeta.push({
-        name: o.name,
-        position: o.position.clone(),
-        rotation: o.rotation.clone(),
-        scale: o.scale.clone(),
-      });
+  function herdBatch(geometry) {
+    const inst = new THREE.InstancedMesh(geometry, herdMat, 5);
+    inst.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), FENCE * 1.5);
+    inst.matrixAutoUpdate = false;
+    inst.updateMatrix();
+    inst.count = 0;
+    pastureGroup.add(inst);
+    return inst;
+  }
+
+  function placeHerdCow(c) {
+    do {
+      c.position.set((Math.random() * 2 - 1) * 30, 0, (Math.random() * 2 - 1) * 20 + 8);
+    } while (!world.free(c.position.x, c.position.z, 1.2));
+    c.rotation.y = Math.random() * Math.PI * 2;
+    Object.assign(c.userData, {
+      target: null,
+      wait: Math.random() * 3,
+      speed: 1 + Math.random() * 0.6,
+      mooTex: null,
+      mooT: 0,
+      phase: Math.random() * 6,
     });
+    herd.push(c);
+    pastureGroup.add(c);
+  }
 
+  if (herdLayout) {
+    for (const l of herdLayout) herdNear.push(herdBatch(l.geometry));
+    if (herdFarGeo) herdFar = herdBatch(herdFarGeo);
     for (let i = 2; i <= 6; i++) {
       const c = new THREE.Group();
-      const parts = {};
-      const partNodes = [];
-      for (const pm of partMeta) {
-        const node = new THREE.Object3D();
-        node.position.copy(pm.position);
-        node.rotation.copy(pm.rotation);
-        node.scale.copy(pm.scale);
-        node.name = pm.name;
-        parts[pm.name] = node;
-        partNodes.push(node);
-        c.add(node);
-      }
+      const skin = buildRig(herdLayout, () => new THREE.Object3D(), { cute: !!cuteLayout });
+      c.add(skin.rig);
       const name = 'cow' + i;
       const nameTex = createLabelTexture(name);
-      const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({ map: nameTex, depthWrite: false }),
-      );
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTex, depthWrite: false }));
       sprite.scale.set(1.4, 0.5, 1);
       sprite.position.y = 2.55;
       c.add(sprite);
+      const head = new THREE.Object3D();
+      head.position.y = 1.55;
       c.userData = {
-        head: parts.head || new THREE.Object3D(),
-        tail: parts.tail || new THREE.Object3D(),
+        head,
+        tail: new THREE.Object3D(),
         sprite,
         name,
         nameTex,
-        partNodes,
-        target: null,
-        wait: Math.random() * 3,
-        speed: 1 + Math.random() * 0.6,
-        mooTex: null,
-        mooT: 0,
-        phase: Math.random() * 6,
+        skin,
+        anim: newAnim(),
+        instanced: !!herdFar,
+        cute: !!cuteLayout,
       };
-      do {
-        c.position.set((Math.random() * 2 - 1) * 30, 0, (Math.random() * 2 - 1) * 20 + 8);
-      } while (!world.free(c.position.x, c.position.z, 1.2));
-      c.rotation.y = Math.random() * Math.PI * 2;
-      herd.push(c);
-      pastureGroup.add(c);
+      placeHerdCow(c);
     }
   } else {
-    for (let i = 2; i <= 6; i++) {
-      const c = makeCow('cow' + i);
-      do {
-        c.position.set((Math.random() * 2 - 1) * 30, 0, (Math.random() * 2 - 1) * 20 + 8);
-      } while (!world.free(c.position.x, c.position.z, 1.2));
-      c.rotation.y = Math.random() * Math.PI * 2;
-      Object.assign(c.userData, {
-        target: null,
-        wait: Math.random() * 3,
-        speed: 1 + Math.random() * 0.6,
-        mooTex: null,
-        mooT: 0,
-        phase: Math.random() * 6,
-      });
-      herd.push(c);
-      pastureGroup.add(c);
-    }
+    for (let i = 2; i <= 6; i++) placeHerdCow(makeCow('cow' + i, { cute: true }));
   }
 
+  const partMatrix = new THREE.Matrix4();
   function syncHerdInstances() {
-    if (!herdInsts.length) return;
+    if (!herdNear.length) {
+      for (const c of herd) tickCow(c);
+      return;
+    }
+    let near = 0;
+    let far = 0;
     for (let i = 0; i < herd.length; i++) {
       const c = herd[i];
       c.updateMatrix();
-      const nodes = c.userData.partNodes;
-      for (let p = 0; p < herdInsts.length; p++) {
-        nodes[p].updateMatrix();
-        herdMatrix.multiplyMatrices(c.matrix, nodes[p].matrix);
-        herdInsts[p].setMatrixAt(i, herdMatrix);
+      const { rig, parts, nodes } = c.userData.skin;
+      if (!tickCow(c) && herdFar) {
+        herdFar.setMatrixAt(far++, c.matrix);
+        continue;
       }
+      rig.updateMatrix();
+      herdMatrix.multiplyMatrices(c.matrix, rig.matrix);
+      nodes.head?.updateMatrix();
+      for (let p = 0; p < parts.length; p++) {
+        const n = parts[p];
+        n.updateMatrix();
+        if (n.userData.onHead) partMatrix.multiplyMatrices(herdMatrix, nodes.head.matrix).multiply(n.matrix);
+        else partMatrix.multiplyMatrices(herdMatrix, n.matrix);
+        herdNear[p].setMatrixAt(near, partMatrix);
+      }
+      near++;
     }
-    for (let p = 0; p < herdInsts.length; p++) {
-      herdInsts[p].instanceMatrix.needsUpdate = true;
+    for (const inst of herdNear) {
+      inst.count = near;
+      inst.instanceMatrix.needsUpdate = true;
+    }
+    if (herdFar) {
+      herdFar.count = far;
+      herdFar.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -409,6 +453,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
 
   return {
     makeCow,
+    setCowCoat,
     herd,
     syncHerdInstances,
     bison,
