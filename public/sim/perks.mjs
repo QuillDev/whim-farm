@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { lambertMaterial } from '../gpu.mjs';
 import { playBell, playSniff } from './audio.mjs';
 import { createB2Cues } from './perks-b2.mjs';
+import { createB4Cues } from './perks-b4.mjs';
 
 // Page-side cues for buffs the server already priced: the sniffing snout, the barn owl,
 // the cowbell and recipe toasts. Nothing here changes points.
@@ -36,7 +37,7 @@ function buildOwl() {
   return owl;
 }
 
-export function createPerkCues({ scene, camera, snout, toast }) {
+export function createPerkCues({ scene, camera, snout, toast, world }) {
   let run = null;
   let gates = null;
   let mixes = null;
@@ -54,9 +55,11 @@ export function createPerkCues({ scene, camera, snout, toast }) {
   const scratch = new THREE.Vector3();
   let flying = false;
   const b2 = createB2Cues({ scene, camera, toast });
+  const b4 = createB4Cues({ scene, toast, world });
 
   return {
     b2,
+    b4,
     // Where the snout points, for tests; null when the nose has nothing to say.
     sniff: null,
     get owl() {
@@ -65,6 +68,7 @@ export function createPerkCues({ scene, camera, snout, toast }) {
     update(grazing) {
       run = grazing ?? null;
       b2.update(run);
+      b4.update(run);
       if (!run) {
         gates = mixes = null;
         owlKey = '';
@@ -92,6 +96,7 @@ export function createPerkCues({ scene, camera, snout, toast }) {
     },
     tick({ player, forage, now, t }) {
       b2.tick({ player, now });
+      b4.tick({ player, now, t });
       // Barn owl: ride on her back until a fresh call, circle the patch, land when she arrives.
       if (owl.visible) {
         const wings = owl.userData.wings;
@@ -119,7 +124,7 @@ export function createPerkCues({ scene, camera, snout, toast }) {
       if (run?.buffs.nose && now - stillSince > SNIFF_STILL_MS) {
         let best = Infinity;
         for (const [zone, patch] of forage) {
-          if (!patch.visible || patch.userData.eaten || run.ate.includes(zone)) continue;
+          if (!patch.visible || patch.userData.eaten || zone.startsWith('wagon:') || run.ate.includes(zone)) continue;
           const d = Math.hypot(patch.position.x - player.pos.x, patch.position.z - player.pos.z);
           if (d < best) {
             best = d;

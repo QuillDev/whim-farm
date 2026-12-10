@@ -37,7 +37,9 @@ export function snapshot(s: State) {
       hitsTaken: r.hitsTaken, tasted: r.tasted?.length ?? 0, ate: r.ate ?? [], recipe: r.recipe ?? [], mixes: r.mixes ?? 0,
       owl: r.owl ?? null, gate: !!r.gate, gates: r.gates ?? 0,
       ...batch2(r),
-      offer: r.xp >= need(r.level) ? offers(r.seed, r.level, r.buffs) : [] } };
+      salted: !!r.salted, cellar: r.cellar ?? null, toll: r.toll ? { x: r.toll.x, z: r.toll.z } : null, tolls: r.tolls ?? 0,
+      straw: !!r.straw, leaves: r.leaves ?? 0, wagons: r.wagons ?? 0,
+      offer: r.xp >= need(r.level) ? offers(r.seed, r.level, r.buffs, r.rerolls) : [] } };
 }
 export function rememberCharge(db: DatabaseSync, room: string, charge: Seg) {
   stmt(db, 'delete from bison_charges where room=? and t0<?').run(room, charge.t0 - 60_000);

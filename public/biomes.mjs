@@ -16,7 +16,7 @@ const styles = {
   coast:  { food: '#84ad3c' },
   find:   { food: '#6b472d' },
 };
-export const foodColor = zone => zone.startsWith('storm-') ? '#ffe270' : styles[zone].food;
+export const foodColor = zone => zone.startsWith('storm-') ? '#ffe270' : zone.startsWith('wagon:') ? '#e3c15a' : styles[zone].food;
 
 // Steller's sea cow (described 1741, gone by 1768) swims a slow ring in her kelp pool
 export function seaCowAt(t, world) {
@@ -1088,7 +1088,12 @@ let sharedFlowerGeo, sharedFlowerMat;
 export function createForage(spot, label, art) {
   const group = new THREE.Group(), tint = foodColor(spot.zone);
   const fMod = art?.models?.forage;
-  if (fMod) {
+  if (spot.zone.startsWith('wagon:')) {
+    // Chuck wagon: a little round bale.
+    const bale = mesh(new THREE.CylinderGeometry(.42, .42, .6, 12), tint, 0, .42, 0);
+    bale.rotation.z = Math.PI / 2;
+    group.add(bale);
+  } else if (fMod) {
     const part = (name, color) => {
       const src = fMod.getObjectByName(name);
       if (!src?.geometry) return null;

@@ -44,15 +44,31 @@ export function grazingUI(send, notify) {
   bank.hidden = true;
   bank.innerHTML = 'unload at the barn <kbd>B</kbd>';
 
+  // Storm cellar: the one-use drop box, usable only beside it (the server checks the distance).
+  const cellar = document.createElement('button');
+  cellar.id = 'graze-cellar';
+  cellar.className = 'slab';
+  cellar.hidden = true;
+  cellar.textContent = 'send half your cargo home';
+
+  // Four-leaf engine: three leaves buy a fresh hand of cards.
+  const reroll = document.createElement('button');
+  reroll.id = 'graze-reroll';
+  reroll.className = 'slab';
+  reroll.hidden = true;
+  reroll.textContent = 'spend 3 clover leaves: new cards';
+  picker.append(reroll);
+
 
   const death = document.createElement('div');
   death.id = 'graze-death';
   death.hidden = true;
   death.setAttribute('role', 'status');
 
-  document.body.append(strip, picker, bank, death);
+  document.body.append(strip, picker, bank, cellar, death);
 
   let awayFromDoor = true;
+  let at = null;
   let run = null;
   let healthBefore = null;
   let tastedBefore = 0;
@@ -72,6 +88,13 @@ export function grazingUI(send, notify) {
       busy = false;
     }
   }
+
+  cellar.onclick = () => {
+    if (!cellar.hidden) act({ action: 'cellar' });
+  };
+  reroll.onclick = () => {
+    if (run && !reroll.hidden) act({ action: 'reroll', level: run.level });
+  };
 
   bank.onclick = () => {
     if (!bank.hidden) act({ action: 'bank' });
@@ -124,6 +147,7 @@ export function grazingUI(send, notify) {
       buffs.replaceChildren(...icons);
       if (!run) bank.hidden = true;
 
+      reroll.hidden = !(run?.buffs.leaf && run.leaves >= 3);
       const offer = run?.offer?.length ? `${run.level}:${run.offer.join(',')}` : '';
       if (offer !== lastOffer) {
         lastOffer = offer;
@@ -175,10 +199,14 @@ export function grazingUI(send, notify) {
       } else if (d.reason === 'bank') {
         notify('unloaded. eat to start again.');
       }
+      // A reply can open or close the drop box while she stands still; recheck the buttons now.
+      if (at) this.position(at.x, at.z);
     },
     position(x, z) {
+      at = { x, z };
       awayFromDoor = Math.hypot(x - BARN.x, z - BARN.z - BARN.d / 2) > 4;
       bank.hidden = !run || picker.open || !death.hidden || awayFromDoor;
+      cellar.hidden = !run?.cellar || picker.open || !death.hidden || Math.hypot(x - run.cellar.x, z - run.cellar.z) > 3.5;
     },
   };
 }

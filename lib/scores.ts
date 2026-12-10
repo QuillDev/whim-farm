@@ -4,8 +4,8 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { stmt } from "./stmt.ts";
 import { grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing, utcDay } from './grazing-store.ts';
-import { bonus, pick, rangeBonus } from './grazing.mjs';
 import { craveFrom, ringDinner, stride } from './grazing-b2.mjs';
+import { bonus, pick, rangeBonus, reroll, TOLL_AWAY, TOLL_BACK, TOLL_BANK, TOLL_MIN } from './grazing.mjs';
 import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
 import { initChunkChanges, localChanges, harvest, applyStormDamage, repairChange } from "./chunk-changes.ts";
@@ -128,6 +128,8 @@ function db(): DatabaseSync {
     create table if not exists moos (room text not null, name text not null, at integer not null);
     create index if not exists moos_room_at on moos (room, at);
     create table if not exists bison (room text primary key, seg text not null);
+    create table if not exists wagon_bales (room text not null, id text not null, x real not null, z real not null,
+      pts integer not null, expires integer not null, primary key(room,id));
     create table if not exists calves (
       room text not null, n integer not null, dam text not null, x real not null, z real not null, born integer not null,
       primary key (room, n));
@@ -230,8 +232,17 @@ function foodOf(now: number, room: string, position: Spot, weather?: Weather, pr
     changes, stormScale: scale, stormAnchor: anchor, storm: e ? { slot: e.slot, kind: e.kind, stage: e.stage, x: e.x, z: e.z } : null,
     reward: reward ? { x: e.x, z: e.z, zone: "storm-" + e.biome, name: e.food, pts: 12, in: 0 } : null,
     bales: hayOf(w).map(spot),
-    forage: patchesAt(w, position.x, position.z).filter(p => !scorched(changes, p.x, p.z)).map(p => ({ ...PATCHES[p.i], ...spot(p) })),
+    forage: [...patchesAt(w, position.x, position.z).filter(p => !scorched(changes, p.x, p.z)).map(p => ({ ...PATCHES[p.i], ...spot(p) })),
+      ...wagonsNear(room, position, now)],
   };
+}
+
+// Chuck wagon bales: anyone nearby can eat one, once, until it goes stale.
+const WAGON_MS = 5 * 60_000, WAGON_VIEW = 96;
+function wagonsNear(room: string, p: Spot, now: number) {
+  const rows = stmt(db(), `select id,x,z,pts from wagon_bales where room=? and expires>? and x between ? and ? and z between ? and ?`)
+    .all(room, now, p.x - WAGON_VIEW, p.x + WAGON_VIEW, p.z - WAGON_VIEW, p.z + WAGON_VIEW) as { id: string; x: number; z: number; pts: number }[];
+  return rows.map(r => ({ zone: `wagon:${r.id}`, name: 'wagon bale', pts: r.pts, x: r.x, z: r.z, in: 0 }));
 }
 
 const DOOR = { x: BARN.x, z: BARN.z + BARN.d / 2 + 2 };
@@ -413,6 +424,18 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   }
   if (damage.home) { Object.assign(cow, DOOR, { at: now }); save(cow); }
   if (damage.kept) stmt(d, 'update scores set pts=pts+? where room=? and name=?').run(damage.kept, cow.room, cow.name);
+  // Bridge toll: once she has left the repaired bridge, coming back with a load banks part of it.
+  const toll = s.run?.toll;
+  if (toll && !damage.home) {
+    const far = Math.hypot(cow.x - toll.x, cow.z - toll.z);
+    if (far > TOLL_AWAY) toll.away = true;
+    else if (toll.away && far <= TOLL_BACK && s.run!.cargo >= TOLL_MIN) {
+      s.run!.cargo -= TOLL_BANK;
+      s.run!.tolls = (s.run!.tolls || 0) + 1;
+      s.run!.toll = null;
+      stmt(d, 'update scores set pts=pts+? where room=? and name=?').run(TOLL_BANK, cow.room, cow.name);
+    }
+  }
   s.rev++; storeGrazing(d, cow, s);
   const event = wrongLife ? { home: true, reason: 'death', cause: s.deathCause } : damage;
   const changes = damage.home ? undefined : walked.changes;
@@ -439,6 +462,13 @@ export function graze(sessionId: unknown, seq: unknown, x: unknown, z: unknown, 
     if (action === 'pick') {
       if (!pick(run, id, level)) throw new Refusal(409, 'not a current choice');
       if (id === 'picky') craveFrom(run, foodOf(checked.now, cow.room, cow, checked.weather).forage, Math.random);
+    } else if (action === 'reroll') {
+      if (!reroll(run, level)) throw new Refusal(409, 'no reroll');
+    } else if (action === 'cellar') {
+      if (!run.cellar || Math.hypot(run.cellar.x - cow.x, run.cellar.z - cow.z) > EAT_RANGE) throw new Refusal(409, 'no drop box here');
+      const sent = Math.floor(run.cargo / 2);
+      run.cargo -= sent; run.cellar = null; run.cellared = (run.cellared || 0) + sent;
+      stmt(db(), 'update scores set pts=pts+? where room=? and name=?').run(sent, cow.room, cow.name);
     } else if (action === 'bank') {
       if (!atDoor(cow)) throw new Refusal(409, 'return to the barn door');
       stmt(db(), 'update scores set pts=pts+? where room=? and name=?').run(bonus(run, true), cow.room, cow.name);
@@ -531,22 +561,33 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   if (kind === "repair") {
     const changes = checked.changes ?? localChanges(d, room, cow.x, cow.z, now);
     if (typeof item !== "string" || !repairChange(d, room, w, cow, item, activeBales(w, changes))) throw new Refusal(409, "no broken bridge in reach");
+    const run = checked.s.run;
+    if (run?.buffs.toll && item.startsWith('bridge:')) { run.toll = { x: cow.x, z: cow.z, away: false }; storeGrazing(d, cow, checked.s); }
   }
   const edible = kind === "hay" || kind === "forage";
-  let taste: string | undefined;
+  let taste: string | undefined, wagonBale = false;
   if (edible) {
     let food: Food | undefined, ready = now + BALE_RESPAWN_MS, aftermath = false;
     if (kind === "forage" && typeof item === "string" && item.startsWith("storm-")) {
       const { e, scale } = checked.weather;
       if (e?.stage !== "aftermath" || item !== "storm-" + e.biome) throw new Refusal(409, "nothing growing here yet");
       food = { x: e.x, z: e.z, id: `storm:${e.slot}` }; ready = e.start + 420000 / scale; aftermath = true; pts = 12; taste = 'storm';
+    } else if (kind === "forage" && typeof item === "string" && item.startsWith("wagon:")) {
+      const bale = stmt(d, 'select id,x,z,pts from wagon_bales where room=? and id=? and expires>?').get(room, item.slice(6), now) as
+        { id: string; x: number; z: number; pts: number } | undefined;
+      if (bale && Math.hypot(bale.x - cow.x, bale.z - cow.z) <= EAT_RANGE + rangeBonus(checked.s.run)) {
+        // One delete arbitrates two cows reaching the same wagon bale.
+        if (!stmt(d, 'delete from wagon_bales where room=? and id=?').run(room, bale.id).changes) throw new Refusal(409, "already picked or burned");
+        pts = bale.pts; wagonBale = true;
+        food = { x: bale.x, z: bale.z, id: `wagon:${bale.id}` };
+      }
     } else if (kind === "forage") {
       const p = patchesAt(w, cow.x, cow.z).find(p => PATCHES[p.i].zone === item);
       if (p) { food = p; pts = PATCHES[p.i].pts; taste = PATCHES[p.i].zone; }
     } else if (typeof item === "number" && Number.isInteger(item)) food = hayOf(w)[item];
     if (!food) throw new Refusal(409, "no food there");
     if (Math.hypot(food.x - cow.x, food.z - cow.z) > EAT_RANGE + rangeBonus(checked.s.run)) throw new Refusal(409, "too far from the food");
-    if (!harvest(d, room, food, now, ready, aftermath)) throw new Refusal(409, "already picked or burned");
+    if (!wagonBale && !harvest(d, room, food, now, ready, aftermath)) throw new Refusal(409, "already picked or burned");
   }
   if (kind === "brush" && Math.hypot(cow.x - BRUSH.x, cow.z - BRUSH.z) > BRUSH_RANGE)
     throw new Refusal(409, "too far from the brush");
@@ -591,10 +632,28 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
     }
     grazeOnFood(checked.s, pts, now, taste);
     const run = checked.s.run!;
+    if (taste === 'storm' && run.buffs.cellar) run.cellar = { x: cow.x, z: cow.z };
+    // Chuck wagon: every third different patch drops a little bale where she ate it.
+    if (run.buffs.wagon && kind === "forage" && !wagonBale && taste !== 'storm') {
+      const seen: string[] = run.patches ??= [];
+      const id = `${room}:${String(item)}:${Math.round(cow.x)}:${Math.round(cow.z)}`;
+      const patch = patchesAt(w, cow.x, cow.z).find(p => PATCHES[p.i].zone === item)?.id ?? id;
+      if (!seen.includes(patch)) {
+        seen.push(patch);
+        if (seen.length > 24) seen.shift();
+        run.patchCount = (run.patchCount || 0) + 1;
+        if (run.patchCount % 3 === 0) {
+          const bale = randomBytes(6).toString('hex');
+          stmt(d, 'delete from wagon_bales where expires<=?').run(now);
+          stmt(d, 'insert into wagon_bales values(?,?,?,?,?,?)').run(room, bale, cow.x, cow.z, Math.max(1, Math.floor(pts / 2)), now + WAGON_MS);
+          run.wagons = (run.wagons || 0) + 1;
+        }
+      }
+    }
     if (run.owlCall) {
       // The owl circles the nearest patch that is ripe right now; it stays with her if none is.
       const { forage } = foodOf(now, room, cow, checked.weather);
-      const ripe = forage.filter(f => !f.in).sort((a, b) => Math.hypot(a.x-cow.x, a.z-cow.z) - Math.hypot(b.x-cow.x, b.z-cow.z))[0];
+      const ripe = forage.filter(f => !f.in && !f.zone.startsWith('wagon:')).sort((a, b) => Math.hypot(a.x-cow.x, a.z-cow.z) - Math.hypot(b.x-cow.x, b.z-cow.z))[0];
       run.owl = ripe ? { x: ripe.x, z: ripe.z, zone: ripe.zone } : null;
       run.owlCall = false;
     }

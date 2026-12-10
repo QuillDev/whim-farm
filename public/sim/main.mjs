@@ -453,7 +453,7 @@ async function boot() {
   });
 
   const grazing = grazingUI(body => farm.report('graze', body), toast);
-  const perks = createPerkCues({ scene, camera, snout, toast });
+  const perks = createPerkCues({ scene, camera, snout, toast, world });
 
   // Moo chorus & cow reactions
   const chorus = [];

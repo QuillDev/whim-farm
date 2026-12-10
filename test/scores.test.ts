@@ -595,7 +595,7 @@ async function eatZone(c: Awaited<ReturnType<typeof cow>>, zone: string) {
   if (p.in) tick(p.in);
   tick(1300);
   const r = await c.act('forage', { zone });
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 200, `${zone}: ${JSON.stringify(r.body)}`);
   return r.body;
 }
 
@@ -839,7 +839,7 @@ test('active disasters take hearts on exposure; death returns only this cow to t
 
 test('taking the same food magnet twice extends reach without multiplying food points', async () => {
   const { begin, feed, need, pick, rangeBonus, bonus } = await import('../lib/grazing.mjs');
-  const run = begin('grazing-49', Date.now()); // this picker offers the magnet at both levels
+  const run = begin('grazing-22', Date.now()); // this picker offers the magnet at both levels
   for (const level of [1, 2]) {
     const before = rangeBonus(run);
     while (run.xp < need(level)) feed(run, 2);
@@ -894,4 +894,187 @@ test("only a brush the farm accepts shines a coat for 10 minutes, renewed by the
   const later = (await post(session, { name: "coat-daisy", room: "test-coat", key: daisy.key })).body;
   assert.equal(later.coat.brushed, false);
   assert.equal(coatOf(await pal.report(), "coat-daisy")!.brushed, false);
+});
+
+test('salt of the earth: a salt lick doubles the next berry bite once, and salt does not stack', async () => {
+  let c, room = '';
+  for (let i = 0; i < 40 && !c; i++) {
+    room = `test-salt-${i}`;
+    const t = await cow('salter', room);
+    const zones = t.forage.map(f => f.zone);
+    if (zones.includes('salt') && (zones.includes('woods') || zones.includes('ridge')) &&
+      zones.some(z => !['salt', 'woods', 'ridge'].includes(z))) c = t;
+  }
+  assert.ok(c);
+  await c.eatNearest();
+  setRun(room, 'salter', "'$.run.buffs.salt',1");
+  await c.report();
+  // a long trail can meet BISON1 or a storm; keep her hearts full so only the salt is judged
+  setRun(room, 'salter', "'$.run.buffs.hide',99");
+  const eat = (zone: string) => eatZone(c, zone);
+  const berry = c.forage.some(f => f.zone === 'woods') ? 'woods' : 'ridge';
+  const plain = await eat(berry); // no salt yet: base only
+  const salt1 = await eat('salt');
+  assert.equal(salt1.grazing.salted, true);
+  const salt2 = await eat('salt'); // a second lick doesn't stack
+  const other = c.forage.map(f => f.zone).find(z => !['salt', 'woods', 'ridge'].includes(z))!;
+  const unseasoned = await eat(other); // only berries take the salt; it waits for one
+  assert.deepEqual([unseasoned.grazing.cargo - salt2.grazing.cargo, unseasoned.grazing.salted], [unseasoned.awarded, true]);
+  const seasoned = await eat(berry);
+  assert.deepEqual([seasoned.grazing.cargo - unseasoned.grazing.cargo, seasoned.grazing.salted], [2 * seasoned.awarded, false]);
+  const after = await eat(berry);
+  assert.equal(after.grazing.cargo - seasoned.grazing.cargo, after.awarded);
+  assert.equal(plain.grazing.salted, false);
+});
+
+test('storm cellar: an aftermath find opens a drop box that sends half the cargo home once, only there', async (t) => {
+  let n = 924; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  const room = 'test-cellar', c = await cow('cellarer', room);
+  const { stormAt } = await import('../lib/storms.mjs');
+  const action = (extra: object) => post(graze, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z, ...extra });
+  await c.eatNearest();
+  setRun(room, 'cellarer', "'$.run.buffs.cellar',1,'$.run.cargo',40");
+  let future = Date.now() + 300000, e = stormAt(c.world, future);
+  while (e?.stage !== 'warning') { future += 1000; e = stormAt(c.world, future); }
+  tick(future - Date.now());
+  const warning = await c.report();
+  e = stormAt(c.world, Date.now(), warning.stormScale, warning.stormAnchor)!;
+  tick(Math.ceil(e.start + 181000 - Date.now())); // wait out the storm, then walk to its find
+  setRun(room, 'cellarer', "'$.hp',3,'$.run.hp',3");
+  await c.travelTo(e.x, e.z);
+  assert.equal((await action({ action: 'cellar' })).status, 409); // no box before the find
+  tick(1300);
+  const find = (await c.act('forage', { zone: 'storm-' + e.biome })).body;
+  assert.ok(find.grazing.cellar);
+  const loaded = find.grazing.cargo;
+  await c.travelTo(e.x + 8, e.z);
+  assert.equal((await action({ action: 'cellar' })).status, 409); // only at the box
+  await c.travelTo(find.grazing.cellar.x, find.grazing.cellar.z);
+  const sent = (await action({ action: 'cellar' })).body;
+  assert.deepEqual([sent.grazing.cargo, sent.pts - find.pts, sent.grazing.cellar], [loaded - Math.floor(loaded / 2), Math.floor(loaded / 2), null]);
+  assert.equal((await action({ action: 'cellar' })).status, 409); // one use
+});
+
+test('bridge toll: after repairing a bridge, coming back with 20+ cargo banks 10, once; a light load passes free', async () => {
+  const room = "test-toll", w = worldFor(room);
+  const { stormAt } = await import("../lib/storms.mjs");
+  let flood;
+  for (let i = 0; i < 1500; i++) {
+    const e = stormAt(w, Date.now());
+    if (e?.stage === "warning" && e.kind === "flood" && e.bridge.size) { flood = e; break; }
+    tick(30000);
+  }
+  assert.ok(flood);
+  const c = await cow("toller", room);
+  await c.report();
+  tick(flood.start + 421000 - Date.now());
+  const outage = (await c.report()).changes.bridges[0];
+  const closed = new Set<string>(outage.cells);
+  let bank;
+  for (const k of closed) {
+    const [ix,iz] = k.split(':').map(Number);
+    for (const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      const p = w.centre(`${ix+dx}:${iz+dz}`);
+      if (w.free(p.x,p.z,.8,closed) && w.routeAvoiding(c.x,c.z,p.x,p.z,closed)) { bank = p; break; }
+    }
+    if (bank) break;
+  }
+  assert.ok(bank);
+  await c.eatNearest();
+  setRun(room, 'toller', "'$.run.buffs.toll',1,'$.hp',3,'$.run.hp',3");
+  await c.travelTo(bank.x, bank.z);
+  const fixed = (await c.act('repair', { item: outage.id })).body;
+  assert.ok(fixed.grazing.toll);
+  const spot = fixed.grazing.toll;
+  setRun(room, 'toller', "'$.run.cargo',15,'$.hp',3,'$.run.hp',3");
+  await c.travelTo(spot.x + 14, spot.z);
+  await c.travelTo(spot.x, spot.z);
+  const light = await c.report();
+  assert.deepEqual([light.grazing.cargo, light.pts, light.grazing.tolls], [15, fixed.pts, 0]); // under 20 crosses free
+  setRun(room, 'toller', "'$.run.cargo',30,'$.hp',3,'$.run.hp',3");
+  await c.travelTo(spot.x + 14, spot.z);
+  await c.travelTo(spot.x, spot.z);
+  const paid = await c.report();
+  assert.deepEqual([paid.grazing.cargo, paid.pts - fixed.pts, paid.grazing.tolls, paid.grazing.toll], [20, 10, 1, null]);
+  await c.travelTo(spot.x + 14, spot.z); await c.travelTo(spot.x, spot.z);
+  assert.equal((await c.report()).pts, paid.pts); // the bell banks once
+});
+
+test('last straw: at one heart hay carries nothing, and an unload without healing pays 25% extra', async () => {
+  const room = 'test-straw', c = await cow('straw', room);
+  const action = (extra: object) => post(graze, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z, ...extra });
+  await c.eatNearest();
+  setRun(room, 'straw', "'$.run.buffs.straw',1,'$.run.cargo',40");
+  const healthy = (await c.eatNearest()).body;
+  assert.deepEqual([healthy.grazing.cargo, healthy.grazing.straw], [42, false]); // full hearts: hay pays as usual
+  setRun(room, 'straw', "'$.hp',1,'$.run.hp',1");
+  const lit = (await c.eatNearest()).body;
+  assert.deepEqual([lit.grazing.cargo, lit.grazing.straw, lit.awarded], [42, true, 2]);
+  await c.travelTo(BARN.x, BARN.z + BARN.d / 2 + 2);
+  const banked = (await action({ action: 'bank' })).body;
+  assert.equal(banked.pts - lit.pts, 52); // floor(42 * 1.25)
+
+  const { begin, feed } = await import('../lib/grazing.mjs');
+  const healed = begin('straw-heal', Date.now(), 1);
+  Object.assign(healed.buffs, { straw: 1, clover: 4 });
+  feed(healed, 2);
+  assert.deepEqual([healed.hp, healed.straw], [2, false]); // a heal puts the trail out
+});
+
+test('four-leaf engine: offered only with clover cure and spare rumen; full-heart heals grow leaves that buy one reroll', async () => {
+  const { offers, BUFFS } = await import('../lib/grazing.mjs');
+  const evo = (have: Record<string, number>) => Array.from({ length: 400 }, (_, i) => offers(`leaf-${i}`, 3, have)).flat();
+  assert.ok(!evo({ clover: 1 }).includes('leaf'));
+  assert.ok(!evo({ rumen: 1 }).includes('leaf'));
+  assert.ok(evo({ clover: 1, rumen: 1 }).includes('leaf'));
+  assert.ok(!evo({ magnet: 1 }).includes('wagon') && evo({ magnet: 1, pannier: 1 }).includes('wagon'));
+  assert.ok(BUFFS.leaf && BUFFS.wagon);
+
+  const room = 'test-leaf', c = await cow('leafy', room);
+  const action = (extra: object) => post(graze, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z, ...extra });
+  await c.eatNearest();
+  setRun(room, 'leafy', "'$.run.buffs.clover',4,'$.run.buffs.rumen',1,'$.run.buffs.leaf',1");
+  let d;
+  for (let i = 0; i < 4; i++) d = (await c.eatNearest()).body; // full hearts: each heal grows a leaf, capped at 3
+  assert.equal(d.grazing.leaves, 3);
+  assert.ok(d.grazing.offer.length);
+  const before = d.grazing.offer, level = d.grazing.level;
+  const rolled = (await action({ action: 'reroll', level })).body;
+  assert.equal(rolled.grazing.leaves, 0);
+  assert.notDeepEqual(rolled.grazing.offer, before);
+  assert.equal((await action({ action: 'reroll', level })).status, 409); // no leaves left
+  assert.equal((await action({ action: 'pick', id: before.find((x: string) => !rolled.grazing.offer.includes(x)), level })).status, 409);
+  assert.equal((await action({ action: 'pick', id: rolled.grazing.offer[0], level })).status, 200);
+});
+
+test('chuck wagon: every third different patch drops a half-price bale anyone nearby can eat, once', async () => {
+  const room = 'test-wagon', c = await cow('wagoner', room), pal = await cow('wagon pal', room);
+  await c.eatNearest();
+  setRun(room, 'wagoner', "'$.run.buffs.wagon',1");
+  // the sea cow memorial is quiet ground where nobody eats: take the nearest new kind away from it, as seen right now
+  const m = c.world.seaCow, used: string[] = [];
+  const next = async () => {
+    await c.report();
+    const f = c.forage.filter(f => !f.zone.startsWith('wagon:') && !used.includes(f.zone) && Math.hypot(f.x - m.x, f.z - m.z) > m.r + 12)
+      .sort((p, q) => Math.hypot(p.x - c.x, p.z - c.z) - Math.hypot(q.x - c.x, q.z - c.z))[0];
+    assert.ok(f, 'no free patch in sight');
+    used.push(f.zone);
+    return f.zone;
+  };
+  const a = await next();
+  await eatZone(c, a);
+  await eatZone(c, a); // the same patch again doesn't count
+  const second = await eatZone(c, await next());
+  assert.equal(second.grazing.wagons, 0);
+  const third = await eatZone(c, await next());
+  assert.equal(third.grazing.wagons, 1);
+  const bale = third.forage.find((f: { zone: string }) => f.zone.startsWith('wagon:'));
+  assert.deepEqual([bale.pts, Math.round(bale.x), Math.round(bale.z)], [Math.max(1, Math.floor(third.awarded / 2)), Math.round(third.x), Math.round(third.z)]);
+  await pal.travelTo(bale.x, bale.z);
+  tick(1300);
+  const ate = await pal.act('forage', { zone: bale.zone });
+  assert.deepEqual([ate.status, ate.body.awarded], [200, bale.pts]);
+  tick(1300);
+  assert.equal((await c.act('forage', { zone: bale.zone })).status, 409);
+  assert.ok(!(await pal.report()).forage.some((f: { zone: string }) => f.zone === bale.zone));
 });
