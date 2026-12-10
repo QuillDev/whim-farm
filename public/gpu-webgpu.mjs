@@ -220,9 +220,11 @@ export function instancedLambert(params = {}) {
   mat.positionNode = rotate(positionGeometry).mul(tr.w).add(tr.xyz);
   if (params.grassCull) {
     const cull = uniform(params.grassCull.value);
-    const offset = tr.xz.sub(cull.xy);
+    // Tufts shrink into the ground over the last 18 m instead of popping.
+    const scale = smoothstep(cull.z.sub(18), cull.z, tr.xz.sub(cull.xy).length()).oneMinus();
+    mat.positionNode = rotate(positionGeometry).mul(tr.w.mul(scale)).add(tr.xyz);
     const clip = cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(mat.positionNode, 1)));
-    mat.vertexNode = offset.dot(offset).greaterThan(cull.z).select(vec4(2, 2, 2, 1), clip);
+    mat.vertexNode = scale.lessThanEqual(0).select(vec4(2, 2, 2, 1), clip);
   }
   return shadeProps(mat, params, params.keepFrontNormal ? upLight : lambert(rotate(normalGeometry)));
 }

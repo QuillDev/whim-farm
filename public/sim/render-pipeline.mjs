@@ -9,9 +9,9 @@ export function createRenderPipeline({ renderer, backend, scene, camera, sky, co
 
   const capFor = scale =>
     Object.freeze({
-      calls: Math.round((phone ? 110 : 180) * scale * scale),
-      triangles: Math.round((phone ? 70000 : 150000) * scale * scale),
-      distance: Math.round((phone ? 80 : 128) * scale),
+      calls: Math.round((phone ? 260 : 400) * scale * scale),
+      triangles: Math.round((phone ? 600000 : 1200000) * scale * scale),
+      distance: Math.round((phone ? 150 : 240) * scale),
     });
 
   let cap = capFor(VIEW_PRESETS[view]);
@@ -25,11 +25,13 @@ export function createRenderPipeline({ renderer, backend, scene, camera, sky, co
   let sampleTime = performance.now();
   let sampleFrames = 0;
   let goodSamples = 0;
+  let slowSamples = 0;
 
   function setDetail(next) {
     detail = next;
     goodSamples = 0;
-    range = Math.round(cap.distance * [0.65, 0.8, 1][detail]);
+    slowSamples = 0;
+    range = Math.round(cap.distance * [0.8, 0.9, 1][detail]);
     renderer.setPixelRatio(Math.min(devicePixelRatio, phone ? 1 : 1.5) * [0.64, 0.82, 1][detail]);
     camera.far = range;
     camera.updateProjectionMatrix();
@@ -50,10 +52,11 @@ export function createRenderPipeline({ renderer, backend, scene, camera, sky, co
     sampleTime = now;
     sampleFrames = 0;
     goodSamples = fps > 52 ? goodSamples + 1 : 0;
+    slowSamples = fps < 29 ? slowSamples + 1 : 0;
     const next =
       view !== 'auto'
         ? 2
-        : fps < 29
+        : slowSamples >= 3
           ? Math.max(0, detail - 1)
           : goodSamples >= 5
             ? Math.min(2, detail + 1)

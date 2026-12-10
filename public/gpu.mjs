@@ -319,8 +319,9 @@ export function instancedLambert(params) {
       ${map ? 'varying vec2 vUv;' : ''}
       void main() {
         ${grassCull ? `
-        vec2 gDelta = iTransform.xz - uGrassCull.xy;
-        if (dot(gDelta, gDelta) > uGrassCull.z) {
+        // Tufts shrink into the ground over the last 18 m instead of popping.
+        float gScale = 1.0 - smoothstep(uGrassCull.z - 18.0, uGrassCull.z, length(iTransform.xz - uGrassCull.xy));
+        if (gScale <= 0.0) {
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           vLitColor = vec3(0.0);
           vFog = 0.0;
@@ -336,7 +337,7 @@ export function instancedLambert(params) {
           position.x * iRot.x + position.z * iRot.y,
           position.y,
           position.z * iRot.x - position.x * iRot.y
-        ) * iTransform.w + iTransform.xyz;
+        ) * iTransform.w${grassCull ? ' * gScale' : ''} + iTransform.xyz;
         vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mvPosition;
         vec3 vcol = uColor;

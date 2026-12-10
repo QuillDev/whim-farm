@@ -103,8 +103,8 @@ const view = { x: 0, z: 0, far: 30, cuteFar: 17 };
 export function setCowView(x, z, range) {
   view.x = x;
   view.z = z;
-  view.far = Math.min(40, Math.max(16, range * 0.3));
-  view.cuteFar = Math.min(18, Math.max(10, range * 0.13));
+  view.far = Math.min(95, Math.max(40, range * 0.4));
+  view.cuteFar = Math.min(50, Math.max(24, range * 0.21));
 }
 
 export function cowBounce(cow) {

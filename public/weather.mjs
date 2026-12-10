@@ -67,7 +67,7 @@ export function weatherScene(scene, gradient, world, hemisphere, sun) {
     const cap = range * 0.91;
     const stormFar = Math.min(cap, 58);
     scene.fog.far = cap + (stormFar - cap) * cover + (Math.min(cap, 20) - stormFar) * dustCover;
-    scene.fog.near = THREE.MathUtils.lerp(Math.min(55, cap * 0.67), 3, cover);
+    scene.fog.near = THREE.MathUtils.lerp(Math.min(100, cap * 0.45), 3, cover);
 
     motes.visible =
       event?.stage === 'active' && Math.hypot(x - event.x, z - event.z) < range + event.radius;

@@ -179,7 +179,7 @@ const GROUND_PALETTE = [...GROUND_BY_BIOME, RIVERBED, BRIDGE_DECK, TRAIL];
 
 // Ground atlas: TEX texels per 2 m cell, one padded cell around each chunk slot.
 const TEX = 2;
-const ATLAS_SIDE = 12; // 144 chunk slots (816x816 RGBA = 2.7 MB)
+const ATLAS_SIDE = 16; // 256 chunk slots (1088x1088 RGBA = 4.7 MB)
 const SLOT_SIZE = N + 2;
 const SLOT_TEX = SLOT_SIZE * TEX;
 const ATLAS_DIM = ATLAS_SIDE * SLOT_TEX;
@@ -835,7 +835,7 @@ export function addBiomes(scene, label, world, art, renderer) {
 
       for (const s of ch.sites) {
         if (s.memorial) continue;
-        const show = s.guide ? level === 0 : level <= 1;
+        const show = !s.guide || level <= 1;
         let sg = siteGroups.get(s);
         if (show && !sg) {
           sg = new THREE.Group();
@@ -894,6 +894,8 @@ export function addBiomes(scene, label, world, art, renderer) {
   plaque.traverse(o => { o.matrixAutoUpdate = false; o.updateMatrix(); });
   scene.add(plaque);
 
+  const LOD_HOLD = 12;
+  const lodAt = d => d < 84 ? 0 : d < 176 ? 1 : 2;
   let prevCx8 = Infinity, prevCz8 = Infinity, prevRange = -1, prevDetail = -1, prevVersion = -1, queueDone = false;
   let lastCullX = Infinity, lastCullZ = Infinity, lastCullYaw = Infinity, lastCullPitch = Infinity, lastCullRange = -1;
   const cullSphere = new THREE.Sphere(new THREE.Vector3(), 52);
@@ -905,8 +907,7 @@ export function addBiomes(scene, label, world, art, renderer) {
       activeBurn = burning;
       for (const c of live.values()) c.syncFlowers();
     }
-    const gr = detail === 0 ? 9 : 20;
-    grassCull.value.set(x, z, gr * gr);
+    grassCull.value.set(x, z, Math.min(72, Math.max(36, range * 0.3)));
     const ox = Math.round(x / 256) * 256, oz = Math.round(z / 256) * 256;
     if (ox !== terrainOriginX || oz !== terrainOriginZ) {
       terrainOriginX = ox; terrainOriginZ = oz; terrainDirty = true;
@@ -917,14 +918,17 @@ export function addBiomes(scene, label, world, art, renderer) {
       queueDone = false;
       prevCx8 = cx8; prevCz8 = cz8; prevRange = range; prevDetail = detail; prevVersion = version;
       const want = new Map(), queue = [];
-      for (let cz = Math.floor((z - range) / CHUNK); cz <= Math.floor((z + range) / CHUNK); cz++) {
-        for (let cx = Math.floor((x - range) / CHUNK); cx <= Math.floor((x + range) / CHUNK); cx++) {
+      const reach = range + LOD_HOLD;
+      for (let cz = Math.floor((z - reach) / CHUNK); cz <= Math.floor((z + reach) / CHUNK); cz++) {
+        for (let cx = Math.floor((x - reach) / CHUNK); cx <= Math.floor((x + reach) / CHUNK); cx++) {
           const d = Math.hypot(Math.max(0, Math.abs(x - (cx + .5) * CHUNK) - CHUNK / 2), Math.max(0, Math.abs(z - (cz + .5) * CHUNK) - CHUNK / 2));
-          if (d > range) continue;
-          const lod = d < 30 ? 0 : d < 72 ? 1 : 2;
-          const level = lod === 0 ? 0 : Math.min(3, lod + (detail === 0 ? 1 : 0)), id = `${cx}:${cz}`;
+          const id = `${cx}:${cz}`, cur = live.get(id);
+          // A chunk keeps its level and stays loaded until the player is LOD_HOLD past a ring, so walking along one never flickers.
+          if (d > (cur ? reach : range)) continue;
+          let level = lodAt(d);
+          if (cur && lodAt(d - LOD_HOLD) <= cur.lod && cur.lod <= lodAt(d + LOD_HOLD)) level = cur.lod;
           want.set(id, level);
-          if (live.get(id)?.lod !== level || live.get(id)?.version !== version) queue.push({ cx, cz, id, d, level });
+          if (cur?.lod !== level || cur?.version !== version) queue.push({ cx, cz, id, d, level });
         }
       }
       for (const [id, c] of live) if (!want.has(id)) { c.remove(); live.delete(id); }
