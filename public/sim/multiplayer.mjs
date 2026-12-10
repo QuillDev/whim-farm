@@ -14,7 +14,7 @@ const RELAYS = [
   'wss://relay.snort.social',
 ];
 const BLOCKED_MSG =
-  "couldn't reach the herd from this browser (its network blocks the p2p link). keep playing, your points still count here.";
+  "direct herd link unavailable. nearby players still appear.";
 
 // P2P WebRTC multiplayer via Trystero over Nostr relays.
 export function createMultiplayer({
@@ -57,6 +57,7 @@ export function createMultiplayer({
     boardSoon: null,
 
     setStatus(text) {
+      if (text === this.status) return;
       this.status = text;
       netStatusEl.textContent = text;
     },
@@ -104,7 +105,8 @@ export function createMultiplayer({
       } catch (e) {
         console.warn('multiplayer off:', e);
         this.room = null;
-        this.setStatus(BLOCKED_MSG);
+        this.blocked = true;
+        this.updateStatus();
       }
     },
 
@@ -185,10 +187,9 @@ export function createMultiplayer({
     },
 
     updateStatus() {
-      if (!this.room) return;
-      const n = this.peers.size;
-      if (n) this.setStatus(`herd: ${n + 1} cows online`);
-      else this.setStatus(this.blocked ? BLOCKED_MSG : "herd: you're the only cow online");
+      const n = this.peers.size + this.players.size;
+      if (n) this.setStatus(`herd: ${n + 1} players here`);
+      else if (this.blocked || this.room) this.setStatus(this.blocked ? BLOCKED_MSG : "herd: nobody nearby");
     },
 
     pushState() {
@@ -363,6 +364,7 @@ export function createMultiplayer({
         p.z = r.z;
         p.last = r.seen;
       }
+      this.updateStatus();
     },
 
     tick(dt, t) {
