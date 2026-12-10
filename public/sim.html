@@ -59,17 +59,18 @@
   <script>if (location.hash === '#play') document.getElementById('overlay').classList.add('hidden');</script>
   <div class="card">
     <div class="tag nametag">
-      <label for="cow-name">name your cow</label>
-      <input id="cow-name" name="cow-name" aria-label="your cow name" maxlength="16" autocomplete="off" spellcheck="false">
+      <label for="cow-name">your name</label>
+      <input id="cow-name" name="cow-name" aria-label="your name" maxlength="16" autocomplete="off" spellcheck="false">
       <p>this is the name on the herd board</p>
     </div>
+    <label class="view">play as <select id="animal"><option value="cow">cow</option><option value="bison">bison</option></select></label>
     <button class="slab" id="join" type="button">join the herd</button>
     <ul class="keys desk" aria-label="controls">
       <li><kbd>WASD</kbd> walk</li>
       <li><kbd>mouse</kbd> look</li>
       <li><kbd>shift</kbd> trot</li>
       <li><kbd>E</kbd> eat</li>
-      <li><kbd>space</kbd> moo</li>
+      <li><kbd>space</kbd> <span class="voice-action">moo</span></li>
     </ul>
     <label class="view">view distance
       <select id="view"><option value="auto">auto</option><option value="near">near</option><option value="normal">normal</option><option value="far">far</option></select>
@@ -78,7 +79,7 @@
       <li><kbd>stick</kbd> walk</li>
       <li><kbd>drag</kbd> look</li>
       <li><kbd>hold trot</kbd> run</li>
-      <li><kbd>eat</kbd> <kbd>moo</kbd></li>
+      <li><kbd>eat</kbd> <kbd class="voice-action">moo</kbd></li>
     </ul>
     <details class="notes howto">
       <summary>how points, buffs and BISON1 work</summary>
@@ -91,7 +92,7 @@
             <dt>moo chorus <small>moo within 2s of another cow's moo</small></dt><dd>+2 per cow</dd>
             <dt>whole herd at the brush <small>and now and then a calf</small></dt><dd>+10</dd>
           </dl>
-          <p>points only go up. the board is all-time. the farm keeps the scores and checks every point.</p>
+          <p>bison can charge other players for up to 3 points every 15 seconds. the board is all-time. the farm keeps the scores and checks every point.</p>
         </div>
         <div>
           <h2>buffs</h2>

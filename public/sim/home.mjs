@@ -42,7 +42,7 @@ document.getElementById('feed').addEventListener('click', () => {
 const room = new URLSearchParams(location.search).get('room') || 'pasture';
 const query = room === 'pasture' ? '' : '?room=' + encodeURIComponent(room);
 const play = document.querySelector('.play');
-play.href = '/sim.html' + query + '#play';
+play.href = '/sim.html' + query;
 document.getElementById('full-board').href = 'board.html' + query;
 function count(event) {
   if (room === 'pasture') navigator.sendBeacon?.('/api/visit?event=' + event);

@@ -109,6 +109,7 @@ async function boot() {
   const forage = new Map();
   const knock = { vx: 0, vz: 0, until: 0, stunUntil: 0 };
   const player = {
+    animal: 'cow',
     pos: new THREE.Vector3(SPAWN.x, 0, SPAWN.z),
     yaw: 0,
     pitch: -0.1,
@@ -199,6 +200,7 @@ async function boot() {
 
   const {
     makeCow,
+    makeBison,
     herd,
     syncHerdInstances,
     syncContacts,
@@ -400,11 +402,25 @@ async function boot() {
   const farm = createFarmClient({
     room: roomName,
     getName: () => myName,
+    getAnimal: () => player.animal,
     getPlayerPos: () => player.pos,
+    onCharged(hit) {
+      if (!hit || hit.at <= lastHit) return;
+      lastHit = hit.at;
+      charge = null;
+      cancelEating();
+      knock.vx = hit.dx * 6;
+      knock.vz = hit.dz * 6;
+      knock.until = performance.now() + 300;
+      playBonk();
+      toast(`${hit.by} bumped you${hit.pts ? ` · −${hit.pts} points` : ''}`, 2200);
+      farm.loadBoard();
+    },
     onSessionOpen(s) {
       player.pos.set(s.x, 0, s.z);
       stormScale = s.stormScale || 1;
       stormAnchor = s.stormAnchor ?? SPAWN;
+      if (s.players) net.syncPlayers(s.players);
       syncFood(s);
       syncBison(s.bison, s.now);
       syncCoats(s);
@@ -414,12 +430,14 @@ async function boot() {
     },
     onSnapshot(d, { died, sentX, sentZ, shouldReconcilePos }) {
       if (d.home || died) {
+        charge = null;
         player.pos.set(d.x, 0, d.z);
         knock.until = 0;
         knock.stunUntil = 0;
         input.clear();
         cancelEating();
       }
+      if (d.players) net.syncPlayers(d.players);
       syncFood(d);
       if (shouldReconcilePos) {
         const next = travel(d.x, d.z, d.x + player.pos.x - sentX, d.z + player.pos.z - sentZ);
@@ -433,6 +451,7 @@ async function boot() {
     },
     onSessionTaken() {
       playing = false;
+      charge = null;
       cancelEating();
       grazing.update({});
       perks.update(null);
@@ -525,7 +544,7 @@ async function boot() {
   }
 
   function tryEat() {
-    if (player.eating || grazing.blocked) return;
+    if (charge || player.eating || grazing.blocked) return;
     const repairId = repairTarget(world, changes, player.pos, activeBales);
     if (repairId) {
       farm.award('repair', 'repaired.', { item: repairId });
@@ -550,6 +569,7 @@ async function boot() {
     player,
     netStatusEl,
     makeCow,
+    makeBison,
     getMyName: () => myName,
     isPlaying: () => playing,
     getRange: () => renderPipeline.range,
@@ -577,7 +597,7 @@ async function boot() {
     isTouch,
     grazing,
     isPlaying: () => playing,
-    onMoo: moo,
+    onMoo: () => player.animal === 'bison' ? startCharge() : moo(),
     onEat: tryEat,
     onCycleView() {
       const names = Object.keys(VIEW_PRESETS);
@@ -592,10 +612,51 @@ async function boot() {
   nameInputEl.value = myName || defaultName;
   nameInputEl.placeholder = defaultName;
 
+  const animalSelect = document.getElementById('animal');
+  animalSelect.value = localStorage.getItem('whimfarm-animal') === 'bison' ? 'bison' : 'cow';
+  function updateAction() {
+    const action = animalSelect.value === 'bison' ? 'charge' : 'moo';
+    for (const el of document.querySelectorAll('.voice-action, #tmoo')) el.textContent = action;
+  }
+  updateAction();
+  animalSelect.addEventListener('change', updateAction);
+  let avatar = null;
+  let lastHit = 0;
+  let charge = null;
+  let nextCharge = 0;
+  async function startCharge() {
+    if (!playing || performance.now() < knock.stunUntil || !farm.hasSession || player.eating || grazing.blocked || charge) return;
+    const now = performance.now();
+    if (now < nextCharge) return toast(`charge in ${Math.ceil((nextCharge - now) / 1000)}s`);
+    const run = charge = { yaw: player.yaw, left: 0, ready: false };
+    try {
+      const start = await farm.report('move', {});
+      if (charge !== run || !start || start.home) return;
+      playSnort(0.35);
+      run.ready = true;
+      run.left = 5.25;
+    } catch {
+      toast('could not start charge');
+    } finally {
+      if (!run.ready && charge === run) charge = null;
+    }
+  }
+
   function join(gesture = true) {
     if (gesture) resumeAudio();
     myName = cleanName(nameInputEl.value) || defaultName;
+    player.animal = animalSelect.value;
+    localStorage.setItem('whimfarm-animal', player.animal);
     localStorage.setItem(NAME_KEY, myName);
+    if (avatar) { scene.remove(avatar); disposeCow(avatar); avatar = null; }
+    snout.visible = player.animal !== 'bison';
+    if (!snout.visible) {
+      avatar = makeBison(myName);
+      avatar.userData.sprite.visible = false;
+      avatar.traverse(o => { if (o.isMesh) o.userData.rank = -1; });
+      scene.add(avatar);
+    }
+    charge = null;
     farm.ensureLocalRow(myName);
 
     farm
@@ -748,7 +809,17 @@ async function boot() {
       free: playing && !player.eating && !stunned && !grazing.blocked,
       wantX: fwd.x * mz + right.x * mx, wantZ: fwd.z * mz + right.z * mx,
     });
-    if (slide) {
+    if (charge) {
+      if (charge.ready) {
+        const stride = Math.min(charge.left, 7 * Math.min(rawDt, 0.15));
+        walkTo(player.pos, frameX - Math.sin(charge.yaw) * stride, frameZ - Math.cos(charge.yaw) * stride, COW_RADIUS);
+        player.bob += stride * 2.2;
+        charge.left -= stride;
+        if (charge.left <= 0 || Math.hypot(player.pos.x - frameX, player.pos.z - frameZ) < stride * 0.8) {
+          charge.left = 0;
+        }
+      }
+    } else if (slide) {
       walkTo(player.pos, frameX + slide.x, frameZ + slide.z, COW_RADIUS);
       if (Math.hypot(player.pos.x - frameX - slide.x, player.pos.z - frameZ - slide.z) > 1e-6) perks.b2.blocked();
       player.bob += dt * slide.speed * 2.2;
@@ -779,8 +850,12 @@ async function boot() {
         const dz = player.pos.z - c.position.z;
         const d = Math.hypot(dx, dz);
         if (d < 1.6 && d > 0.001) {
-          player.pos.x += (dx / d) * (1.6 - d);
-          player.pos.z += (dz / d) * (1.6 - d);
+          if (avatar) {
+            walkTo(c.position, c.position.x - (dx / d) * (2.8 - d), c.position.z - (dz / d) * (2.8 - d), 1.2);
+          } else {
+            player.pos.x += (dx / d) * (1.6 - d);
+            player.pos.z += (dz / d) * (1.6 - d);
+          }
         }
       }
     }
@@ -1063,7 +1138,7 @@ async function boot() {
 
       // Charge hit knockback & stun (cancels any active bite cleanly)
       if (
-        playing &&
+        playing && !avatar &&
         charging &&
         sn < bs.t1 &&
         bison.hitCharge !== bs.t0 &&
@@ -1148,6 +1223,18 @@ async function boot() {
     }
     player.pos.set(allowed.x, 0, allowed.z);
 
+    if (charge?.ready && charge.left <= 0) {
+      charge = null;
+      lastReport = now;
+      nextCharge = now + 1500;
+      farm.award('charge').then(d => {
+        if (!d?.hit) return toast('no points taken');
+        nextCharge = performance.now() + 15000;
+        toast(`bumped ${d.hit.name} +${d.awarded}`);
+        farm.loadBoard();
+      });
+    }
+
     // Cow brush interaction & spin animation
     if (nearPasture) {
       const bx = brushState.x - player.pos.x;
@@ -1195,6 +1282,19 @@ async function boot() {
       allowed.z,
     );
 
+    if (avatar) {
+      avatar.position.set(allowed.x, lastGroundY + Math.abs(Math.sin(player.bob)) * 0.07, allowed.z);
+      avatar.rotation.y = (charge?.yaw ?? player.yaw) + Math.PI;
+      avatar.userData.head.rotation.x = dip + (charge ? 0.3 : 0);
+      avatar.userData.tail.rotation.z = Math.sin(t * 3) * 0.35;
+      avatar.updateMatrixWorld();
+      const back = 5.4, side = 1.1;
+      camera.position.x += Math.sin(player.yaw) * back + Math.cos(player.yaw) * side;
+      camera.position.z += Math.cos(player.yaw) * back - Math.sin(player.yaw) * side;
+      camera.position.y = Math.max(lastGroundY + 3.6, world.groundY(camera.position.x, camera.position.z) + 1);
+      camera.rotation.x = player.pitch - 0.15;
+    }
+
     // Minimap & trail updates (5 Hz)
     if (now - lastMap >= 200) {
       lastMap = now;
@@ -1225,7 +1325,7 @@ async function boot() {
     }
 
     const bisonNear = bison.seg && Math.hypot(bison.x - player.pos.x, bison.z - player.pos.z) < 25;
-    if (playing && farm.hasSession && now - lastReport > (bisonNear ? 500 : 1000)) {
+    if (playing && !charge && farm.hasSession && now - lastReport > (bisonNear ? 500 : 1000)) {
       lastReport = now;
       farm.report('move').catch(e => {
         if (e.status === 404) {

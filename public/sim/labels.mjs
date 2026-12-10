@@ -45,6 +45,7 @@ export function disposeCow(cow) {
 
   disposeTex(u.nameTex);
   disposeTex(u.mooTex);
+  disposeTex(u.snortTex);
   if (u.fx) {
     for (const tex of Object.values(u.fx)) disposeTex(tex);
   }

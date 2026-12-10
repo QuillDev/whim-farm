@@ -20,6 +20,8 @@ export async function apiRequest(path, body) {
 export function createFarmClient({
   room,
   getName,
+  getAnimal,
+  onCharged,
   getPlayerPos,
   onSessionOpen,
   onSnapshot,
@@ -46,6 +48,7 @@ export function createFarmClient({
       const name = getName();
       opening = apiRequest('session', {
         name,
+        animal: getAnimal(),
         room,
         key: localStorage.getItem(KEY_PREFIX + name) || '',
       })
@@ -58,6 +61,7 @@ export function createFarmClient({
           life = s.life ?? 0;
           board[name] = { pts: s.pts };
           onSessionOpen(s);
+          onCharged(s.charged);
         })
         .finally(() => {
           opening = null;
@@ -87,10 +91,11 @@ export function createFarmClient({
     }
 
     if (session !== token) return;
+    onCharged(d.charged);
     const rev = d.rev;
     // An older food snapshot cannot rewind the world, but its booked hay still counts locally.
     if (rev <= latestRev) {
-      return path === 'points' ? { awarded: d.awarded } : undefined;
+      return path === 'points' ? { awarded: d.awarded, hit: d.hit } : undefined;
     }
     latestRev = rev;
     const died = d.life !== undefined && life !== d.life;

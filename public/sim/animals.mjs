@@ -291,7 +291,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   }
 
   // BISON1 model & charge lane
-  function makeBison() {
+  function makeBison(name = 'BISON1') {
     const b = new THREE.Group();
     const ownedGeometries = [];
     let head;
@@ -382,13 +382,13 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
       bakeBody(b, tail, cowPaint, ownedGeometries);
     }
 
-    const nameTex = createLabelTexture('BISON1', '#e8c79c');
+    const nameTex = createLabelTexture(name, '#e8c79c');
     const snortTex = createLabelTexture('snort!', '#ff9676');
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTex, depthWrite: false }));
     sprite.scale.set(1.8, 0.64, 1);
     sprite.position.y = 3.3;
     b.add(sprite);
-    b.userData = { head, tail, sprite, nameTex, snortTex };
+    b.userData = { head, tail, sprite, nameTex, snortTex, ownedGeometries };
     b.traverse(o => {
       if (o.isMesh) o.castShadow = true;
     });
@@ -513,6 +513,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
 
   return {
     makeCow,
+    makeBison,
     setCowCoat,
     herd,
     syncHerdInstances,
