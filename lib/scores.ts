@@ -6,6 +6,7 @@ import { stmt } from "./stmt.ts";
 import { grazeOnFood, initGrazing, loadGrazing, rememberCharge, settleDamage, snapshot, storeGrazing, utcDay } from './grazing-store.ts';
 import { craveFrom, ringDinner, stride } from './grazing-b2.mjs';
 import { bonus, pick, rangeBonus, reroll, TOLL_AWAY, TOLL_BACK, TOLL_BANK, TOLL_MIN } from './grazing.mjs';
+import { afterBite, brushBurrs, eggsNear, initB3, mooBurrs, spreadBlanket, takeEgg } from './grazing-b3-store.ts';
 import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
 import { initChunkChanges, localChanges, harvest, applyStormDamage, repairChange } from "./chunk-changes.ts";
@@ -145,6 +146,7 @@ function db(): DatabaseSync {
     d.exec("alter table cows add column chunk_world integer not null default 0; pragma user_version = 3");
   }
   initGrazing(d);
+  initB3(d);
   g.whimFarmDb = d;
   return d;
 }
@@ -436,14 +438,20 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
       stmt(d, 'update scores set pts=pts+? where room=? and name=?').run(TOLL_BANK, cow.room, cow.name);
     }
   }
+  if (!damage.home && !wrongLife) spreadBlanket(d, cow, s, online, now);
   s.rev++; storeGrazing(d, cow, s);
   const event = wrongLife ? { home: true, reason: 'death', cause: s.deathCause } : damage;
   const changes = damage.home ? undefined : walked.changes;
   return { cow, s, bison, online, weather, changes, now, fresh, clamped: clamped || !!event.home, event };
 }
 type Checked = ReturnType<typeof checkCow>;
+// Golden goose eggs nearby, for a cow with a build (only she can carry one home).
+function withEggs<T extends { grazing: object | null }>(snap: T, cow: Cow, now: number) {
+  if (snap.grazing) Object.assign(snap.grazing, { eggs: eggsNear(db(), cow.room, cow, now) });
+  return snap;
+}
 function view({ cow, s, event, now }: Checked) {
-  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), coat: coatOf(cow.name, now), ...snapshot(s), ...event };
+  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), coat: coatOf(cow.name, now), ...withEggs(snapshot(s), cow, now), ...event };
 }
 export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown, life?: unknown) {
   return atomic(() => {
@@ -469,6 +477,8 @@ export function graze(sessionId: unknown, seq: unknown, x: unknown, z: unknown, 
       const sent = Math.floor(run.cargo / 2);
       run.cargo -= sent; run.cellar = null; run.cellared = (run.cellared || 0) + sent;
       stmt(db(), 'update scores set pts=pts+? where room=? and name=?').run(sent, cow.room, cow.name);
+    } else if (action === 'egg') {
+      if (!takeEgg(db(), cow.room, id, cow, run, checked.now)) throw new Refusal(409, 'no egg here');
     } else if (action === 'bank') {
       if (!atDoor(cow)) throw new Refusal(409, 'return to the barn door');
       stmt(db(), 'update scores set pts=pts+? where room=? and name=?').run(bonus(run, true), cow.room, cow.name);
@@ -538,10 +548,10 @@ function chorusSize(room: string, now: number) {
   return Math.min(names.size, MAX_CHORUS);
 }
 
-export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknown, z: unknown, item?: unknown, life?: unknown) {
-  return atomic(() => scoreClaim(sessionId, seq, kindIn, x, z, item, life));
+export function claim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknown, z: unknown, item?: unknown, life?: unknown, yaw?: unknown) {
+  return atomic(() => scoreClaim(sessionId, seq, kindIn, x, z, item, life, yaw));
 }
-function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknown, z: unknown, item: unknown, life: unknown) {
+function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknown, z: unknown, item: unknown, life: unknown, yaw: unknown) {
   if (typeof kindIn !== "string" || !Object.hasOwn(RULES, kindIn)) throw new Refusal(400, "unknown action");
   const kind = kindIn as Kind;
   const cow = cowOf(sessionId);
@@ -658,6 +668,11 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
       run.owlCall = false;
     }
     if (run.buffs.picky) craveFrom(run, foodOf(now, room, cow, checked.weather).forage, Math.random);
+    afterBite(d, room, cow, yaw, checked.s, () => {
+      const changes = localChanges(d, room, cow.x, cow.z, now);
+      return patchesAt(w, cow.x, cow.z).filter(p => !scorched(changes, p.x, p.z))
+        .map(p => ({ ...p, ...PATCHES[p.i], in: Math.max(0, readyAt(changes, p.id) - now) }));
+    }, now, now + BALE_RESPAWN_MS);
     storeGrazing(d, cow, checked.s);
   }
   if (kind === "moo" && checked.s.run?.buffs.dinner) {
@@ -665,6 +680,7 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
     ringDinner(checked.s.run, now, cow, food.reward ? [...food.forage, food.reward] : food.forage);
     storeGrazing(d, cow, checked.s);
   }
+  if ((kind === "brush" && brushBurrs(checked.s)) || (kind === "moo" && mooBurrs(checked.s))) storeGrazing(d, cow, checked.s);
   stmt(d,
     "insert into scores values (?, ?, ?) on conflict do update set pts = pts + excluded.pts",
   ).run(room, name, pts);

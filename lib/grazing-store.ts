@@ -4,6 +4,7 @@ import { stmt } from './stmt.ts';
 import { at, type Seg } from './bison.ts';
 import { applyHit, begin, feed, GATE_RANGE, MAX_HP, need, offers, stashed } from './grazing.mjs';
 import { batch2 } from './grazing-b2.mjs';
+import { snapshotB3 } from './grazing-b3.mjs';
 
 type Spot = { x: number; z: number };
 type Identity = { room: string; name: string };
@@ -39,6 +40,7 @@ export function snapshot(s: State) {
       ...batch2(r),
       salted: !!r.salted, cellar: r.cellar ?? null, toll: r.toll ? { x: r.toll.x, z: r.toll.z } : null, tolls: r.tolls ?? 0,
       straw: !!r.straw, leaves: r.leaves ?? 0, wagons: r.wagons ?? 0,
+      ...snapshotB3(r),
       offer: r.xp >= need(r.level) ? offers(r.seed, r.level, r.buffs, r.rerolls) : [] } };
 }
 export function rememberCharge(db: DatabaseSync, room: string, charge: Seg) {

@@ -454,6 +454,7 @@ async function boot() {
 
   const grazing = grazingUI(body => farm.report('graze', body), toast);
   const perks = createPerkCues({ scene, camera, snout, toast, world });
+  perks.connect({ graze: body => farm.report('graze', body), groundY: (x, z) => world.groundY(x, z) });
 
   // Moo chorus & cow reactions
   const chorus = [];
@@ -805,7 +806,7 @@ async function boot() {
           farm.award('forage', b.userData.name, { zone: b.userData.zone });
         } else {
           const msg = (hayCount + 1) % 10 === 0 ? hayCount + 1 + ' bales!' : 'nom.';
-          farm.award('hay', msg, { bale: bales.indexOf(b) }).then(d => {
+          farm.award('hay', msg, { bale: bales.indexOf(b), yaw: player.yaw }).then(d => {
             if (d?.awarded) {
               hayCount++;
               localStorage.setItem(HAY_KEY, String(hayCount));

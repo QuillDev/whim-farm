@@ -630,7 +630,7 @@ test('a barn owl circles the nearest ripe forage patch after every third bite', 
 
 test('the deck never offers a card past its last useful rank', async () => {
   const { offers } = await import('../lib/grazing.mjs');
-  const maxed = { nose: 1, owl: 1, gate: 1, stash: 3, clover: 4, butter: 1, fence: 1, dinner: 1, mud: 1, picky: 1 };
+  const maxed = { nose: 1, owl: 1, gate: 1, stash: 3, clover: 4, butter: 1, fence: 1, dinner: 1, mud: 1, picky: 1, chew: 1, fever: 1, goose: 1, picnic: 1, burr: 1 };
   for (let level = 1; level < 200; level++) {
     const deck = offers(`deck-${level}`, level, maxed);
     assert.equal(deck.length, 3);
@@ -839,7 +839,7 @@ test('active disasters take hearts on exposure; death returns only this cow to t
 
 test('taking the same food magnet twice extends reach without multiplying food points', async () => {
   const { begin, feed, need, pick, rangeBonus, bonus } = await import('../lib/grazing.mjs');
-  const run = begin('grazing-22', Date.now()); // this picker offers the magnet at both levels
+  const run = begin('grazing-137', Date.now()); // this picker offers the magnet at both levels
   for (const level of [1, 2]) {
     const before = rangeBonus(run);
     while (run.xp < need(level)) feed(run, 2);
@@ -1077,4 +1077,162 @@ test('chuck wagon: every third different patch drops a half-price bale anyone ne
   tick(1300);
   assert.equal((await c.act('forage', { zone: bale.zone })).status, 409);
   assert.ok(!(await pal.report()).forage.some((f: { zone: string }) => f.zone === bale.zone));
+});
+
+// Batch 3 cards. Each starts from a real first bite, then hands the cow one card in the test db.
+type Grazer = Awaited<ReturnType<typeof cow>>;
+async function eatBale(c: Grazer, extra: object = {}) {
+  await c.report();
+  const i = c.bales.reduce((best, b, j, all) => !b.in && (all[best].in || Math.hypot(c.x-b.x,c.z-b.z) < Math.hypot(c.x-all[best].x,c.z-all[best].z)) ? j : best, 0);
+  await c.travelTo(c.bales[i].x, c.bales[i].z);
+  tick(1300);
+  const r = await c.act('hay', { bale: i, ...extra });
+  assert.equal(r.status, 200);
+  return r.body;
+}
+
+test('chew it twice: every fourth bite repeats the previous bite\'s base cargo, never its bonus', async () => {
+  const room = 'test-chew', c = await cow('chewer', room);
+  await c.eatNearest();
+  setRun(room, 'chewer', "'$.run.buffs.chew',1,'$.run.buffs.tour',1,'$.run.chewBites',0");
+  const one = await eatBale(c), two = await eatBale(c);
+  assert.equal(two.grazing.cargo - one.grazing.cargo, 2);
+  const truffle = await eatZone(c, 'find'); // third bite: 8 base, +5 taste tour bonus
+  assert.equal(truffle.grazing.cargo - two.grazing.cargo, 8 + 5);
+  const hay = await eatBale(c); // fourth: the hay remembers the truffle's 8, not the 13
+  assert.deepEqual([hay.grazing.cargo - truffle.grazing.cargo, hay.grazing.chews, hay.grazing.chewed], [2 + 8, 1, 8]);
+  const fifth = await eatBale(c);
+  assert.deepEqual([fifth.grazing.cargo - hay.grazing.cargo, fifth.grazing.chews], [2, 1]);
+  const pts = (await c.report()).pts;
+  assert.equal(pts, 2 + 2 + 2 + 8 + 2 + 2); // the repeat is cargo, never extra points
+});
+
+test('hay fever: the fifth hay bite sneezes one ripe wild patch the snout points at into cargo, shared like any harvest', async () => {
+  const room = 'test-fever', c = await cow('sneezer', room), pal = await cow('fever pal', room);
+  await c.eatNearest();
+  setRun(room, 'sneezer', "'$.run.buffs.fever',1,'$.run.feverBites',3");
+  // forage bites don't count toward the fifth hay bite
+  const berry = await eatZone(c, c.forage[0].zone);
+  assert.equal(berry.grazing.feverBites, 3);
+  const fourth = await eatBale(c);
+  assert.deepEqual([fourth.grazing.feverBites, fourth.grazing.sneezes], [4, 0]);
+  // facing away: the sneeze goes off but harvests nothing
+  await c.report();
+  const i = c.bales.findIndex(b => !b.in), bale = c.bales[i];
+  await c.travelTo(bale.x, bale.z);
+  const patch = c.forage.filter(f => !f.in).sort((p, q) => Math.hypot(p.x-c.x,p.z-c.z) - Math.hypot(q.x-c.x,q.z-c.z))[0];
+  const facing = Math.atan2(-(patch.x - c.x), -(patch.z - c.z));
+  tick(1300);
+  const away = (await c.act('hay', { bale: i, yaw: facing + Math.PI })).body;
+  assert.deepEqual([away.grazing.cargo - fourth.grazing.cargo, away.grazing.sneezes, away.grazing.sneezed], [2, 1, null]);
+  // the fifth bite facing the nearest ripe patch takes it, for its base price
+  setRun(room, 'sneezer', "'$.run.feverBites',4");
+  await c.report();
+  const j = c.bales.findIndex(b => !b.in);
+  await c.travelTo(c.bales[j].x, c.bales[j].z);
+  const target = c.forage.filter(f => !f.in).sort((p, q) => Math.hypot(p.x-c.x,p.z-c.z) - Math.hypot(q.x-c.x,q.z-c.z))[0] as Bale & { zone: string; pts: number };
+  assert.ok(Math.hypot(target.x - c.x, target.z - c.z) <= 90);
+  await pal.travelTo(target.x, target.z); // a second cow waits at the patch
+  assert.ok(pal.forage.some(f => f.zone === target.zone && f.x === target.x && f.z === target.z && !f.in));
+  tick(1300);
+  const aim = Math.atan2(-(target.x - c.x), -(target.z - c.z));
+  const hit = (await c.act('hay', { bale: j, yaw: aim })).body;
+  assert.deepEqual(hit.grazing.sneezed, { zone: target.zone, x: target.x, z: target.z, pts: target.pts });
+  assert.equal(hit.grazing.cargo - away.grazing.cargo, 2 + target.pts);
+  assert.ok(hit.forage.find((f: { zone: string }) => f.zone === target.zone).in > 0);
+  assert.equal((await pal.act('forage', { zone: target.zone })).status, 409);
+});
+
+test('golden goose: eats one cargo a bite, lays a 15-cargo egg after six, and only one cow can pick it up', async () => {
+  const room = 'test-goose', c = await cow('goosey', room), pal = await cow('egg thief', room), far = await cow('far cow', room);
+  await c.eatNearest(); await pal.eatNearest(); await far.eatNearest();
+  setRun(room, 'goosey', "'$.run.buffs.goose',1,'$.run.gooseFed',0");
+  let last = (await c.report()).grazing.cargo;
+  for (let i = 1; i <= 5; i++) {
+    const b = await eatBale(c);
+    assert.deepEqual([b.grazing.cargo - last, b.grazing.eggs.length], [1, 0]);
+    last = b.grazing.cargo;
+  }
+  const laid = await eatBale(c);
+  assert.equal(laid.grazing.cargo - last, 1);
+  assert.equal(laid.grazing.eggs.length, 1);
+  const egg = laid.grazing.eggs[0];
+  const take = (who: Grazer) => post(graze, { session: who.session, seq: ++who.seq, life: who.life, x: who.x, z: who.z, action: 'egg', id: egg.id });
+  assert.equal((await take(far)).status, 409); // too far away
+  await pal.travelTo(egg.x + 1, egg.z);
+  const before = (await pal.report()).grazing.cargo;
+  const got = await take(pal);
+  assert.deepEqual([got.status, got.body.grazing.cargo - before], [200, 15]);
+  assert.equal((await take(c)).status, 409); // already taken
+  assert.deepEqual((await c.report()).grazing.eggs, []);
+  assert.equal((await c.report()).grazing.cargo, laid.grazing.cargo);
+});
+
+test('picnic blanket: four bites then three still seconds heal a heart for her and hurt cows within 8m, never past full', async () => {
+  const room = 'test-picnic', c = await cow('picnicker', room), near = await cow('close friend', room), away = await cow('far friend', room);
+  await c.eatNearest();
+  setRun(room, 'picnicker', "'$.run.buffs.picnic',1,'$.run.blanket',2");
+  assert.equal((await eatBale(c)).grazing.blanket, 3); // one bite, one charge
+  const spot = { x: c.x, z: c.z };
+  await near.travelTo(spot.x + 4, spot.z); await away.travelTo(spot.x + 14, spot.z);
+  const hurt = (who: string, hp: number) => setRun(room, who, `'$.hp',${hp},'$.run.hp',${hp}`);
+  hurt('picnicker', 2); hurt('close friend', 1); hurt('far friend', 1);
+  const charged = await eatBale(c); // fourth bite charges the blanket
+  assert.equal(charged.grazing.blanket, 4);
+  // she settles, then steps early: the charge stays and the three seconds start over from the new spot
+  const wait = async () => { tick(1000); await near.report(); await away.report(); return c.report(); };
+  await wait(); tick(1000); await c.report(c.x + 1, c.z);
+  await wait();
+  let r = await wait(); // three seconds after she first settled, two after the step
+  assert.deepEqual([r.health, r.grazing.blanket], [2, 4]);
+  r = await wait();
+  assert.deepEqual([r.health, r.grazing.blanket, r.grazing.picnics, r.grazing.healed], [3, 0, 1, 1]);
+  assert.equal((await near.report()).health, 2);
+  assert.equal((await away.report()).health, 1);
+  // at full hearts she stays at three while a hurt friend still gets a heart
+  setRun(room, 'picnicker', "'$.run.blanket',4");
+  for (let i = 0; i < 4; i++) { tick(1000); await near.report(); r = await c.report(); }
+  assert.deepEqual([r.health, r.grazing.blanket, r.grazing.picnics], [3, 0, 2]);
+  assert.equal((await near.report()).health, 3);
+  // with nobody hurt nearby, the blanket keeps its charge
+  setRun(room, 'picnicker', "'$.run.blanket',4");
+  for (let i = 0; i < 4; i++) { tick(1000); await near.report(); r = await c.report(); }
+  assert.deepEqual([r.health, r.grazing.blanket, r.grazing.picnics], [3, 4, 2]);
+});
+
+test('burr coat: the first three wild patches after a brush stick burrs; a moo shakes them off for +2 cargo each', async () => {
+  const room = 'test-burr', c = await cow('burry', room);
+  await c.eatNearest();
+  setRun(room, 'burry', "'$.run.buffs.burr',1");
+  const zone = c.forage[0].zone;
+  const unbrushed = await eatZone(c, zone);
+  assert.equal(unbrushed.grazing.burrs, 0);
+  await c.travelTo(BRUSH.x, BRUSH.z + 2);
+  tick(19_000);
+  assert.equal((await c.act('brush')).status, 200);
+  const hay = await eatBale(c); // hay is no wild patch
+  assert.equal(hay.grazing.burrs, 0);
+  let last;
+  for (let i = 1; i <= 4; i++) last = await eatZone(c, zone);
+  assert.equal(last.grazing.burrs, 3);
+  tick(1000);
+  const before = last.grazing.cargo;
+  const moo = await c.act('moo');
+  assert.deepEqual([moo.body.grazing.cargo - before, moo.body.grazing.burrs, moo.body.awarded], [6, 0, 0]);
+  tick(1000);
+  assert.equal((await c.act('moo')).body.grazing.cargo, before + 6);
+  assert.equal((await eatZone(c, zone)).grazing.burrs, 0); // only three per brush
+  setRun(room, 'burry', "'$.run.burrs',3,'$.run.cargo',598");
+  tick(1000);
+  assert.equal((await c.act('moo')).body.grazing.cargo, 600); // cargo still stops at 600
+  // with dinner bell, a full coat makes that moo ring twice; a partial coat or a bare moo rings once
+  setRun(room, 'burry', "'$.run.buffs.dinner',1,'$.run.burrs',3,'$.run.cargo',10");
+  tick(1000);
+  const full = (await c.act('moo')).body.grazing;
+  assert.deepEqual([full.dinner.echo, full.cargo], [true, 16]);
+  setRun(room, 'burry', "'$.run.burrs',2");
+  tick(1000);
+  assert.ok(!(await c.act('moo')).body.grazing.dinner.echo);
+  tick(1000);
+  assert.ok(!(await c.act('moo')).body.grazing.dinner.echo);
 });

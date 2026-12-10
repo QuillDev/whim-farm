@@ -116,6 +116,10 @@ export function createB2Cues({ scene, camera, toast }) {
       if (seen.dinner && seen.dinner !== prev.dinner) {
         if (grazing.dinner.rings.length) ringFood(grazing.dinner.rings, camera.position);
         else toast('no ripe food near enough to ring', 1400);
+        if (grazing.dinner.echo && grazing.dinner.rings.length) {
+          const again = grazing.dinner.rings;
+          setTimeout(() => { ringFood(again, camera.position); toast('the burrs ring the dinner bell again', 1600); }, 900);
+        }
       }
       if (seen.craved > prev.craved) {
         setTimeout(() => toast('craving met! +12 cargo', 1800), 1700);

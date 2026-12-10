@@ -3,6 +3,7 @@ import { lambertMaterial } from '../gpu.mjs';
 import { playBell, playSniff } from './audio.mjs';
 import { createB2Cues } from './perks-b2.mjs';
 import { createB4Cues } from './perks-b4.mjs';
+import { createB3Cues } from './perks-b3.mjs';
 
 // Page-side cues for buffs the server already priced: the sniffing snout, the barn owl,
 // the cowbell and recipe toasts. Nothing here changes points.
@@ -56,6 +57,7 @@ export function createPerkCues({ scene, camera, snout, toast, world }) {
   let flying = false;
   const b2 = createB2Cues({ scene, camera, toast });
   const b4 = createB4Cues({ scene, toast, world });
+  const b3 = createB3Cues({ scene, snout, toast });
 
   return {
     b2,
@@ -65,7 +67,15 @@ export function createPerkCues({ scene, camera, snout, toast, world }) {
     get owl() {
       return { visible: owl.visible, flying, x: owl.position.x, z: owl.position.z };
     },
+    get b3() {
+      return b3.state;
+    },
+    // What batch 3 needs from the page: the graze channel (egg pickups) and the ground height.
+    connect(ctx) {
+      b3.connect(ctx);
+    },
     update(grazing) {
+      b3.update(grazing);
       run = grazing ?? null;
       b2.update(run);
       b4.update(run);
@@ -97,6 +107,7 @@ export function createPerkCues({ scene, camera, snout, toast, world }) {
     tick({ player, forage, now, t }) {
       b2.tick({ player, now });
       b4.tick({ player, now, t });
+      b3.tick({ player, now, t });
       // Barn owl: ride on her back until a fresh call, circle the patch, land when she arrives.
       if (owl.visible) {
         const wings = owl.userData.wings;

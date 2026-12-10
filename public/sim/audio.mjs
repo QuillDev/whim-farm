@@ -314,3 +314,51 @@ export function playWhoosh(volume = 0.2) {
     // Ignore audio failures.
   }
 }
+
+// Hay fever: a breathy build-up and a sharp achoo.
+export function playSneeze(volume = 0.3) {
+  try {
+    const ctx = getContext();
+    const t = ctx.currentTime;
+    for (const [start, dur, freq, vol] of [[0, 0.35, 900, volume * 0.4], [0.4, 0.18, 2600, volume]]) {
+      const buf = ctx.createBuffer(1, ctx.sampleRate * dur, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let j = 0; j < data.length; j++) data[j] = (Math.random() * 2 - 1) * Math.sin((Math.PI * j) / data.length);
+      const src = ctx.createBufferSource();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      src.buffer = buf;
+      filter.type = 'bandpass';
+      filter.frequency.value = freq;
+      gain.gain.value = vol;
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(t + start);
+    }
+  } catch {
+    // Ignore audio failures.
+  }
+}
+
+// Golden goose: a short nasal honk.
+export function playHonk(volume = 0.2) {
+  try {
+    const ctx = getContext();
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(420, t);
+    osc.frequency.exponentialRampToValueAtTime(300, t + 0.22);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(volume, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.27);
+  } catch {
+    // Ignore audio failures.
+  }
+}
