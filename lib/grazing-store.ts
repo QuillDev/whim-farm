@@ -68,14 +68,14 @@ function closest(charge: Seg, a: Spot, b: Spot, from: number, now: number) {
 }
 type Exposure = { slot: number; kind: string; starts: number; until: number };
 export function settleDamage(db: DatabaseSync, room: string, s: State, a: Spot, b: Spot, now: number,
-  safe: boolean, exposure: Exposure | null) {
+  safe: boolean, exposure: Exposure | null, bisonProof = false) {
   let cause: string | undefined;
   function hit(n: number, why: string) {
     const hp = applyHit(s.run ?? s, n);
     if (hp !== s.hp || !s.run) cause = why;
     s.hp = hp;
   }
-  if (!safe) {
+  if (!safe && !bisonProof) {
     const charges = stmt(db, 'select seg from bison_charges where room=? and t0>? and t0 between ? and ? order by t0')
       .all(room, s.lastCharge, Math.max(s.checked, now - 60_000) - 2500, now);
     for (const row of charges) {

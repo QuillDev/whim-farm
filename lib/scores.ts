@@ -23,12 +23,17 @@ const RULES = {
   brush: { pts: 5, cooldownMs: 19_000 }, // the sim pays once per 20s
   herd: { pts: 10, cooldownMs: 59_000 }, // the sim pays once a minute
   moo: { pts: 2, cooldownMs: 400 }, // per cow in the chorus; moos are 500ms apart
+  charge: { pts: 0, cooldownMs: 15_000 }, // a bison player's lunge; the price is taken from the cow she hits
 } as const;
 type Kind = keyof typeof RULES;
 const MAX_CHORUS = 8;
 const CHORUS_GAP_MS = 2500; // moos less than 2s apart chain, plus lag
 const LIVE_MS = 45_000;
 const ONLINE_MS = 10_000; // a cow in the pasture reports where she is every second
+// Players drawn without p2p, and the only ones a lunge can hit: reported in the last 3s, nearby.
+const NEAR_MS = 3_000, NEAR_RANGE = 50, NEAR_MAX = 15;
+// A lunge is a short straight trot just after a report, so it can't start from an old position.
+const CHARGE_FRESH_MS = 2_000, CHARGE_MIN = 2, CHARGE_MAX = 8, CHARGE_REACH = 2.4, CHARGE_TAKE = 3;
 const BOARD_SIZE = 200;
 
 const BALES = 12;
@@ -145,6 +150,13 @@ function db(): DatabaseSync {
   if ((d.prepare("pragma user_version").get() as { user_version: number }).user_version < 3) {
     d.exec("alter table cows add column chunk_world integer not null default 0; pragma user_version = 3");
   }
+  if ((d.prepare("pragma user_version").get() as { user_version: number }).user_version < 4) {
+    d.exec(`alter table sessions add column animal text not null default 'cow';
+      alter table cows add column reported integer not null default 0;
+      create table charge_hits (room text not null, name text not null, by text not null, pts integer not null,
+        dx real not null, dz real not null, at integer not null, sent integer not null, primary key (room, name));
+      pragma user_version = 4`);
+  }
   initGrazing(d);
   initB3(d);
   g.whimFarmDb = d;
@@ -248,6 +260,8 @@ function wagonsNear(room: string, p: Spot, now: number) {
 }
 
 const DOOR = { x: BARN.x, z: BARN.z + BARN.d / 2 + 2 };
+const safeGround = (room: string, p: Spot) => atDoor(p) || Math.hypot(p.x - SPAWN.x, p.z - SPAWN.z) < 7 ||
+  Math.hypot(p.x - BRUSH.x, p.z - BRUSH.z) < 7 || memorial(room, p);
 const atDoor = (p: Spot) => Math.hypot(p.x - BARN.x, p.z - BARN.z - BARN.d / 2) <= 4;
 function memorial(room: string, p: Spot) {
   const m = worldFor(room).seaCow;
@@ -261,14 +275,14 @@ function atomic<T>(fn: () => T) {
   try { const value = fn(); d.exec('commit'); return value; }
   catch (err) { d.exec(err instanceof Refusal ? 'commit' : 'rollback'); throw err; }
 }
-export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
+export function startSession(nameIn: unknown, roomIn: unknown, keyIn: unknown, animalIn?: unknown) {
   return atomic(() => {
-    const session = openSession(nameIn, roomIn, keyIn);
+    const session = openSession(nameIn, roomIn, keyIn, animalIn === "bison" ? "bison" : "cow");
     if (session.room === 'pasture') countVisit('joined');
     return session;
   });
 }
-function openSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
+function openSession(nameIn: unknown, roomIn: unknown, keyIn: unknown, animal: string) {
   const name = cleanName(nameIn);
   if (!name) throw new Refusal(400, "name required");
   const room = cleanRoom(roomIn);
@@ -276,25 +290,25 @@ function openSession(nameIn: unknown, roomIn: unknown, keyIn: unknown) {
   const id = randomBytes(16).toString("hex");
   const now = Date.now();
   const d = db();
-  stmt(d, "insert into sessions values (?, ?, ?, ?, ?)").run(id, room, name, now, now);
+  stmt(d, "insert into sessions values (?, ?, ?, ?, ?, ?)").run(id, room, name, now, now, animal);
   const old = stmt(d, `select c.x,c.z,c.at,c.chunk_world from cows c join sessions s on c.session=s.id
     where s.room=? and s.name=? order by s.created_at desc,s.rowid desc limit 1`).get(room, name) as (Spot & { chunk_world: number; at: number }) | undefined;
   // Rotate the bearer token; keep position, food availability and the one cow's build.
   const pos = old ?? SPAWN;
-  stmt(d, "insert into cows values (?, ?, ?, ?, 0, 0, ?)").run(id, pos.x, pos.z, old?.at ?? now, old?.chunk_world ?? 1);
+  stmt(d, "insert into cows values (?, ?, ?, ?, 0, 0, ?, ?)").run(id, pos.x, pos.z, old?.at ?? now, old?.chunk_world ?? 1, now);
   stmt(d, `delete from cows where session in (select id from sessions where room=? and name=? and id!=?)`).run(room, name, id);
   stmt(d, 'update sessions set last_seen=0 where room=? and name=? and id!=? and last_seen!=0').run(room, name, id);
   stmt(d, "insert into scores values (?, ?, 0) on conflict do nothing").run(room, name);
   const checked = checkCow(cowOf(id), 0, pos.x, pos.z, undefined, true);
-  return { ...view(checked), session: id, name, room, key, ...foodOf(checked.now, room, checked.cow, checked.weather), now: checked.now, bison: checked.bison, calves: calvesOf(room, checked.now, checked.online), coats: coatsOnline(room, checked.now) };
+  return { ...view(checked), session: id, name, room, key, animal, ...foodOf(checked.now, room, checked.cow, checked.weather), now: checked.now, bison: checked.bison, players: playersNear(checked.cow, checked.now), calves: calvesOf(room, checked.now, checked.online), coats: coatsOnline(room, checked.now) };
 }
 
-type Cow = { session: string; room: string; name: string; x: number; z: number; at: number; seq: number; seen: number; recovered?: boolean };
+type Cow = { session: string; room: string; name: string; animal: string; x: number; z: number; at: number; reported: number; seq: number; seen: number; recovered?: boolean };
 
 function cowOf(id: unknown): Cow {
   const session = String(id ?? "");
   const d = db();
-  const row = stmt(d, "select s.room, s.name, c.x, c.z, c.at, c.seq, c.seen, c.chunk_world from sessions s join cows c on c.session = s.id where s.id = ?")
+  const row = stmt(d, "select s.room, s.name, s.animal, c.x, c.z, c.at, c.reported, c.seq, c.seen, c.chunk_world from sessions s join cows c on c.session = s.id where s.id = ?")
     .get(session) as (Omit<Cow, "session"> & { chunk_world: number }) | undefined;
   if (!row && stmt(d, 'select 1 from sessions where id=?').get(session)) throw new Refusal(410, 'another tab owns this cow');
   if (!row) throw new Refusal(404, "unknown session");
@@ -393,8 +407,8 @@ function walk(cow: Cow, x: unknown, z: unknown, now: number, weather: Weather) {
 }
 
 function save(cow: Cow) {
-  stmt(db(), "update cows set x = ?, z = ?, at = ?, seq = ?, seen = ? where session = ?")
-    .run(cow.x, cow.z, cow.at, cow.seq, cow.seen, cow.session);
+  stmt(db(), "update cows set x = ?, z = ?, at = ?, reported = ?, seq = ?, seen = ? where session = ?")
+    .run(cow.x, cow.z, cow.at, cow.reported, cow.seq, cow.seen, cow.session);
 }
 
 function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown, opening = false) {
@@ -404,9 +418,9 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   const weather = weatherOf(cow.room, now);
   const walked = !opening && fresh && !wrongLife ? walk(cow, x, z, now, weather) : { clamped: false, changes: undefined };
   const clamped = walked.clamped;
+  if (!opening && fresh && !wrongLife) cow.reported = now;
   if (s.run && !opening && fresh && !wrongLife) stride(s.run, worldFor(cow.room).biomeAt, before, cow, now);
-  const safe = atDoor(cow) || Math.hypot(cow.x - SPAWN.x, cow.z - SPAWN.z) < 7 ||
-    Math.hypot(cow.x - BRUSH.x, cow.z - BRUSH.z) < 7 || memorial(cow.room, cow);
+  const safe = safeGround(cow.room, cow);
   const { e, scale } = weather;
   // A cow who stays at the warned site is exposed even if her next report
   // arrives after the storm. Wildfire spreads from 4m to 27m during activity.
@@ -415,8 +429,9 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
       starts: e.start + (60000 + (e.kind === 'wildfire' ? 5000 * Math.max(0, Math.hypot(cow.x-e.x,cow.z-e.z)-4) : 0)) / scale } : null;
   save(cow);
   const online = cowsOnline(cow.room, now);
-  const bison = bisonOf(cow.room, now, online);
-  const damage = settleDamage(d, cow.room, s, before, cow, now, safe, exposure);
+  // BISON1 leaves bison players alone: she neither picks them nor hurts them.
+  const bison = bisonOf(cow.room, now, online.filter(c => c.animal !== "bison"));
+  const damage = settleDamage(d, cow.room, s, before, cow, now, safe, exposure, cow.animal === "bison");
   if (cow.room === 'pasture') {
     if (opening) {
       s.awaitingFirstBite = true;
@@ -451,12 +466,29 @@ function withEggs<T extends { grazing: object | null }>(snap: T, cow: Cow, now: 
   return snap;
 }
 function view({ cow, s, event, now }: Checked) {
-  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), coat: coatOf(cow.name, now), ...withEggs(snapshot(s), cow, now), ...event };
+  return { x: cow.x, z: cow.z, rev: s.rev, pts: ptsOf(cow.room, cow.name), coat: coatOf(cow.name, now), ...withEggs(snapshot(s), cow, now), ...event, ...chargedOf(cow) };
+}
+// A cow hit by a bison player hears about it once, on her next response, to play the knockback.
+function chargedOf(cow: Cow) {
+  const hit = stmt(db(), "select by, pts, dx, dz, at from charge_hits where room = ? and name = ? and sent = 0").get(cow.room, cow.name) as
+    { by: string; pts: number; dx: number; dz: number; at: number } | undefined;
+  if (!hit) return {};
+  stmt(db(), "update charge_hits set sent = 1 where room = ? and name = ?").run(cow.room, cow.name);
+  return { charged: { by: hit.by, pts: hit.pts, dx: hit.dx, dz: hit.dz, at: hit.at } };
+}
+// Other players who reported a moment ago, nearest first, so a page without p2p can still draw them.
+function playersNear(cow: Cow, now: number) {
+  const rows = stmt(db(), `select s.name, s.animal, c.x, c.z from sessions s join cows c on c.session = s.id
+    where s.room = ? and s.name != ? and c.reported > ? and c.x between ? and ? and c.z between ? and ?`)
+    .all(cow.room, cow.name, now - NEAR_MS, cow.x - NEAR_RANGE, cow.x + NEAR_RANGE, cow.z - NEAR_RANGE, cow.z + NEAR_RANGE) as
+    { name: string; animal: string; x: number; z: number }[];
+  const far = (p: Spot) => Math.hypot(p.x - cow.x, p.z - cow.z);
+  return rows.filter(p => far(p) <= NEAR_RANGE).sort((a, b) => far(a) - far(b)).slice(0, NEAR_MAX);
 }
 export function move(sessionId: unknown, seq: unknown, x: unknown, z: unknown, life?: unknown) {
   return atomic(() => {
     const cow = cowOf(sessionId), checked = checkCow(cow, seq, x, z, life), now = checked.now;
-    return { ...view(checked), clamped: checked.clamped, ...foodOf(now, cow.room, cow, checked.weather, checked.changes), now, bison: checked.bison, calves: calvesOf(cow.room, now, checked.online), coats: coatsOnline(cow.room, now) };
+    return { ...view(checked), clamped: checked.clamped, ...foodOf(now, cow.room, cow, checked.weather, checked.changes), now, bison: checked.bison, players: playersNear(cow, now), calves: calvesOf(cow.room, now, checked.online), coats: coatsOnline(cow.room, now) };
   });
 }
 
@@ -499,12 +531,12 @@ function liveCows(room: string) {
 function cowsOnline(room: string, now: number) {
   const rows = stmt(
     db(),
-    `select s.name, c.x, c.z from sessions s join cows c on c.session = s.id
+    `select s.name, s.animal, c.x, c.z from sessions s join cows c on c.session = s.id
      where s.room = ? and s.last_seen > ? order by s.last_seen desc`,
-  ).all(room, now - ONLINE_MS) as { name: string; x: number; z: number }[];
+  ).all(room, now - ONLINE_MS) as { name: string; animal: string; x: number; z: number }[];
   if (rows.length <= 1) return rows;
   const seen = new Set<string>();
-  const out: { name: string; x: number; z: number }[] = [];
+  const out: typeof rows = [];
   for (const r of rows) {
     if (seen.has(r.name)) continue;
     seen.add(r.name);
@@ -556,6 +588,11 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   const kind = kindIn as Kind;
   const cow = cowOf(sessionId);
   const d = db();
+  const from = { x: cow.x, z: cow.z };
+  if (kind === "charge") {
+    // A refused lunge still uses up its number, so the same request can't be tried again later.
+    try { aimCharge(cow, x, z); } catch (err) { takeSeq(cow, seq); save(cow); throw err; }
+  }
   const checked = checkCow(cow, seq, x, z, life), now = checked.now;
   if (checked.event.home) return { ...view(checked), awarded: 0 };
   if (!checked.fresh) throw new Refusal(409, 'stale claim');
@@ -566,6 +603,7 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
     | undefined;
   if (last && now - last.at < RULES[kind].cooldownMs) throw new Refusal(429, "too soon");
 
+  if (kind === "charge") return charge(checked, from);
   let pts: number = RULES[kind].pts;
   const w = worldFor(room);
   if (kind === "repair") {
@@ -686,6 +724,47 @@ function scoreClaim(sessionId: unknown, seq: unknown, kindIn: unknown, x: unknow
   ).run(room, name, pts);
   const unchanged = !edible && kind !== "repair" ? checked.changes : undefined;
   return { ...view(checked), awarded: pts, ...foodOf(now, room, cow, checked.weather, unchanged), now, coats: coatsOnline(room, now), ...(calf ? { calf } : {}) };
+}
+
+// A lunge only starts from a fresh report and is one short trot: no old positions, no saved-up jumps.
+function aimCharge(cow: Cow, x: unknown, z: unknown) {
+  if (cow.animal !== "bison") throw new Refusal(403, "only a bison can charge");
+  if (typeof x !== "number" || typeof z !== "number") throw new Refusal(400, "position required");
+  const since = Date.now() - cow.reported, length = Math.hypot(x - cow.x, z - cow.z);
+  if (since > CHARGE_FRESH_MS) throw new Refusal(409, "stale charge");
+  if (length < CHARGE_MIN || length > CHARGE_MAX || length > MAX_SPEED * since / 1000 + 1) throw new Refusal(409, "not a lunge");
+  // Straight only: a lunge never takes the detour a saved-up walk may, so it can't round a fence or a wall.
+  const w = worldFor(cow.room), changes = localChanges(db(), cow.room, cow.x, cow.z, Date.now());
+  const straight = w.travel(cow.x, cow.z, x, z, COW_RADIUS, 0, closedCells(changes), activeBales(w, changes));
+  if (Math.hypot(straight.x - x, straight.z - z) > 1e-6) throw new Refusal(409, "charge blocked");
+}
+function charge(checked: Checked, from: Spot) {
+  const { cow, now } = checked, { room, name } = cow, d = db(), w = worldFor(room);
+  if (checked.clamped) throw new Refusal(409, "charge blocked");
+  const changes = localChanges(d, room, from.x, from.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
+  const length = Math.hypot(cow.x - from.x, cow.z - from.z), dx = (cow.x - from.x) / length, dz = (cow.z - from.z) / length;
+  const miss = () => ({ ...view(checked), awarded: 0, hit: null });
+  if (safeGround(room, from) || safeGround(room, cow)) return miss();
+  const rows = stmt(d, `select s.name, c.x, c.z from sessions s join cows c on c.session = s.id
+    left join charge_hits h on h.room = s.room and h.name = s.name
+    where s.room = ? and s.name != ? and c.reported > ? and (h.at is null or h.at <= ?)`)
+    .all(room, name, now - NEAR_MS, now - RULES.charge.cooldownMs) as { name: string; x: number; z: number }[];
+  let victim: { name: string; gap: number } | null = null;
+  for (const v of rows) {
+    const k = Math.min(length, Math.max(0, (v.x - from.x) * dx + (v.z - from.z) * dz));
+    const touch = { x: from.x + dx * k, z: from.z + dz * k }, gap = Math.hypot(v.x - touch.x, v.z - touch.z);
+    if (gap > CHARGE_REACH || (victim && victim.gap <= gap) || safeGround(room, v)) continue;
+    const reach = w.travel(touch.x, touch.z, v.x, v.z, .2, 0, avoid, extras); // no horns through a wall
+    if (Math.hypot(reach.x - v.x, reach.z - v.z) <= 1e-6) victim = { name: v.name, gap };
+  }
+  if (!victim) return miss();
+  const take = Math.min(CHARGE_TAKE, ptsOf(room, victim.name));
+  stmt(d, "update scores set pts = pts - ? where room = ? and name = ?").run(take, room, victim.name);
+  stmt(d, "update scores set pts = pts + ? where room = ? and name = ?").run(take, room, name);
+  stmt(d, `insert into charge_hits values (?, ?, ?, ?, ?, ?, ?, 0) on conflict do update set
+    by = excluded.by, pts = excluded.pts, dx = excluded.dx, dz = excluded.dz, at = excluded.at, sent = 0`).run(room, victim.name, name, take, dx, dz, now);
+  stmt(d, "insert into cooldowns values (?, ?, 'charge', ?) on conflict do update set at = excluded.at").run(room, name, now);
+  return { ...view(checked), awarded: take, hit: { name: victim.name, pts: take } };
 }
 
 export function board(roomIn: unknown, sessionId?: unknown) {

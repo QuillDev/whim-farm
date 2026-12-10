@@ -28,8 +28,8 @@ type Bale = { x: number; z: number; in: number };
 
 // a cow played the way the page plays her: every request numbered, trotting, saying where she is every second.
 // a laggy cow waits three seconds between reports.
-async function cow(name: string, room: string, key = "", { speed = 5, lag = false } = {}) {
-  const s = (await post(session, { name, room, key })).body;
+async function cow(name: string, room: string, key = "", { speed = 5, lag = false, animal = "cow" } = {}) {
+  const s = (await post(session, { name, room, key, animal })).body;
   const c = {
     session: s.session as string,
     key: s.key as string,
@@ -1235,4 +1235,114 @@ test('burr coat: the first three wild patches after a brush stick burrs; a moo s
   assert.ok(!(await c.act('moo')).body.grazing.dinner.echo);
   tick(1000);
   assert.ok(!(await c.act('moo')).body.grazing.dinner.echo);
+});
+
+// A bison player's lunge: a fresh report where she starts, then the charge 0.75s later from where it ended.
+async function lunge(b: Awaited<ReturnType<typeof cow>>, from: { x: number; z: number }, to: { x: number; z: number }, wait = 750) {
+  await b.report(from.x, from.z);
+  tick(wait);
+  return b.act("charge", { x: to.x, z: to.z });
+}
+
+test("a bison player's lunge moves at most 3 board points from the cow she hits, once, never below zero", async () => {
+  const room = "test-pvp";
+  const prey = await cow("prey", room), bully = await cow("bully", room, "", { animal: "bison" });
+  await prey.eatNearest(); await prey.eatNearest();
+  const spot = [[30, 30], [30, -10], [-30, 30], [20, 0]].map(([x, z]) => ({ x, z }))
+    .find(p => [0, 1, 2, 3, 4, 5, 6].every(k => prey.world.free(p.x - k, p.z, .8, undefined, prey.bales)))!;
+  await prey.travelTo(spot.x, spot.z);
+  await bully.travelTo(spot.x - 5, spot.z);
+  await prey.report();
+  const start = { x: bully.x, z: bully.z }, end = { x: bully.x + 4.5, z: bully.z };
+
+  // the cow sees the bison nearby; no one sees herself
+  const seen = await prey.report();
+  assert.deepEqual(seen.players, [{ name: "bully", animal: "bison", x: start.x, z: start.z }]);
+
+  const hit = await lunge(bully, start, end);
+  assert.equal(hit.status, 200);
+  assert.deepEqual([hit.body.awarded, hit.body.hit, hit.body.pts], [3, { name: "prey", pts: 3 }, 3]);
+  assert.deepEqual(await boardOf(room), [{ name: "bully", pts: 3 }, { name: "prey", pts: 1 }]);
+  // the cow hears about it once, with the lunge's heading for her knockback
+  const told = await prey.report();
+  assert.deepEqual([told.charged.by, told.charged.pts, told.charged.dx, told.charged.dz], ["bully", 3, 1, 0]);
+  assert.equal((await prey.report()).charged, undefined);
+
+  // another bison can't hit her again within 15s either
+  const pack = await cow("pack", room, "", { animal: "bison" });
+  await pack.travelTo(start.x, start.z);
+  await prey.report();
+  assert.deepEqual((await lunge(pack, start, end)).body.hit, null);
+  // a resent charge and a second lunge before 15s pay nothing
+  assert.equal((await post(points, { session: bully.session, seq: bully.seq, life: bully.life, kind: "charge", ...end })).status, 409);
+  assert.equal((await lunge(bully, start, end)).status, 429);
+  assert.deepEqual(await boardOf(room), [{ name: "bully", pts: 3 }, { name: "prey", pts: 1 }, { name: "pack", pts: 0 }]);
+
+  // after the cooldown she can only take what the cow has left, and then nothing
+  for (const left of [1, 0]) {
+    tick(15_000);
+    await prey.report();
+    const again = await lunge(bully, start, end);
+    assert.deepEqual([again.status, again.body.awarded, again.body.hit?.name], [200, left, "prey"]);
+  }
+  assert.deepEqual(await boardOf(room), [{ name: "bully", pts: 4 }, { name: "pack", pts: 0 }, { name: "prey", pts: 0 }]);
+
+  // a cow that stopped reporting drops out of view
+  tick(3_500);
+  assert.deepEqual((await bully.report()).players, []);
+});
+
+test("a charge only counts as a real short lunge from a fresh spot, not from a cow, an old report, a teleport or through a fence", async () => {
+  const room = "test-pvp-cheat";
+  const prey = await cow("rail", room), bully = await cow("horns", room, "", { animal: "bison" });
+  await prey.eatNearest(); await prey.eatNearest();
+  const pts = (await boardOf(room)).find((r: { name: string }) => r.name === "rail").pts;
+  // the cow waits just outside the east fence, the bison just inside it
+  await prey.travelTo(FENCE + 1.1, 20);
+  await bully.travelTo(FENCE - 3, 20);
+  const inside = { x: bully.x, z: bully.z };
+
+  const tries: [string, () => Promise<{ status: number; body: { hit?: unknown } }>, number][] = [
+    ["a cow charging", async () => { await prey.report(); tick(750); return prey.act("charge", { x: prey.x + 4, z: prey.z }); }, 403],
+    ["from a report 3s old", async () => { await prey.report(); return lunge(bully, inside, { x: inside.x - 4, z: inside.z }, 3000); }, 409],
+    ["a 20m jump", async () => { await prey.report(); return lunge(bully, inside, { x: inside.x, z: inside.z - 20 }, 2000); }, 409],
+    ["through the fence", async () => { await prey.report(); return lunge(bully, inside, { x: FENCE + 1.5, z: 20 }); }, 409],
+  ];
+  for (const [why, go, status] of tries) {
+    tick(1000);
+    assert.deepEqual([why, (await go()).status], [why, status]);
+  }
+  // a refused lunge leaves her where she was, still inside the fence
+  assert.ok((await bully.report()).x < FENCE);
+  // a lunge along the inside of the rail passes within reach of her, but horns don't go through a fence
+  await bully.travelTo(FENCE - 1.1, 17);
+  await prey.report();
+  const along = await lunge(bully, { x: bully.x, z: bully.z }, { x: bully.x, z: 22 });
+  assert.deepEqual([along.status, along.body.hit], [200, null]);
+  assert.deepEqual((await boardOf(room)).find((r: { name: string }) => r.name === "rail").pts, pts);
+  assert.deepEqual((await boardOf(room)).find((r: { name: string }) => r.name === "horns").pts, 0);
+});
+
+test("BISON1 charges the cow and leaves the bison player standing beside her unhurt", async (t) => {
+  let n = 530; t.mock.method(Math, "random", () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  const room = "test-charge-kin";
+  const c = await cow("brave2", room), kin = await cow("kin", room, "", { animal: "bison" });
+  const report = async () => {
+    const k = (await post(move, { session: kin.session, seq: ++kin.seq, life: kin.life, x: c.x + 0.5, z: c.z })).body;
+    kin.x = k.x; kin.z = k.z;
+    return (await post(move, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z })).body;
+  };
+  let d = await report();
+  const home = bisonAt(d.bison, d.now); await c.travelTo(home.x, home.z);
+  await kin.travelTo(c.x + 0.5, c.z); d = await report();
+  for (let i = 0; d.bison.mode !== "snort" && i < 300; i++) {
+    const p = bisonAt(d.bison, Date.now()), dist = Math.hypot(p.x-d.x,p.z-d.z), step = Math.min(5, Math.max(0, dist-5));
+    tick(1000); c.x = d.x + (p.x-d.x)*step/(dist||1); c.z = d.z + (p.z-d.z)*step/(dist||1); d = await report();
+  }
+  assert.deepEqual([d.bison.mode, d.bison.target], ["snort", "brave2"]);
+  c.x = d.x; c.z = d.z;
+  tick(Math.ceil(d.bison.charge.t1 - Date.now()) + 1);
+  assert.equal((await report()).health, 1);
+  const unhurt = (await post(move, { session: kin.session, seq: ++kin.seq, life: kin.life, x: kin.x, z: kin.z })).body;
+  assert.deepEqual([unhurt.health, Math.hypot(unhurt.x - c.x - 0.5, unhurt.z - c.z) < 1], [3, true]);
 });
