@@ -4,6 +4,8 @@ import { cleanName } from './format.mjs';
 import { createLabelTexture, disposeCow } from './labels.mjs';
 
 const MAX_PEERS = 15;
+// The server's roster lists everyone who reported in the last 3s; keep a player a little past a missed snapshot.
+const ROSTER_TTL = 4000;
 const RELAYS = [
   'wss://nos.lol',
   'wss://relay.primal.net',
@@ -22,6 +24,7 @@ export function createMultiplayer({
   player,
   netStatusEl,
   makeCow,
+  makeBison,
   getMyName,
   isPlaying,
   getRange,
@@ -41,6 +44,9 @@ export function createMultiplayer({
   const net = {
     selfId: 'me',
     peers: new Map(),
+    // Players known only from the server roster (no p2p link), by name. Drawn, but not part of the herd.
+    players: new Map(),
+    roster: new Map(),
     status: 'solo',
     room: null,
     blocked: false,
@@ -193,6 +199,7 @@ export function createMultiplayer({
         z: +player.pos.z.toFixed(2),
         y: +player.yaw.toFixed(3),
         e: player.eating ? 1 : 0,
+        a: player.animal === 'bison' ? 'bison' : 'cow',
       });
     },
 
@@ -206,12 +213,13 @@ export function createMultiplayer({
       if (!p) {
         if (this.peers.size >= MAX_PEERS) return;
         const name = cleanName(d.n) || 'cow-' + String(id).slice(0, 4);
-        const cow = makeCow(name);
-        cow.userData.phase = Math.random() * 6;
-        cow.userData.fx = {};
-        cow.visible = false;
-        p = { id, name, cow, x: 0, z: 0, yaw: 0, last: 0, eating: 0 };
-        scene.add(cow);
+        // Someone already drawn from the roster keeps their model when their p2p link arrives.
+        const known = this.players.get(name);
+        this.players.delete(name);
+        p = known || { name, x: d.x, z: d.z, yaw: 0, eating: 0 };
+        p.id = id;
+        p.last = 0;
+        this.ensureModel(p, this.animalOf(name, d.a));
         this.peers.set(id, p);
         this.updateStatus();
         onPeersChange();
@@ -219,13 +227,18 @@ export function createMultiplayer({
       const name = cleanName(d.n);
       if (name && name !== p.name) {
         p.name = name;
-        const u = p.cow.userData;
-        const oldTex = u.nameTex;
-        const nextTex = createLabelTexture(name);
-        u.nameTex = nextTex;
-        if (!u.mooT || u.mooT <= 0) u.sprite.material.map = nextTex;
-        oldTex?.dispose();
+        this.removePlayer(name);
+        if (!this.ensureModel(p, this.animalOf(name, d.a))) {
+          const u = p.cow.userData;
+          const oldTex = u.nameTex;
+          const nextTex = createLabelTexture(name);
+          u.nameTex = nextTex;
+          if (!u.mooT || u.mooT <= 0) u.sprite.material.map = nextTex;
+          oldTex?.dispose();
+        }
         onPeersChange();
+      } else {
+        this.ensureModel(p, this.animalOf(p.name, d.a));
       }
       p.x = d.x;
       p.z = d.z;
@@ -258,11 +271,98 @@ export function createMultiplayer({
     drop(id) {
       const p = this.peers.get(id);
       if (!p) return;
-      scene.remove(p.cow);
-      disposeCow(p.cow);
       this.peers.delete(id);
+      // Still on the server's roster: keep drawing them from it instead of rebuilding the model.
+      const r = this.roster.get(p.name);
+      if (r && performance.now() - r.seen < ROSTER_TTL && !this.players.has(p.name)) {
+        p.last = r.seen;
+        p.id = null;
+        p.x = r.x;
+        p.z = r.z;
+        p.eating = 0;
+        this.ensureModel(p, r.animal);
+        this.players.set(p.name, p);
+      } else {
+        scene.remove(p.cow);
+        disposeCow(p.cow);
+      }
       this.updateStatus();
       onPeersChange();
+    },
+
+    // The server's word on an animal wins over what an unauthenticated peer says about itself.
+    animalOf(name, claimed) {
+      const a = this.roster.get(name)?.animal ?? claimed;
+      return a === 'bison' ? 'bison' : 'cow';
+    },
+
+    // Builds the model, or swaps it when the player changed animal. Returns true when it built one.
+    ensureModel(p, animal) {
+      if (p.cow && p.animal === animal) return false;
+      const old = p.cow;
+      const cow = animal === 'bison' ? makeBison(p.name) : makeCow(p.name);
+      cow.userData.phase = Math.random() * 6;
+      cow.userData.fx = {};
+      cow.visible = false;
+      if (old) {
+        cow.position.copy(old.position);
+        cow.rotation.y = old.rotation.y;
+        cow.visible = old.visible;
+        scene.remove(old);
+        disposeCow(old);
+      }
+      p.cow = cow;
+      p.animal = animal;
+      scene.add(cow);
+      return true;
+    },
+
+    removePlayer(name) {
+      const p = this.players.get(name);
+      if (!p) return;
+      scene.remove(p.cow);
+      disposeCow(p.cow);
+      this.players.delete(name);
+    },
+
+    // Server roster [{name, x, z, animal}] of everyone in the room who reported in the last 3s. It keeps players
+    // visible when the p2p link is down; anyone linked over p2p is drawn once, from p2p. Roster players never
+    // join net.peers, so they don't count toward the herd cap, the chorus or the herd-up at the brush.
+    syncPlayers(list) {
+      if (!Array.isArray(list)) return;
+      const now = performance.now();
+      const me = getMyName();
+      for (const r of list) {
+        const name = cleanName(r?.name);
+        if (!name || name === me || ![r.x, r.z].every(v => Number.isFinite(v) && Math.abs(v) < 2 ** 40)) continue;
+        this.roster.set(name, { x: r.x, z: r.z, animal: r.animal === 'bison' ? 'bison' : 'cow', seen: now });
+      }
+      for (const [name, r] of this.roster) if (now - r.seen > ROSTER_TTL) this.roster.delete(name);
+
+      const linked = new Set([...this.peers.values()].map(p => p.name));
+      for (const p of this.peers.values()) this.ensureModel(p, this.animalOf(p.name, p.animal));
+      // Nearest first, capped so peers plus roster players stay within the herd's draw budget.
+      const near = [...this.roster]
+        .filter(([name]) => !linked.has(name))
+        .sort(([, a], [, b]) =>
+          Math.hypot(a.x - player.pos.x, a.z - player.pos.z) - Math.hypot(b.x - player.pos.x, b.z - player.pos.z))
+        .slice(0, Math.max(0, MAX_PEERS - this.peers.size));
+      const keep = new Set(near.map(([name]) => name));
+      for (const name of [...this.players.keys()]) if (!keep.has(name)) this.removePlayer(name);
+      for (const [name, r] of near) {
+        let p = this.players.get(name);
+        if (!p) {
+          p = { id: null, name, x: r.x, z: r.z, yaw: 0, eating: 0 };
+          this.players.set(name, p);
+        } else if (Math.hypot(r.x - p.x, r.z - p.z) > 0.05) {
+          // No yaw on the roster: face the way they walked. Player yaw faces -Z at 0.
+          p.yaw = Math.atan2(r.x - p.x, r.z - p.z) - Math.PI;
+        }
+        this.ensureModel(p, r.animal);
+        p.x = r.x;
+        p.z = r.z;
+        p.last = r.seen;
+      }
     },
 
     tick(dt, t) {
@@ -273,63 +373,82 @@ export function createMultiplayer({
           this.drop(id);
           continue;
         }
-        const c = p.cow;
-        const u = c.userData;
-        const k = Math.min(1, dt * 10);
-        if (Math.hypot(p.x - player.pos.x, p.z - player.pos.z) > range + 16) {
-          c.visible = false;
+        this.animate(p, dt, t, range);
+      }
+      for (const [name, p] of this.players) {
+        if (now - p.last > ROSTER_TTL) {
+          this.removePlayer(name);
           continue;
         }
-        if (!c.visible || Math.hypot(c.position.x - p.x, c.position.z - p.z) > range) {
-          const start = travel(p.x, p.z, p.x, p.z);
-          c.position.set(start.x, 0, start.z);
-          c.visible = true;
-        }
-        const moving = Math.hypot(p.x - c.position.x, p.z - c.position.z) > 0.05;
-        const dxStep = p.x - c.position.x;
-        const dzStep = p.z - c.position.z;
-        const blend = Math.min(k, (12 * dt) / Math.max(0.001, Math.hypot(dxStep, dzStep)));
-        walkTo(c.position, c.position.x + dxStep * blend, c.position.z + dzStep * blend, COW_RADIUS);
-        c.position.y =
-          world.groundY(c.position.x, c.position.z) +
-          (moving ? Math.abs(Math.sin(t * 8)) * 0.04 : 0);
+        this.animate(p, dt, t, range);
+        // Peers get their matrices from the render pipeline; roster players aren't on its list.
+        if (p.cow.visible) p.cow.updateMatrixWorld();
+      }
+    },
 
-        // Player yaw faces -Z at 0; the cow model faces +Z.
-        const want = p.yaw + Math.PI;
-        let diff = want - c.rotation.y;
-        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-        c.rotation.y += diff * k;
+    animate(p, dt, t, range) {
+      const c = p.cow;
+      const u = c.userData;
+      const bison = p.animal === 'bison';
+      const k = Math.min(1, dt * 10);
+      if (Math.hypot(p.x - player.pos.x, p.z - player.pos.z) > range + 16) {
+        c.visible = false;
+        return;
+      }
+      if (!c.visible || Math.hypot(c.position.x - p.x, c.position.z - p.z) > range) {
+        const start = travel(p.x, p.z, p.x, p.z);
+        c.position.set(start.x, 0, start.z);
+        c.visible = true;
+      }
+      const moving = Math.hypot(p.x - c.position.x, p.z - c.position.z) > 0.05;
+      const dxStep = p.x - c.position.x;
+      const dzStep = p.z - c.position.z;
+      const blend = Math.min(k, (12 * dt) / Math.max(0.001, Math.hypot(dxStep, dzStep)));
+      walkTo(c.position, c.position.x + dxStep * blend, c.position.z + dzStep * blend, COW_RADIUS);
+      c.position.y =
+        world.groundY(c.position.x, c.position.z) +
+        (moving ? Math.abs(Math.sin(t * 8)) * 0.04 : 0);
 
+      // Player yaw faces -Z at 0; the cow model faces +Z.
+      const want = p.yaw + Math.PI;
+      let diff = want - c.rotation.y;
+      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+      c.rotation.y += diff * k;
+
+      if (bison) {
+        u.head.position.y = p.eating ? 0.95 + Math.sin(t * 18) * 0.04 : 1.15 + Math.sin(t * 1.5 + u.phase) * 0.03;
+        u.tail.rotation.z = Math.sin(t * 3 + u.phase) * 0.35;
+      } else {
         u.head.position.y = p.eating ? 1.3 + Math.sin(t * 18) * 0.04 : 1.55;
         u.tail.rotation.z = Math.sin(t * 2 + u.phase) * 0.3;
+      }
 
-        // The coat comes only from the server's roster and expires on server time. A grant seen after the
-        // first roster leans and puffs once, even when the p2p brush event already started the lean.
-        const coat = coatOf(p.name);
-        if (coat) {
-          if (u.coatAt !== undefined && coat.at > u.coatAt) {
-            if (u.anim && !isVisiting(c)) cowBrushVisit(c, brush.x, brush.z);
-            sparkleAt(c);
-          }
-          u.coatAt = coat.at;
-          u.coatUntil = coat.until;
+      // The coat comes only from the server's roster and expires on server time. A grant seen after the
+      // first roster leans and puffs once, even when the p2p brush event already started the lean.
+      const coat = !bison && coatOf(p.name);
+      if (coat) {
+        if (u.coatAt !== undefined && coat.at > u.coatAt) {
+          if (u.anim && !isVisiting(c)) cowBrushVisit(c, brush.x, brush.z);
+          sparkleAt(c);
         }
-        const brushed = (u.coatUntil ?? 0) > coatNow();
-        if (brushed !== !!u.coatShown) {
-          setCowCoat(c, brushed);
-          u.coatShown = brushed;
-        }
-        tickCow(c);
-        if (u.mooT > 0 && (u.mooT -= dt) <= 0) u.sprite.material.map = u.nameTex;
+        u.coatAt = coat.at;
+        u.coatUntil = coat.until;
+      }
+      const brushed = (u.coatUntil ?? 0) > coatNow();
+      if (brushed !== !!u.coatShown) {
+        setCowCoat(c, brushed);
+        u.coatShown = brushed;
+      }
+      tickCow(c);
+      if (u.mooT > 0 && (u.mooT -= dt) <= 0) u.sprite.material.map = u.nameTex;
 
-        // Prevent walking through other players.
-        const dx = player.pos.x - c.position.x;
-        const dz = player.pos.z - c.position.z;
-        const d = Math.hypot(dx, dz);
-        if (d < 1.6 && d > 0.001) {
-          player.pos.x += (dx / d) * (1.6 - d);
-          player.pos.z += (dz / d) * (1.6 - d);
-        }
+      // Prevent walking through other players.
+      const dx = player.pos.x - c.position.x;
+      const dz = player.pos.z - c.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 1.6 && d > 0.001) {
+        player.pos.x += (dx / d) * (1.6 - d);
+        player.pos.z += (dz / d) * (1.6 - d);
       }
     },
   };
