@@ -11,7 +11,7 @@ import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
 import { initChunkChanges, localChanges, harvest, applyStormDamage, repairChange } from "./chunk-changes.ts";
 import { closedCells, scorched } from "../public/chunk-changes.mjs";
-import { type Seg, at as bisonAt, spawnBison, stepBison } from "./bison.ts";
+import { BISON, type Seg, at as bisonAt, clearLength, inBarn, safeGround as bisonSafeGround, spawnBison, stepBison } from "./bison.ts";
 
 // The server decides what each action is worth and how often it can pay out,
 // so a client can only claim actions, never a score. It also keeps where each
@@ -191,8 +191,7 @@ function ownName(name: string, keyIn: unknown) {
   return key;
 }
 
-const inBarn = (x: number, z: number, pad: number) =>
-  Math.abs(x - BARN.x) < BARN.w / 2 + pad && Math.abs(z - BARN.z) < BARN.d / 2 + pad;
+const pasture = { barn: BARN, brush: BRUSH, spawn: SPAWN };
 
 const hayByWorld = new WeakMap<Land, Food[]>();
 function hayOf(w: Land) {
@@ -201,7 +200,7 @@ function hayOf(w: Land) {
   const random = rng(w.seed ^ 0x62616c65), hay: Food[] = [];
   for (let j = 0; j < BALES * 100 && hay.length < BALES; j++) {
     const x = (random() * 2 - 1) * (FENCE - 4), z = (random() * 2 - 1) * (FENCE - 4);
-    if (!inBarn(x, z, 3) && Math.hypot(x - BRUSH.x, z - BRUSH.z) > 5 && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 6 && w.free(x, z, 2, undefined, hay)) hay.push({ id: `hay:${hay.length}`, x, z });
+    if (!inBarn(pasture, x, z, 3) && Math.hypot(x - BRUSH.x, z - BRUSH.z) > 5 && Math.hypot(x - SPAWN.x, z - SPAWN.z) > 6 && w.free(x, z, 2, undefined, hay)) hay.push({ id: `hay:${hay.length}`, x, z });
   }
   hayByWorld.set(w, hay); return hay;
 }
@@ -260,8 +259,7 @@ function wagonsNear(room: string, p: Spot, now: number) {
 }
 
 const DOOR = { x: BARN.x, z: BARN.z + BARN.d / 2 + 2 };
-const safeGround = (room: string, p: Spot) => atDoor(p) || Math.hypot(p.x - SPAWN.x, p.z - SPAWN.z) < 7 ||
-  Math.hypot(p.x - BRUSH.x, p.z - BRUSH.z) < 7 || memorial(room, p);
+const safeGround = (room: string, p: Spot) => atDoor(p) || bisonSafeGround(pasture, p, BISON.safe) || memorial(room, p);
 const atDoor = (p: Spot) => Math.hypot(p.x - BARN.x, p.z - BARN.z - BARN.d / 2) <= 4;
 function memorial(room: string, p: Spot) {
   const m = worldFor(room).seaCow;
@@ -744,7 +742,8 @@ function charge(checked: Checked, from: Spot) {
   const changes = localChanges(d, room, from.x, from.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
   const length = Math.hypot(cow.x - from.x, cow.z - from.z), dx = (cow.x - from.x) / length, dz = (cow.z - from.z) / length;
   const miss = () => ({ ...view(checked), awarded: 0, hit: null });
-  if (safeGround(room, from) || safeGround(room, cow)) return miss();
+  const protectedSpot = (p: Spot) => inBarn(pasture, p.x, p.z, 2) || safeGround(room, p);
+  if (protectedSpot(from) || protectedSpot(cow) || clearLength(pasture, from, dx, dz, length, BISON.safe) < length) return miss();
   const rows = stmt(d, `select s.name, c.x, c.z from sessions s join cows c on c.session = s.id
     left join charge_hits h on h.room = s.room and h.name = s.name
     where s.room = ? and s.name != ? and c.reported > ? and (h.at is null or h.at <= ?)`)
@@ -753,7 +752,7 @@ function charge(checked: Checked, from: Spot) {
   for (const v of rows) {
     const k = Math.min(length, Math.max(0, (v.x - from.x) * dx + (v.z - from.z) * dz));
     const touch = { x: from.x + dx * k, z: from.z + dz * k }, gap = Math.hypot(v.x - touch.x, v.z - touch.z);
-    if (gap > CHARGE_REACH || (victim && victim.gap <= gap) || safeGround(room, v)) continue;
+    if (gap > CHARGE_REACH || (victim && victim.gap <= gap) || protectedSpot(v)) continue;
     const reach = w.travel(touch.x, touch.z, v.x, v.z, .2, 0, avoid, extras); // no horns through a wall
     if (Math.hypot(reach.x - v.x, reach.z - v.z) <= 1e-6) victim = { name: v.name, gap };
   }

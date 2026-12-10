@@ -37,13 +37,13 @@ export const at = (s: Seg, t: number) => {
 };
 
 const near = (p: Spot, q: Spot, r: number) => Math.hypot(p.x - q.x, p.z - q.z) < r;
-const inBarn = (w: World, x: number, z: number, pad: number) =>
+export const inBarn = (w: Pick<World, "barn">, x: number, z: number, pad: number) =>
   Math.abs(x - w.barn.x) < w.barn.w / 2 + pad && Math.abs(z - w.barn.z) < w.barn.d / 2 + pad;
-const safeGround = (w: World, p: Spot, r: number) => near(p, w.brush, r) || near(p, w.spawn, r);
+export const safeGround = (w: Pick<World, "brush" | "spawn">, p: Spot, r: number) => near(p, w.brush, r) || near(p, w.spawn, r);
 
 // The page interpolates a straight segment, not the sliding path of a cow. End
 // the segment before its first obstacle so interpolation cannot cut a corner.
-function clearLength(w: World, from: Spot, dx: number, dz: number, length: number, safeRadius: number) {
+export function clearLength(w: Pick<World, "barn" | "brush" | "spawn" | "clear">, from: Spot, dx: number, dz: number, length: number, safeRadius: number) {
   let prev = from, done = 0;
   while (done < length) {
     const next = Math.min(length, done + .5);

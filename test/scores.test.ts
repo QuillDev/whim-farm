@@ -1292,6 +1292,29 @@ test("a bison player's lunge moves at most 3 board points from the cow she hits,
   assert.deepEqual((await bully.report()).players, []);
 });
 
+test("safe zones protect both players: no points move and no bump is sent", async () => {
+  const room = "test-pvp-refuge", prey = await cow("shelter", room), b = await cow("visitor", room, "", { animal: "bison" });
+  await prey.travelTo(BRUSH.x, BRUSH.z + 2);
+  assert.equal((await prey.act("brush")).body.awarded, 5);
+  const before = await boardOf(room);
+  for (const { x, z } of [
+    { x: BARN.x + BARN.w / 2 + 2, z: BARN.z }, // side of the barn, away from its door
+    { x: SPAWN.x + 7, z: SPAWN.z },
+    { x: BRUSH.x + 7, z: BRUSH.z },
+  ]) {
+    for (const [start, end, target] of [[5, 1, -.5], [-.5, 4, 4], [4, -.5, 2]]) {
+      await prey.travelTo(x + target, z);
+      await b.travelTo(x + start, z);
+      await prey.report();
+      const result = await lunge(b, { x: x + start, z }, { x: x + end, z });
+      assert.deepEqual([result.status, result.body.hit, result.body.awarded], [200, null, 0]);
+      assert.deepEqual(await boardOf(room), before);
+      assert.equal((await prey.report()).charged, undefined);
+      await b.report(x + end, z);
+    }
+  }
+});
+
 test("a charge only counts as a real short lunge from a fresh spot, not from a cow, an old report, a teleport or through a fence", async () => {
   const room = "test-pvp-cheat";
   const prey = await cow("rail", room), bully = await cow("horns", room, "", { animal: "bison" });
