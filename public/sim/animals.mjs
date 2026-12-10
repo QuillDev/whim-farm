@@ -24,7 +24,6 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   const tagM = flatMat('#f2c94c');
 
   const cowPaint = lambertMaterial({ vertexColors: true, color: '#f3e6ce' });
-  const bisonPaint = lambertMaterial({ vertexColors: true, color: '#9d7658' });
 
   function bakeBody(root, animated, material, ownedGeometries) {
     const parts = root.children.filter(o => o.isMesh && o !== animated);
@@ -301,7 +300,8 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
       const parts = {};
       art.models.bison.traverse(o => {
         if (!o.isMesh) return;
-        const m = new THREE.Mesh(o.geometry, bisonPaint);
+        const mat = cuteCowBodyMaterial(o.name === 'body' ? o.material?.map || null : null);
+        const m = new THREE.Mesh(o.geometry, mat);
         m.position.copy(o.position);
         m.rotation.copy(o.rotation);
         m.scale.copy(o.scale);

@@ -219,7 +219,7 @@ async function boot() {
   const warmCow = makeCow('warmup');
   setCowCoat(warmCow, true);
   const sparkleSprites = [...scene.children, ...camera.children].filter(o => o.isSprite);
-  const coatWarmup = warmCoats(renderer, camera, scene, [warmCow, snout, ...sparkleSprites, compactSky])
+  const coatWarmup = warmCoats(renderer, camera, scene, [warmCow, bison.model, snout, ...sparkleSprites, compactSky])
     .catch(e => ({ error: String(e) }))
     .finally(() => disposeCow(warmCow));
 

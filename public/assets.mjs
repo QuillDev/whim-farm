@@ -16,7 +16,7 @@ export async function loadArtAssets() {
     cuteCow, cuteCowFar, oldCowFar, cuteSnout,
   ] = await Promise.all([
     loadGlb(gl, './models/cow.glb'),
-    loadGlb(gl, './models/bison.glb'),
+    loadGlb(gl, './models/bison.glb?v=2'),
     loadGlb(gl, './models/barn.glb'),
     loadGlb(gl, './models/hay-bale.glb'),
     loadGlb(gl, './models/hay-stack.glb'),
