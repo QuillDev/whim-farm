@@ -411,7 +411,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   footprint.rotateX(-Math.PI / 2);
   const contacts = new THREE.InstancedMesh(footprint, new THREE.MeshBasicMaterial({
     color: '#24323e', opacity: 0.39, transparent: true, depthWrite: false, toneMapped: false,
-  }), 52); // herd, calves, peers, bison, local avatar and twelve bales
+  }), 53); // herd, calves, peers, bison, local avatar, goose and twelve bales
   contacts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   contacts.count = 0;
   contacts.visible = false;
@@ -419,7 +419,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   scene.add(contacts);
   const contactMatrix = new THREE.Matrix4();
 
-  function syncContacts(playerPos, calves, peers, avatar, bales) {
+  function syncContacts(playerPos, calves, peers, avatar, bales, goose) {
     contacts.count = 0;
     function add(cow, scale, round = false) {
       const { x, z } = cow.position;
@@ -443,6 +443,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     for (const cow of calves.values()) add(cow, cow.scale.x);
     for (const peer of peers.values()) add(peer.cow, peer.animal === 'bison' ? 1.25 : 1);
     add(bison.model, 1.25);
+    add(goose, 0.4);
     if (avatar) add(avatar, avatar.userData.gait ? 1.25 : 1);
     if (pastureGroup.visible) for (const bale of bales) add(bale, bale.scale.x, true);
     contacts.visible = contacts.count > 0;

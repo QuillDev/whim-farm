@@ -1,43 +1,20 @@
 import * as THREE from 'three';
+import { SPAWN } from '../world.mjs';
+import { cuteCowMaterial } from './cow-material.mjs';
+import { createGoose } from './goose-model.mjs';
+import { createGooseFollow } from './goose-follow.mjs';
 import { lambertMaterial } from '../gpu.mjs';
 import { playBell, playHonk, playSneeze } from './audio.mjs';
 
 // Page-side cues for batch 3 buffs: the goose and her eggs, the picnic blanket, burrs on the coat,
 // the sneeze and the chew. The server prices all of it; the page only claims an egg it walks over.
 const EGG_PICKUP = 2;
-const GOOSE_BEHIND = 2.2;
 const STILL_MS = 400;
 const SNOUT_Z = -0.6; // where buildSnout holds it
 
-function buildGoose() {
-  const goose = new THREE.Group();
-  const white = lambertMaterial({ color: '#f6f3ea' });
-  const orange = lambertMaterial({ color: '#e8902c' });
-  const dark = lambertMaterial({ color: '#2b2a28' });
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 8), white);
-  body.scale.set(0.9, 0.8, 1.3);
-  body.position.y = 0.4;
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.45, 8), white);
-  neck.position.set(0, 0.75, -0.3);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), white);
-  head.position.set(0, 0.98, -0.34);
-  const beak = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.16, 8), orange);
-  beak.rotation.x = -Math.PI / 2;
-  beak.position.set(0, 0.96, -0.5);
-  goose.add(body, neck, head, beak);
-  for (const x of [-0.06, 0.06]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 4), dark);
-    eye.position.set(x, 1.01, -0.44);
-    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.2, 6), orange);
-    leg.position.set(x * 2, 0.1, 0);
-    goose.add(eye, leg);
-  }
-  return goose;
-}
-
 function buildEgg() {
   const egg = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 10),
-    lambertMaterial({ color: '#f2c230', emissive: '#7a5a00' }));
+    new THREE.MeshMatcapMaterial({ matcap: cuteCowMaterial().matcap, color: '#ffca31' }));
   egg.scale.set(1, 1.3, 1);
   return egg;
 }
@@ -70,14 +47,21 @@ function buildBurrs(snout) {
   });
 }
 
-export function createB3Cues({ scene, snout, toast: show }) {
+export function createB3Cues({ scene, camera, world, travel, snout, toast: show }) {
   // A bite's own "nom. +2" toast lands right after the snapshot, so cue text waits until it has faded.
   const toast = (text, ms) => setTimeout(() => show(text, ms), 1700);
   let run = null;
   let seen = null;
   let graze = null;
   let groundY = () => 0;
-  const goose = buildGoose();
+  // Leave room for the bison silhouette without putting the bird offscreen on phones.
+  const homeX = SPAWN.x - Math.min(2.7, camera.aspect * 1.85);
+  const homeZ = SPAWN.z - 4.2;
+  const follow = createGooseFollow(world, travel);
+  const goose = createGoose();
+  // Keep every articulated part together even on the phone's near draw budget.
+  goose.traverse(o => { if (o.isMesh) o.userData.rank = -1; });
+  let honkAt = -Infinity;
   goose.visible = false;
   scene.add(goose);
   const blanket = buildBlanket();
@@ -107,16 +91,18 @@ export function createB3Cues({ scene, snout, toast: show }) {
       mesh.userData.armed = false; // she has to step off the egg and walk back over it
       mesh.position.set(e.x, groundY(e.x, e.z) + 0.35, e.z);
       mesh.userData.egg = e;
+      mesh.userData.baseY = mesh.position.y;
       eggs.set(e.id, mesh);
       scene.add(mesh);
     }
   }
 
   return {
-    // For tests: what the page draws.
+    goose,
+    // Only report a companion when the player has the buff.
     get state() {
       return {
-        goose: goose.visible ? { x: goose.position.x, z: goose.position.z } : null,
+        goose: run?.buffs.goose && goose.visible ? { x: goose.position.x, z: goose.position.z } : null,
         eggs: [...eggs.values()].map(m => ({ ...m.userData.egg })),
         blanket: blanket.visible,
         burrs: burrs.filter(b => b.visible).length,
@@ -131,9 +117,13 @@ export function createB3Cues({ scene, snout, toast: show }) {
     },
     update(grazing) {
       run = grazing ?? null;
+      if (!run?.buffs.goose) {
+        follow.reset();
+        honkAt = -Infinity;
+      }
       if (!run) {
         seen = null;
-        goose.visible = blanket.visible = false;
+        blanket.visible = false;
         for (const b of burrs) b.visible = false;
         syncEggs([]);
         return;
@@ -148,7 +138,11 @@ export function createB3Cues({ scene, snout, toast: show }) {
           sneezeUntil = performance.now() + 700;
           toast(run.sneezed ? `ACHOO! sneezed up ${run.sneezed.zone === 'find' ? 'truffles' : run.sneezed.zone} +${run.sneezed.pts} cargo` : 'ACHOO! nothing ripe in front of you', 2200);
         }
-        if (run.eggsLaid > was.eggsLaid) { playHonk(); toast('honk! the goose laid a golden egg. walk over it', 2200); }
+        if (run.eggsLaid > was.eggsLaid) {
+          honkAt = performance.now();
+          playHonk();
+          toast('honk! the goose laid a golden egg. walk over it', 2200);
+        }
         if (run.eggsFound > was.eggsFound) { playBell(0.15); toast('golden egg! +15 cargo', 1800); }
         if (run.blanket >= 4 && was.blanket < 4) toast('blanket charged. stand still for three seconds', 2000);
         if (run.picnics > was.picnics) picnicUntil = performance.now() + 2500;
@@ -156,11 +150,10 @@ export function createB3Cues({ scene, snout, toast: show }) {
         if (run.burrs > was.burrs) toast('a burr stuck to your coat. moo to shake it off', 1600);
         if (run.shaken > was.shaken) toast(`shook off the burrs +${2 * was.burrs} cargo`, 1800);
       }
-      goose.visible = !!run.buffs.goose;
       burrs.forEach((b, i) => { b.visible = i < (run.burrs || 0); });
       syncEggs(run.eggs ?? []);
     },
-    tick({ player, now, t }) {
+    tick({ player, now, t, playing, reduced }) {
       lastTickNow = now;
       const moved = Math.hypot(player.pos.x - lastX, player.pos.z - lastZ) > 0.02;
       lastX = player.pos.x;
@@ -168,20 +161,28 @@ export function createB3Cues({ scene, snout, toast: show }) {
       if (moved || player.eating) stillSince = now;
       const ground = groundY(player.pos.x, player.pos.z);
 
-      // Golden goose: waddles a couple of metres behind her.
+      // The same bird greets arrivals in the pasture and follows the buff owner.
+      const active = !!run?.buffs.goose;
+      goose.visible = playing && (active || Math.hypot(player.pos.x - homeX, player.pos.z - homeZ) < 38);
       if (goose.visible) {
-        const bx = player.pos.x + Math.sin(player.yaw) * GOOSE_BEHIND;
-        const bz = player.pos.z + Math.cos(player.yaw) * GOOSE_BEHIND;
-        goose.position.x += (bx - goose.position.x) * 0.06;
-        goose.position.z += (bz - goose.position.z) * 0.06;
-        goose.position.y = groundY(goose.position.x, goose.position.z) + Math.abs(Math.sin(t * 8)) * 0.05;
-        goose.rotation.y = Math.atan2(-(player.pos.x - goose.position.x), -(player.pos.z - goose.position.z));
-        goose.updateMatrixWorld(); // the render loop only refreshes the props it knows about
+        if (active) {
+          const pose = follow(player, camera.aspect, t);
+          goose.position.set(pose.x, pose.y, pose.z);
+          goose.rotation.y = pose.yaw;
+          const honk = Math.sin(Math.PI * Math.min(1, (now - honkAt) / 480));
+          goose.userData.pose(pose.distance, pose.speed, t, reduced ? 0 : honk);
+        } else {
+          goose.position.set(homeX, 0, homeZ);
+          goose.rotation.y = -2.45;
+          goose.userData.pose(0, 0, t);
+        }
+        goose.updateMatrixWorld();
       }
 
       // Eggs bob; walking over one claims it, and the server checks the range and that nobody took it first.
       for (const [id, mesh] of eggs) {
-        mesh.rotation.y = t * 1.5;
+        mesh.position.y = mesh.userData.baseY + (reduced ? 0 : 0.055 * (1 + Math.sin(t * 3)));
+        mesh.rotation.z = reduced ? 0 : 0.12 * Math.sin(t * 2);
         mesh.updateMatrixWorld();
         const d = Math.hypot(mesh.position.x - player.pos.x, mesh.position.z - player.pos.z);
         if (d > EGG_PICKUP + 0.5) mesh.userData.armed = true;

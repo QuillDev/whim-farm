@@ -1,3 +1,4 @@
+import { GOOSE_BITES } from './grazing-b3.mjs';
 import { BUFFS, TASTES, rangeBonus } from './grazing.mjs';
 import { BARN } from './world.mjs';
 
@@ -141,6 +142,11 @@ export function grazingUI(send, notify) {
         const icon = document.createElement('span');
         icon.textContent = `${BUFFS[id].icon} ${rank}`;
         icon.title = `${BUFFS[id].name} · level ${rank}${id === 'tour' ? ` · ${tasted}/${TASTES} tasted` : ''}`;
+        if (id === 'goose') {
+          const fed = run.gooseFed ?? 0;
+          icon.textContent = `${BUFFS[id].icon} ${fed}/${GOOSE_BITES}`;
+          icon.title = `Golden goose · ${fed} of ${GOOSE_BITES} bites toward a golden egg`;
+        }
         icon.setAttribute('aria-label', icon.title);
         return icon;
       });

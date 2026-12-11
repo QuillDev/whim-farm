@@ -13,6 +13,7 @@ import { BARN, COW_RADIUS, FENCE, SPAWN, worldFor } from '../world.mjs';
 import { createPortrait } from './portrait.mjs';
 import { dressPasture } from './scenery.mjs';
 import { BISON_R, createAnimalSystem } from './animals.mjs';
+import { createBisonSnout } from './bison-snout.mjs';
 import { createBisonCamera } from './bison-camera.mjs';
 import { createFarmClient } from './api.mjs';
 import { warmCoats } from './coat-warmup.mjs';
@@ -113,6 +114,7 @@ async function boot() {
   const knock = { vx: 0, vz: 0, until: 0, stunUntil: 0 };
   const player = {
     animal: 'cow',
+    thirdPerson: false,
     pos: new THREE.Vector3(SPAWN.x, 0, SPAWN.z),
     yaw: 0,
     pitch: -0.1,
@@ -188,6 +190,10 @@ async function boot() {
   const seaCow = makeSeaCow(world);
   scene.add(seaCow);
   const snout = buildSnout(art, camera);
+  const bisonSnout = createBisonSnout();
+  // Keep both muzzles on the same bob, sneeze and perk attachment pivot.
+  bisonSnout.visible = false;
+  snout.add(bisonSnout);
 
   const renderPipeline = createRenderPipeline({
     renderer,
@@ -476,7 +482,7 @@ async function boot() {
   });
 
   const grazing = grazingUI(body => farm.report('graze', body), toast);
-  const perks = createPerkCues({ scene, camera, snout, toast, world });
+  const perks = createPerkCues({ scene, camera, snout, toast, world, travel });
   perks.connect({ graze: body => farm.report('graze', body), groundY: (x, z) => world.groundY(x, z) });
 
   // Moo chorus & cow reactions
@@ -501,6 +507,7 @@ async function boot() {
   function moo() {
     if (performance.now() - lastMoo < 500) return;
     lastMoo = performance.now();
+    if (player.thirdPerson && !reduceMotion.matches) cowBounce(avatar);
     const words = ['moo', 'mooo', 'MOO', 'moo?', 'mooooo'];
     toast(words[Math.floor(Math.random() * words.length)]);
     net.send({ t: 'moo' });
@@ -603,6 +610,11 @@ async function boot() {
     isPlaying: () => playing,
     onMoo: () => player.animal === 'bison' ? startCharge() : moo(),
     onEat: tryEat,
+    onToggleCamera() {
+      player.thirdPerson = !player.thirdPerson;
+      if (player.thirdPerson) chase = createBisonCamera(world);
+      toast(player.thirdPerson ? 'third person' : 'first person', 1000);
+    },
     onCycleView() {
       const names = Object.keys(VIEW_PRESETS);
       const next = names[(names.indexOf(renderPipeline.view) + 1) % names.length];
@@ -625,7 +637,7 @@ async function boot() {
   updateAction();
   animalSelect.addEventListener('change', updateAction);
   const portrait = createPortrait(scene, camera, makeCow, makeBison);
-  const chase = createBisonCamera(world);
+  let chase;
   let avatar = null;
   let lastHit = 0;
   let charge = null;
@@ -655,13 +667,15 @@ async function boot() {
     localStorage.setItem('whimfarm-animal', player.animal);
     localStorage.setItem(NAME_KEY, myName);
     if (avatar) { scene.remove(avatar); disposeCow(avatar); avatar = null; }
-    snout.visible = player.animal !== 'bison';
-    if (!snout.visible) {
-      avatar = makeBison(myName);
-      avatar.userData.sprite.visible = false;
-      avatar.traverse(o => { if (o.isMesh) o.userData.rank = -1; });
-      scene.add(avatar);
-    }
+    player.thirdPerson = false;
+    const isBison = player.animal === 'bison';
+    bisonSnout.visible = isBison;
+    for (const part of snout.userData.muzzle) part.visible = !isBison;
+    avatar = isBison ? makeBison(myName) : makeCow(myName);
+    avatar.visible = avatar.userData.sprite.visible = false;
+    avatar.traverse(o => { if (o.isMesh) o.userData.rank = -1; });
+    if (!isBison && myCoatShown) setCowCoat(avatar, true);
+    scene.add(avatar);
     charge = null;
     farm.ensureLocalRow(myName);
 
@@ -855,7 +869,7 @@ async function boot() {
         const dz = player.pos.z - c.position.z;
         const d = Math.hypot(dx, dz);
         if (d < 1.6 && d > 0.001) {
-          if (avatar) {
+          if (player.animal === 'bison') {
             walkTo(c.position, c.position.x - (dx / d) * (2.8 - d), c.position.z - (dz / d) * (2.8 - d), 1.2);
           } else {
             player.pos.x += (dx / d) * (1.6 - d);
@@ -937,7 +951,7 @@ async function boot() {
     if (reduceMotion.matches) dip *= 0.2;
     camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.007 * sway);
     snout.position.y = -0.5 + bob * 0.011 + (reduceMotion.matches ? 0 : 0.003 * Math.sin(t * 2.5));
-    perks.tick({ player, forage, now, t });
+    perks.tick({ player, forage, now, t, playing, reduced: reduceMotion.matches });
     // Only a grant seen while playing puffs; the first coat after a join or reload just shows.
     if (myCoat) {
       if (myCoatAt !== null && myCoat.at > myCoatAt && myCoat.until > coatNow()) sparkles.self();
@@ -946,6 +960,7 @@ async function boot() {
     const myBrushed = !!myCoat && myCoat.until > coatNow();
     if (myBrushed !== myCoatShown) {
       setSnoutCoat(snout, myBrushed);
+      if (avatar && player.animal === 'cow') setCowCoat(avatar, myBrushed);
       myCoatShown = myBrushed;
     }
 
@@ -1140,7 +1155,7 @@ async function boot() {
 
       // Charge hit knockback & stun (cancels any active bite cleanly)
       if (
-        playing && !avatar &&
+        playing && player.animal === 'cow' &&
         charging &&
         sn < bs.t1 &&
         bison.hitCharge !== bs.t0 &&
@@ -1284,17 +1299,23 @@ async function boot() {
     );
 
     const preview = portrait(playing ? null : animalSelect.value, t, reduceMotion.matches);
-    snout.visible = playing && !avatar;
-    if (avatar && !playing) avatar.visible = false;
-    if (avatar && playing) {
+    snout.visible = playing && !player.thirdPerson;
+    if (avatar) avatar.visible = playing && player.thirdPerson;
+    if (avatar?.visible) {
       avatar.position.set(allowed.x, lastGroundY, allowed.z);
       avatar.rotation.y = (charge?.yaw ?? player.yaw) + Math.PI;
-      tickBison(avatar, charge ? 0.95 : 1.15, 0, dip + (charge ? 0.3 : 0));
+      if (player.animal === 'bison') {
+        tickBison(avatar, charge ? 0.95 : 1.15, 0, dip + (charge ? 0.3 : 0));
+      } else {
+        avatar.userData.head.position.y = 1.55 - dip * 1.6;
+        avatar.userData.tail.rotation.z = Math.sin(t * 2.1) * 0.35;
+        tickCow(avatar);
+      }
       avatar.updateMatrixWorld();
       chase(camera, avatar, player.yaw, player.pitch, dt);
     }
 
-    syncContacts(preview?.position ?? player.pos, calves, net.peers, preview ?? avatar, bales);
+    syncContacts(preview?.position ?? player.pos, calves, net.peers, preview ?? avatar, bales, perks.goose);
 
     // Minimap & trail updates (5 Hz)
     if (now - lastMap >= 200) {

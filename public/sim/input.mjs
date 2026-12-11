@@ -8,6 +8,7 @@ export function createInput({
   onMoo,
   onEat,
   onCycleView,
+  onToggleCamera,
 }) {
   const keys = new Set();
   const move = { x: 0, y: 0 };
@@ -37,7 +38,13 @@ export function createInput({
   }
 
   addEventListener('keydown', e => {
-    if (!isPlaying() || grazing.blocked) return;
+    if (!isPlaying()) return;
+    if (e.code === 'F5' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat) onToggleCamera();
+      return;
+    }
+    if (grazing.blocked) return;
     if (e.code === 'KeyB' && !e.repeat) grazing.bankKey();
     if (e.code === 'KeyV' && !e.repeat) onCycleView();
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {

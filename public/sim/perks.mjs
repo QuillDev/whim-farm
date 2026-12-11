@@ -38,7 +38,7 @@ function buildOwl() {
   return owl;
 }
 
-export function createPerkCues({ scene, camera, snout, toast, world }) {
+export function createPerkCues({ scene, camera, snout, toast, world, travel }) {
   let run = null;
   let gates = null;
   let mixes = null;
@@ -57,10 +57,11 @@ export function createPerkCues({ scene, camera, snout, toast, world }) {
   let flying = false;
   const b2 = createB2Cues({ scene, camera, toast });
   const b4 = createB4Cues({ scene, toast, world });
-  const b3 = createB3Cues({ scene, snout, toast });
+  const b3 = createB3Cues({ scene, camera, world, travel, snout, toast });
 
   return {
     b2,
+    goose: b3.goose,
     b4,
     // Where the snout points, for tests; null when the nose has nothing to say.
     sniff: null,
@@ -104,10 +105,10 @@ export function createPerkCues({ scene, camera, snout, toast, world }) {
         if (flying) toast('your owl flies ahead to a ripe patch', 1800);
       }
     },
-    tick({ player, forage, now, t }) {
+    tick({ player, forage, now, t, playing, reduced }) {
       b2.tick({ player, now });
       b4.tick({ player, now, t });
-      b3.tick({ player, now, t });
+      b3.tick({ player, now, t, playing, reduced });
       // Barn owl: ride on her back until a fresh call, circle the patch, land when she arrives.
       if (owl.visible) {
         const wings = owl.userData.wings;
