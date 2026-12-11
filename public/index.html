@@ -78,19 +78,23 @@
          Far legs land to the left of their near partners and higher in frame. -->
     <use href="#far-leg" x="148" y="250"/>
     <use href="#far-leg" x="302" y="240"/>
-    <path id="barrel" fill="#fff8e4" d="M140 210C161 108 310 85 392 126
+    <defs>
+      <path id="barrel" d="M140 210C161 108 310 85 392 126
       Q460 164 438 241Q454 270 423 301
       L421 335Q420 348 395 348Q370 348 366 336L355 303
       Q308 304 272 304L265 348Q262 362 236 362Q212 362 209 349
-      L204 314Q189 308 185 294Q135 283 140 210Z"/>
-    <clipPath id="body-mask"><use href="#barrel"/></clipPath>
+      L203 307C202 299 199 297 191 295Q135 282 140 210Z"/>
+      <clipPath id="body-mask"><use href="#barrel"/></clipPath>
+    </defs>
+    <use href="#barrel" fill="#fff8e4" stroke="none"/>
     <g clip-path="url(#body-mask)" stroke="none">
       <path d="M143 247Q245 295 361 268Q427 253 448 196L451 365H119Z" fill="#e4cfc4"/>
-      <path d="M201 300Q238 320 273 289L269 356H206M357 301Q396 288 412 268L409 348H368Z" fill="#fff8e4"/>
+      <path d="M200 295Q246 319 278 288L270 356H200M357 301Q396 288 412 268L409 348H368Z" fill="#fff8e4"/>
       <path d="M255 98C245 154 282 187 324 173C343 167 365 150 372 100Z
         M446 182C426 155 383 159 379 188C374 211 346 207 347 235Q348 261 392 260Q415 261 417 247L456 225Z" fill="#483646"/>
     </g>
-    <path d="M185 294Q178 286 177 273M272 304L275 294M355 303Q367 301 376 295" fill="none"/>
+    <use href="#barrel" fill="none"/>
+    <path d="M272 304L274 293M355 303Q367 301 376 295" fill="none"/>
     <path d="M208 341Q236 335 266 341L265 348Q262 362 236 362Q212 362 209 349Z
       M364 328Q395 322 421 328L421 335Q420 348 395 348Q370 348 366 336Z" fill="#584353"/>
     <path d="M231 115Q290 215 219 259" stroke-width="22" stroke="#a62f47" fill="none"/>
