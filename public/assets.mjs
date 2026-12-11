@@ -20,7 +20,7 @@ export async function loadArtAssets() {
     loadGlb(gl, './models/hay-bale.glb'),
     loadGlb(gl, './models/hay-stack.glb'),
     loadGlb(gl, './models/landmarks.glb'),
-    loadGlb(gl, './models/forage.glb?v=2'),
+    loadGlb(gl, './models/forage.glb?v=3'),
     loadGlb(gl, './models/brush.glb'),
     loadGlb(gl, './models/cute-cow.glb'),
     loadGlb(gl, './models/cute-cow-far.glb'),
