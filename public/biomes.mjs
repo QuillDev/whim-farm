@@ -1123,7 +1123,13 @@ export function createForage(spot, label, art) {
       if (c) group.add(c);
     } else if (spot.zone === 'find') {
       const cluster = part('truffles', cuteCowMaterial());
-      if (cluster) group.add(cluster);
+      const distant = part('truffles_far', cuteCowMaterial());
+      if (cluster && distant) {
+        const lod = new THREE.LOD();
+        lod.autoUpdate = false;
+        lod.addLevel(cluster, 0).addLevel(distant, 14, 0.12);
+        group.add(lod);
+      } else if (cluster) group.add(cluster);
     } else if (spot.zone === 'bog') {
       const st = part('mush_stem', sharedForageMat()), cp = part('mush_cap', sharedForageMat(tint));
       if (st) group.add(st);

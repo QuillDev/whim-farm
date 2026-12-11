@@ -89,44 +89,143 @@ for mx, my, h, cr in ((0.0, 0.0, 0.88, 0.52), (0.50, -0.32, 0.58, 0.36), (-0.42,
 join_parts(m_stems, 'mush_stem', smooth=False)
 join_parts(m_caps, 'mush_cap', smooth=False)
 
-# One continuous profile per truffle, from the stocky foot up around the curled cap.
-truffles = []
-for mx, my, r, h, turn in ((-.06, .30, .49, .94, .2), (.69, -.16, .32, .57, 1.8), (-.76, -.45, .38, .67, 3.1)):
-    bm = bmesh.new()
-    rings = []
-    for radius, height in ((.61, -.08), (.79, .14), (.76, .29), (.83, .39), (.95, .49),
-                           (1, .60), (.96, .74), (.72, .90), (.38, 1)):
-        ring = []
-        for j in range(14):
-            a = turn + j * math.tau / 14
-            rad = r * radius * (1 + (.06 + .12*height)*math.sin(3*a + turn) + .09*math.cos(5*a - height + turn))
-            lift = h * height + r * radius * (.13*math.sin(2*a + turn) + .13*math.cos(a))
-            ring.append(bm.verts.new((mx + rad*math.cos(a)*(1+.13*math.sin(turn)) + .10*height, my + rad*math.sin(a)*(1-.13*math.sin(turn)), lift)))
-        rings.append(ring)
-    bm.faces.new(tuple(reversed(rings[0])))
-    for band, (lower, upper) in enumerate(zip(rings, rings[1:])):
-        for j in range(len(lower)):
-            k = (j + 1) % len(lower)
-            corners = (lower[j], lower[k], upper[k], upper[j])
-            if band >= 5 and (j + band + int(turn*4)) % 3 == 0:
-                center = sum((v.co for v in corners), Vector()) / 4
-                outward = (center - Vector((mx, my, h*.4))).normalized()
-                peak = bm.verts.new(center + outward*r*.10)
-                for i in range(4): bm.faces.new((corners[i-1], corners[i], peak))
+# Earth truffles. Sculpt the rind in unit sphere space so the two levels
+# share the same lobes. The youngest one is cut open, facing out of the patch.
+for name, segs, bands in (('truffles', 40, 19), ('truffles_far', 11, 7)):
+    pieces = []
+    for mx, my, r, h, phase, cut in ((.06, .22, .60, .94, .4, -.25),
+                                     (.56, -.34, .30, .50, 2.2, False),
+                                     (-.50, -.30, .27, .44, 4.3, False)):
+        verts, faces, colors = [], [], []
+        rng = random.Random(phase)
+        cells = []
+        for i in range(44):
+            z = 1 - (i+.5)/22
+            a = i*2.4 + phase + rng.uniform(-.1, .1)
+            w = math.sqrt(1-z*z)
+            cells.append(Vector((w*math.cos(a), w*math.sin(a), z)))
+
+        # Large soft knobs survive the distance swap; the smaller rind cells
+        # catch the light when the cow is close enough to graze.
+        knobs = [Vector(p).normalized() for p in ((-.9, -.2, .5), (.57, .16, .88),
+                                                 (.28, -.97, .17), (.94, .13, -.13),
+                                                 (-.5, .92, .19), (-.14, -.34, 1))]
+        def vertex(p, color):
+            x, y, z = p
+            if cut:
+                # Tilt the exposed face; its edge is shared with the rind.
+                y, z = .60*y-.80*z, .80*y+.60*z
+                x, y = math.cos(cut)*x+math.sin(cut)*y, -math.sin(cut)*x+math.cos(cut)*y
+            verts.append((mx + r*x, my + r*y, h*(.43+.57*z)))
+            colors.append(color)
+            return len(verts)-1
+
+        def join(lo, hi):
+            for j in range(segs):
+                k = (j+1) % segs
+                faces.append((lo[j], lo[k], hi[k], hi[j]))
+
+        def rind(a, lat):
+            w, z = math.cos(lat), math.sin(lat)
+            x, y = w*math.cos(a), w*math.sin(a)
+            p = Vector((x, y, z))
+            first, second = sorted((p.dot(c) for c in cells), reverse=True)[:2]
+            tile = math.sqrt(min(1, 5*(first-second)))
+            lobe = .14*math.sin(4*x+phase)*math.cos(3*y-1.2*z) + .09*math.cos(5*y+phase+2*z)
+            if not cut:
+                t = a + phase
+                axis = Vector((w*math.cos(t), w*math.sin(t), z))
+                lobe = .52*lobe + .26*sum(math.exp(12*(axis.dot(k)-1)) for k in knobs) - .09
+            radius = 1 + .12*lobe + .13*tile
+            p *= radius
+            if cut:
+                p.z = z
             else:
-                bm.faces.new(corners)
-    bm.faces.new(rings[-1])
-    me = bpy.data.meshes.new('truffle'); bm.to_mesh(me); bm.free(); me.update()
-    o = bpy.data.objects.new('truffle', me); bpy.context.collection.objects.link(o)
-    def rind(c, n):
-        z = c.z/h
-        if z < .32: return srgb('#ce9d77')
-        if z < .51: return srgb('#a86c50')
-        if z > .58 and n.z > .72: return srgb('#c18c68')
-        return srgb('#b07c60' if z < .73 else '#c18b68')
-    paint_obj(o, rind)
-    truffles.append(o)
-join_parts(truffles, 'truffles', smooth=True)
+                p.x += .12*z*math.cos(phase)
+                p.y *= .88
+            bark = '#7a5038' if phase < 1 else '#82573d' if not cut else '#7a5038'
+            col = srgb(bark, .42+.78*tile*tile+.12*max(0, z))
+            foot = min(1, max(0, 3*(-.08-p.z+.12*x))) if not cut else 0
+            return p, [c+(b-c)*foot for c,b in zip(col,srgb('#2a1912'))]
+
+        veins = set()
+        stop = .80 if cut else math.pi/2
+        bottom = vertex(*rind(0, -math.pi/2))
+        prev = None
+        for i in range(1, bands+1 if cut else bands):
+            lat = -math.pi/2 + (stop+math.pi/2)*i/bands
+            outline = [rind(j*math.tau/segs, lat) for j in range(segs)]
+            ring = [vertex(p, col) for p,col in outline]
+            if prev:
+                join(prev, ring)
+            else:
+                faces.extend((bottom, ring[(j+1)%segs], ring[j]) for j in range(segs))
+            prev = ring
+
+        if cut and segs > 11:
+            # Split the flat cross section along the vein edges so the tapered
+            # forks stay sharp without a dense grid or a second material.
+            from mathutils.geometry import delaunay_2d_cdt
+            points = [Vector((p.x*.90, p.y*.90)) for p, _ in outline]
+            inside = [vertex((x, y, math.sin(stop)), srgb('#2e1d16')) for x,y in points]
+            join(prev, inside)
+            boundary = list(range(segs))
+            ribbons = []
+            def branch(path, width):
+                start = len(points)
+                path = [Vector(p)*.80 for p in path]
+                for i, point in enumerate(path):
+                    d = (path[min(i+1,len(path)-1)]-path[max(0,i-1)]).normalized()
+                    n = Vector((-d.y, d.x))*width*1.25*(1-.80*i/(len(path)-1))
+                    points.extend((point+n, point-n))
+                ribbons.append(list(range(start,len(points),2)) + list(range(start+1,len(points),2))[::-1])
+            branch([(-.68,-.11),(-.53,-.17),(-.40,-.16),(-.22,-.035),(-.09,.01),
+                    (.04,.01),(.16,-.035),(.29,-.045),(.42,.04),(.51,.16),(.66,.20)], .066)
+            branch([(-.38,-.15),(-.34,.01),(-.39,.18),(-.37,.32),(-.27,.48),(-.29,.62)], .044)
+            branch([(-.39,.17),(-.51,.21),(-.62,.32)], .023)
+            branch([(-.13,.00),(-.02,-.14),(-.01,-.32),(-.08,-.49),(-.06,-.69)], .047)
+            branch([(-.02,-.30),(-.21,-.38),(-.27,-.51),(-.39,-.55)], .026)
+            branch([(.14,-.03),(.19,.11),(.17,.27),(.26,.43),(.41,.52)], .038)
+            branch([(.17,.27),(.04,.37),(-.01,.56),(-.09,.69)], .028)
+            branch([(.39,.02),(.38,-.13),(.28,-.25),(.27,-.41),(.36,-.55)], .033)
+            branch([(-.55,.05),(-.60,-.12),(-.52,-.33),(-.58,-.48)], .022)
+            branch([(.55,.18),(.62,.02),(.58,-.18),(.48,-.30)], .022)
+            branch([(-.18,.20),(-.05,.24),(.06,.16),(.05,.04)], .018)
+            branch([(-.20,-.60),(-.12,-.52),(.05,-.58),(.18,-.66)], .018)
+            branch([(.20,.62),(.30,.48),(.48,.38)], .018)
+            branch([(-.50,.45),(-.42,.40),(-.32,.48)], .016)
+            def inside_ribbon(q, ring):
+                hit = False
+                for i in range(len(ring)):
+                    u, v = points[ring[i]], points[ring[i-1]]
+                    if (u.y > q.y) != (v.y > q.y) and q.x < u.x + (q.y-u.y)*(v.x-u.x)/(v.y-u.y):
+                        hit = not hit
+                return hit
+            coords, _, tris, sources, _, regions = delaunay_2d_cdt(points, [], [boundary, *ribbons], 1, 1e-6)
+            indices = []
+            for co, src in zip(coords, sources):
+                rim = next((j for j in src if j < segs), None)
+                indices.append(inside[rim] if rim is not None else vertex((*co, math.sin(stop)), srgb('#8a5c40')))
+            for tri, region in zip(tris, regions):
+                if 0 in region:
+                    faces.append(tuple(indices[j] for j in tri))
+                    mid = sum((Vector(coords[j]) for j in tri), Vector((0, 0)))/3
+                    if any(inside_ribbon(mid, rb) for rb in ribbons): veins.add(len(faces)-1)
+        else:
+            top = vertex((0, 0, math.sin(stop)), srgb('#6b4231')) if cut else vertex(*rind(0, stop))
+            faces.extend((prev[j], prev[(j+1)%segs], top) for j in range(segs))
+        me = bpy.data.meshes.new(name)
+        me.from_pydata(verts, [], faces)
+        me.update()
+        tint = me.color_attributes.new('Col', 'BYTE_COLOR', 'CORNER')
+        for poly in me.polygons:
+            for li in poly.loop_indices:
+                rgb = srgb('#d9bc94') if poly.index in veins else colors[me.loops[li].vertex_index]
+                tint.data[li].color = (*rgb, 1)
+        o = bpy.data.objects.new(name, me)
+        bpy.context.collection.objects.link(o)
+        pieces.append(o)
+    join_parts(pieces, name, smooth=True)
 
 # 1c. Forage salt lick crystal cluster (white vertex colors tinted by foodColor)
 s_parts = []

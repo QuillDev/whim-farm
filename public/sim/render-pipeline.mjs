@@ -137,6 +137,7 @@ export function createRenderPipeline({ renderer, backend, scene, camera, sky, co
     while (walkStack.length) {
       const o = walkStack.pop();
       if (!o.visible) continue;
+      if (o.isLOD) o.update(camera);
       const ch = o.children;
       for (let i = ch.length - 1; i >= 0; i--) walkStack.push(ch[i]);
       if (!o.isMesh && !o.isSprite) continue;
