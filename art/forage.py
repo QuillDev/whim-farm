@@ -89,6 +89,45 @@ for mx, my, h, cr in ((0.0, 0.0, 0.88, 0.52), (0.50, -0.32, 0.58, 0.36), (-0.42,
 join_parts(m_stems, 'mush_stem', smooth=False)
 join_parts(m_caps, 'mush_cap', smooth=False)
 
+# One continuous profile per truffle, from the stocky foot up around the curled cap.
+truffles = []
+for mx, my, r, h, turn in ((-.06, .30, .49, .94, .2), (.69, -.16, .32, .57, 1.8), (-.76, -.45, .38, .67, 3.1)):
+    bm = bmesh.new()
+    rings = []
+    for radius, height in ((.61, -.08), (.79, .14), (.76, .29), (.83, .39), (.95, .49),
+                           (1, .60), (.96, .74), (.72, .90), (.38, 1)):
+        ring = []
+        for j in range(14):
+            a = turn + j * math.tau / 14
+            rad = r * radius * (1 + (.06 + .12*height)*math.sin(3*a + turn) + .09*math.cos(5*a - height + turn))
+            lift = h * height + r * radius * (.13*math.sin(2*a + turn) + .13*math.cos(a))
+            ring.append(bm.verts.new((mx + rad*math.cos(a)*(1+.13*math.sin(turn)) + .10*height, my + rad*math.sin(a)*(1-.13*math.sin(turn)), lift)))
+        rings.append(ring)
+    bm.faces.new(tuple(reversed(rings[0])))
+    for band, (lower, upper) in enumerate(zip(rings, rings[1:])):
+        for j in range(len(lower)):
+            k = (j + 1) % len(lower)
+            corners = (lower[j], lower[k], upper[k], upper[j])
+            if band >= 5 and (j + band + int(turn*4)) % 3 == 0:
+                center = sum((v.co for v in corners), Vector()) / 4
+                outward = (center - Vector((mx, my, h*.4))).normalized()
+                peak = bm.verts.new(center + outward*r*.10)
+                for i in range(4): bm.faces.new((corners[i-1], corners[i], peak))
+            else:
+                bm.faces.new(corners)
+    bm.faces.new(rings[-1])
+    me = bpy.data.meshes.new('truffle'); bm.to_mesh(me); bm.free(); me.update()
+    o = bpy.data.objects.new('truffle', me); bpy.context.collection.objects.link(o)
+    def rind(c, n):
+        z = c.z/h
+        if z < .32: return srgb('#ce9d77')
+        if z < .51: return srgb('#a86c50')
+        if z > .58 and n.z > .72: return srgb('#c18c68')
+        return srgb('#b07c60' if z < .73 else '#c18b68')
+    paint_obj(o, rind)
+    truffles.append(o)
+join_parts(truffles, 'truffles', smooth=True)
+
 # 1c. Forage salt lick crystal cluster (white vertex colors tinted by foodColor)
 s_parts = []
 for sx, sy, sr, sh, rx, ry in ((0, 0, 0.48, 1.25, 0.08, 0.12), (0.45, 0.15, 0.34, 0.92, -0.22, -0.25), (-0.40, -0.20, 0.32, 0.85, 0.24, 0.28)):

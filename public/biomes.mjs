@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { cuteCowMaterial } from './sim/cow-material.mjs';
 import { conifer, daisies, fireweed } from './foliage.mjs';
 import { scorched } from './chunk-changes.mjs';
 import { guideMesh, guideName } from './trail-guide.mjs';
@@ -1109,23 +1110,26 @@ export function createForage(spot, label, art) {
     bale.rotation.z = Math.PI / 2;
     group.add(bale);
   } else if (fMod) {
-    const part = (name, color) => {
+    const part = (name, material) => {
       const src = fMod.getObjectByName(name);
       if (!src?.geometry) return null;
-      const m = new THREE.Mesh(src.geometry, sharedForageMat(color));
+      const m = new THREE.Mesh(src.geometry, material);
       m.userData.sharedGeo = true;
       m.userData.sharedMat = true;
       return m;
     };
     if (spot.zone === 'salt') {
-      const c = part('salt_lick', tint);
+      const c = part('salt_lick', sharedForageMat(tint));
       if (c) group.add(c);
-    } else if (spot.zone === 'bog' || spot.zone === 'find') {
-      const st = part('mush_stem'), cp = part('mush_cap', tint);
+    } else if (spot.zone === 'find') {
+      const cluster = part('truffles', cuteCowMaterial());
+      if (cluster) group.add(cluster);
+    } else if (spot.zone === 'bog') {
+      const st = part('mush_stem', sharedForageMat()), cp = part('mush_cap', sharedForageMat(tint));
       if (st) group.add(st);
       if (cp) group.add(cp);
     } else {
-      const lf = part('bush_foliage'), fr = part('bush_fruit', tint);
+      const lf = part('bush_foliage', sharedForageMat()), fr = part('bush_fruit', sharedForageMat(tint));
       if (lf) group.add(lf);
       if (fr) group.add(fr);
     }
