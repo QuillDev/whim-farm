@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { HORIZON_HEIGHT, paintHorizon, paintSkyMarks } from './horizon.mjs';
-import { light, sunlight, solarStrength } from './daylight.mjs';
+import { fieldPaint } from './field-paint.mjs';
+import { breeze, light, sunlight, solarStrength } from './daylight.mjs';
 
 const {
   Fn, If, attribute, frameGroup, cameraProjectionMatrix, cameraViewMatrix, context,
@@ -40,9 +41,12 @@ const frameUniform = value => uniform(value).setGroup(frameGroup);
 const sun = frameUniform(light.direct), sunDir = frameUniform(light.direction);
 const hemiSky = frameUniform(light.sky), hemiGround = frameUniform(light.ground);
 const upLight = frameUniform(light.up);
+const wind = frameUniform(breeze);
 function lambert(n) {
+  const facing = n.dot(sunDir);
+  const band = smoothstep(0.04, 0.11, facing).mul(0.55).add(smoothstep(0.63, 0.72, facing).mul(0.45));
   return mix(hemiGround, hemiSky, n.y.mul(0.5).add(0.5))
-    .add(sun.mul(n.dot(sunDir).max(0))).mul(1 / Math.PI);
+    .add(sun.mul(band)).mul(1 / Math.PI);
 }
 
 const near = frameUniform(60).onRenderUpdate(({ scene }) => scene.fog?.near ?? 60);
@@ -74,7 +78,7 @@ export function skyGradient(bottomColor, seed) {
     const corona = smoothstep(0.85, 1, ray.dot(body));
     return {
       glow: mix(bottom, top, smoothstep(-0.07, 0.52, ray.y)),
-      cloud: mix(bottom.mul(0.85), vec3(0.95, 0.93, 0.79), strength.x.mul(stars.oneMinus()).mul(0.60)),
+      cloud: mix(bottom.mul(float(0.88).sub(stars.mul(0.52))), vec3(1, 0.99, 0.92), strength.x.mul(stars.oneMinus()).mul(0.90)),
       marks: vec2(stars.mul(smoothstep(0.08, 0.36, ray.y)), corona.mul(strength.y)),
     };
   }
@@ -101,7 +105,8 @@ export function skyGradient(bottomColor, seed) {
     const marks = texture(marksTexture, vec2(longitude, h));
     const ridge = texture(ridges, vec2(longitude, y.div(HORIZON_HEIGHT).saturate()));
     const starry = glow.add(vec3(0.83, 0.86, 1).mul(marks.r).mul(marksLight.x));
-    const veil = mix(starry, cloud, marks.g).add(vec3(1, 0.69, 0.26).mul(day).mul(smoothstep(0.988, 1, facing)).mul(0.38));
+    const bank = texture(marksTexture, vec2(longitude.sub(wind.y), h)).g;
+    const veil = mix(starry, cloud, bank).add(vec3(1, 0.69, 0.26).mul(day).mul(smoothstep(0.988, 1, facing)).mul(0.38));
     const disc = mix(veil, vec3(1, 0.93, 0.70), smoothstep(0.99967, 0.99976, facing).mul(day));
     const skyColor = mix(disc, vec3(0.76, 0.85, 1), smoothstep(0.99980, 0.99987, facing.negate()).mul(day.oneMinus()));
     const slopes = farRidge.mul(ridge.r).add(middleRidge.mul(ridge.g)).add(nearRidge.mul(ridge.b));
@@ -129,6 +134,7 @@ export function terrainMaterial(colorMap, palette) {
   ground.fragmentNode = Fn(() => {
     const result = displayHaze.toVar();
     const soft = texture(colorMap, uv()).toVar();
+    const flecks = texture(fieldPaint(), phase.mul(16 / (2 * Math.PI))).rgb.toVar();
     const size = ivec2(textureSize(textureLoad(colorMap), 0));
     const t = uv().mul(vec2(size)).sub(0.5), f = t.fract();
     // Derivatives stay outside the branches so they are defined for every pixel.
@@ -173,7 +179,10 @@ export function terrainMaterial(colorMap, palette) {
         .add(phase.dot(vec2(2, 14)).cos().mul(0.68))
         .add(phase.dot(vec2(16, -4)).cos().mul(0.23));
       const patch = smoothstep(0.18, 0.26, islands).mul(select(owner.lessThan(int(8)), float(1), float(0)));
-      const rgb = paint.mul(vec3(0.29, 0.194, 0.29).mul(patch).add(1)).mul(lit);
+      const detail = select(owner.lessThan(int(3)), soft.b.oneMinus(), float(0.25));
+      const strokes = vec3(0.20, 0.11, -0.04).mul(flecks.r).add(flecks.g.mul(0.54)).sub(flecks.b.mul(0.32));
+      paint.mulAssign(strokes.mul(detail).add(1));
+      const rgb = paint.mul(vec3(0.36, 0.22, 0.12).mul(patch).add(1)).mul(lit);
       result.assign(fogged(rgb, smoothstep(near, far, depth)).rgb);
     });
     return vec4(result, 1);
@@ -188,7 +197,9 @@ export function waterMaterial(clock, instanced = false) {
   const phase = varying(plane.mul(2 * Math.PI / 64));
   const t = reference('value', 'float', clock);
   const ripple = phase.y.mul(8).add(t.mul(0.55)).add(phase.x.mul(3).sub(t.mul(0.24)).sin().mul(2)).sin();
-  const rgb = mix(vec3(0.07, 0.22, 0.29), vec3(0.11, 0.29, 0.33), smoothstep(0.80, 0.90, ripple));
+  const glint = phase.x.mul(19).sub(t.mul(0.8)).add(ripple.mul(3)).sin();
+  const pool = mix(vec3(0.018, 0.28, 0.43), vec3(0.05, 0.47, 0.55), smoothstep(0.68, 0.76, ripple));
+  const rgb = mix(pool, vec3(0.76, 1, 0.96), smoothstep(1.86, 1.93, ripple.add(glint)));
   water.fragmentNode = fogged(rgb.mul(upLight), smoothstep(near, far, depth), 0.92);
   return water;
 }
@@ -222,7 +233,9 @@ export function instancedLambert(params = {}) {
     const cull = uniform(params.grassCull.value);
     // Tufts shrink into the ground over the last 18 m instead of popping.
     const scale = smoothstep(cull.z.sub(18), cull.z, tr.xz.sub(cull.xy).length()).oneMinus();
-    mat.positionNode = rotate(positionGeometry).mul(tr.w.mul(scale)).add(tr.xyz);
+    const gust = tr.xz.dot(vec2(0.64, 0.31)).sub(wind.x).sin();
+    const bend = vec3(0.17, 0, 0.06).mul(gust.add(0.35)).mul(positionGeometry.y).mul(scale);
+    mat.positionNode = rotate(positionGeometry).mul(tr.w.mul(scale)).add(tr.xyz).add(bend);
     const clip = cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(mat.positionNode, 1)));
     mat.vertexNode = scale.lessThanEqual(0).select(vec4(2, 2, 2, 1), clip);
   }

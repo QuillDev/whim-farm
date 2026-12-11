@@ -4,7 +4,7 @@ let coat;
 export function cuteCowMaterial() {
   if (coat) return coat;
   // Bake the two light bands once; both renderers sample the same matcap.
-  const size = 64;
+  const size = 128;
   const rgba = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -15,9 +15,12 @@ export function cuteCowMaterial() {
       const band = 0.54 * THREE.MathUtils.smoothstep(light, 0.20, 0.26)
         + 0.46 * THREE.MathUtils.smoothstep(light, 0.73, 0.78);
       const i = (y * size + x) * 4;
-      rgba[i] = 142 + 111 * band;
-      rgba[i + 1] = 127 + 121 * band;
-      rgba[i + 2] = 137 + 104 * band;
+      // Plum shadows, cream light, and a fine contour around grazing angles.
+      const edge = 0.24 + 0.76 * THREE.MathUtils.smoothstep(nz, 0.16, 0.32);
+      const rim = (1 - THREE.MathUtils.smoothstep(nz, 0.34, 0.45)) * Math.max(0, ny);
+      rgba[i] = Math.min(255, (99 + 156 * band + 85 * rim) * edge);
+      rgba[i + 1] = Math.min(255, (78 + 163 * band + 70 * rim) * edge);
+      rgba[i + 2] = Math.min(255, (114 + 103 * band + 42 * rim) * edge);
       rgba[i + 3] = 255;
     }
   }
@@ -39,4 +42,16 @@ export function cuteCowBodyMaterial(map) {
     bodies.set(map, body);
   }
   return body;
+}
+
+// The brush adds a honey-gold finish to the same sculpt. Never mutate
+// the shared base materials: other players can be brushed independently.
+const polished = new WeakMap();
+export function brushedMaterial(base) {
+  if (!polished.has(base)) {
+    const honey = base.clone();
+    honey.color.setRGB(1.95, 1.34, 0.69);
+    polished.set(base, honey);
+  }
+  return polished.get(base);
 }

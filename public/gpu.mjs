@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { HORIZON_HEIGHT, paintHorizon, paintSkyMarks } from './horizon.mjs';
-import { light, sunlight, solarStrength } from './daylight.mjs';
+import { fieldPaint } from './field-paint.mjs';
+import { breeze, light, sunlight, solarStrength } from './daylight.mjs';
 
 const VERTEX_LAMBERT_GLSL = `
   uniform vec3 uHemiSky;
@@ -9,7 +10,9 @@ const VERTEX_LAMBERT_GLSL = `
   uniform vec3 uSunDir;
   vec3 evalLambert(vec3 n) {
     vec3 hemi = mix(uHemiGround, uHemiSky, n.y * 0.5 + 0.5);
-    vec3 sun = uSunColor * max(0.0, dot(n, uSunDir));
+    float facing = dot(n, uSunDir);
+    float band = 0.55 * smoothstep(0.04, 0.11, facing) + 0.45 * smoothstep(0.63, 0.72, facing);
+    vec3 sun = uSunColor * band;
     return (hemi + sun) * 0.318309886;
   }
 `;
@@ -57,7 +60,7 @@ const SKY_LIGHT_GLSL = `
   void skyLight(vec3 dir, out vec3 glow, out vec3 cloud, out vec2 marksLight) {
     float corona = smoothstep(0.85, 1.0, dot(dir, uSun));
     glow = mix(uBottom, uTop, smoothstep(-0.07, 0.52, dir.y));
-    cloud = mix(uBottom * 0.85, vec3(0.95, 0.93, 0.79), 0.60 * uStrength.x * (1.0 - uStars));
+    cloud = mix(uBottom * (0.88 - 0.52 * uStars), vec3(1.0, 0.99, 0.92), 0.90 * uStrength.x * (1.0 - uStars));
     marksLight = vec2(uStars * smoothstep(0.08, 0.36, dir.y), corona * uStrength.y);
   }
 `;
@@ -81,7 +84,7 @@ export function skyGradient(bottomColor, seed) {
     depthWrite: false,
     depthFunc: THREE.LessEqualDepth,
     uniforms: { uTop: top, uBottom: bottom, uFar: farRidge, uMiddle: middleRidge, uNear: nearRidge,
-      uSun: { value: sunlight }, uStrength: { value: solarStrength }, uStars: stars, uMarks: { value: marks }, uRidges: { value: ridges }, uHaze: haze, uStorm: storm },
+      uSun: { value: sunlight }, uStrength: { value: solarStrength }, uStars: stars, uMarks: { value: marks }, uBreeze: { value: breeze }, uRidges: { value: ridges }, uHaze: haze, uStorm: storm },
     vertexShader: `
       varying vec3 vGlow, vCloud;
       varying vec2 vMarksLight;
@@ -105,6 +108,7 @@ export function skyGradient(bottomColor, seed) {
       ${FAST_SRGB_GLSL}
       uniform vec3 uFar, uMiddle, uNear;
       uniform sampler2D uMarks;
+      uniform vec2 uBreeze;
       uniform sampler2D uRidges;
       uniform vec3 uHaze;
       uniform float uStorm;
@@ -116,19 +120,20 @@ export function skyGradient(bottomColor, seed) {
         float facing = dot(dir, uSun);
         float sun = uStrength.x;
         vec3 marks = texture2D(uMarks, vec2(vLongitude, h)).rgb;
+        float bank = texture2D(uMarks, vec2(vLongitude - uBreeze.y, h)).g;
         vec3 glow = vGlow, cloud = vCloud;
         vec2 marksLight = vMarksLight;
         #ifdef SKY_PER_PIXEL
           skyLight(dir, glow, cloud, marksLight);
         #endif
-        vec3 color = mix(glow + vec3(0.83, 0.86, 1.0) * marks.r * marksLight.x, cloud, marks.g);
+        vec3 color = mix(glow + vec3(0.83, 0.86, 1.0) * marks.r * marksLight.x, cloud, bank);
         float disc = smoothstep(0.99967, 0.99976, facing) * sun;
         float moon = smoothstep(0.99980, 0.99987, -facing) * (1.0 - sun);
         color += vec3(1.0, 0.69, 0.26) * sun * smoothstep(0.988, 1.0, facing) * 0.38;
         color = mix(color, vec3(1.0, 0.93, 0.70), disc);
         color = mix(color, vec3(0.76, 0.85, 1.0), moon);
+        vec4 ridge = texture2D(uRidges, vec2(vLongitude, clamp(dir.y / ${HORIZON_HEIGHT}, 0.0, 1.0)));
         if (dir.y < ${HORIZON_HEIGHT}) {
-          vec4 ridge = texture2D(uRidges, vec2(vLongitude, clamp(dir.y / ${HORIZON_HEIGHT}, 0.0, 1.0)));
           vec3 slopes = uFar * ridge.r + uMiddle * ridge.g + uNear * ridge.b;
           color = mix(color, slopes, ridge.a);
           color += vec3(0.65, 0.35, 0.12) * marks.b * marksLight.y * (1.0 - ridge.b);
@@ -154,6 +159,7 @@ export function terrainMaterial(colorMap, palette) {
       ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
       ...LIGHT_UNIFORMS,
       uColorMap: { value: colorMap },
+      uPaint: { value: fieldPaint() },
       uPalette: { value: palette.map(([r, g, b]) => new THREE.Vector3(r / 255, g / 255, b / 255)) },
       uStrength: { value: solarStrength },
     },
@@ -178,7 +184,7 @@ export function terrainMaterial(colorMap, palette) {
     `,
     fragmentShader: `
       ${FAST_SRGB_GLSL}
-      uniform sampler2D uColorMap;
+      uniform sampler2D uColorMap, uPaint;
       uniform vec3 uPalette[10];
       uniform vec3 fogColor;
       varying vec2 vTerrainUv;
@@ -191,6 +197,7 @@ export function terrainMaterial(colorMap, palette) {
           return;
         }
         vec4 soft = texture2D(uColorMap, vTerrainUv);
+        vec3 flecks = texture2D(uPaint, vPhase * (16.0 / 6.283185307)).rgb;
         ivec2 size = textureSize(uColorMap, 0);
         vec2 t = vTerrainUv * vec2(size) - 0.5, f = fract(t);
         // Derivatives stay outside the branches so they are defined for every pixel.
@@ -239,7 +246,9 @@ export function terrainMaterial(colorMap, palette) {
           + 0.68 * cos(dot(vPhase, vec2(2.0, 14.0)))
           + 0.23 * cos(dot(vPhase, vec2(16.0, -4.0)));
         float highlight = (owner < 8 ? 1.0 : 0.0) * smoothstep(0.18, 0.26, islands);
-        vec3 col = paint * (1.0 + vec3(0.29, 0.194, 0.29) * highlight) * vLight;
+        float detail = owner < 3 ? 1.0 - soft.b : 0.25;
+        paint *= 1.0 + detail * (vec3(0.20, 0.11, -0.04) * flecks.r + 0.54 * flecks.g - 0.32 * flecks.b);
+        vec3 col = paint * (1.0 + vec3(0.36, 0.22, 0.12) * highlight) * vLight;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, vFog);
@@ -281,7 +290,9 @@ export function waterMaterial(timeUniform, instanced = false) {
       varying float vFogDepth;
       void main() {
         float ripple = sin(8.0 * vWaterUv.y + 0.55 * uTime + 2.0 * sin(3.0 * vWaterUv.x - 0.24 * uTime));
-        vec3 col = mix(vec3(0.07, 0.22, 0.29), vec3(0.11, 0.29, 0.33), smoothstep(0.80, 0.90, ripple)) * uWaterLight;
+        float glint = sin(19.0 * vWaterUv.x - 0.8 * uTime + 3.0 * ripple);
+        vec3 pool = mix(vec3(0.018, 0.28, 0.43), vec3(0.05, 0.47, 0.55), smoothstep(0.68, 0.76, ripple));
+        vec3 col = mix(pool, vec3(0.76, 1.0, 0.96), smoothstep(1.86, 1.93, ripple + glint)) * uWaterLight;
         float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
         gl_FragColor = vec4(col, 0.92);
         #include <tonemapping_fragment>
@@ -304,7 +315,7 @@ export function instancedLambert(params) {
       ...(keepFrontNormal ? { uUpLight: { value: light.up } } : LIGHT_UNIFORMS),
       uColor: { value: baseColor },
       ...(map ? { uMap: { value: map } } : {}),
-      ...(grassCull ? { uGrassCull: grassCull } : {}),
+      ...(grassCull ? { uGrassCull: grassCull, uBreeze: { value: breeze } } : {}),
     },
     vertexShader: `
       ${keepFrontNormal ? 'uniform vec3 uUpLight;' : VERTEX_LAMBERT_GLSL}
@@ -313,7 +324,7 @@ export function instancedLambert(params) {
       uniform vec3 uColor;
       uniform float fogNear;
       uniform float fogFar;
-      ${grassCull ? 'uniform vec3 uGrassCull;' : ''}
+      ${grassCull ? 'uniform vec3 uGrassCull; uniform vec2 uBreeze;' : ''}
       varying vec3 vLitColor;
       varying float vFog;
       ${map ? 'varying vec2 vUv;' : ''}
@@ -338,6 +349,9 @@ export function instancedLambert(params) {
           position.y,
           position.z * iRot.x - position.x * iRot.y
         ) * iTransform.w${grassCull ? ' * gScale' : ''} + iTransform.xyz;
+        ${grassCull ? `
+        float gust = sin(dot(iTransform.xz, vec2(0.64, 0.31)) - uBreeze.x);
+        p.xz += vec2(0.17, 0.06) * (gust + 0.35) * position.y * gScale;` : ''}
         vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mvPosition;
         vec3 vcol = uColor;

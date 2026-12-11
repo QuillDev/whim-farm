@@ -10,10 +10,13 @@ import { pace, stormAt } from '../storms.mjs';
 import { trailWalk } from '../trail-guide.mjs';
 import { weatherScene } from '../weather.mjs';
 import { BARN, COW_RADIUS, FENCE, SPAWN, worldFor } from '../world.mjs';
+import { createPortrait } from './portrait.mjs';
+import { dressPasture } from './scenery.mjs';
 import { BISON_R, createAnimalSystem } from './animals.mjs';
+import { createBisonCamera } from './bison-camera.mjs';
 import { createFarmClient } from './api.mjs';
 import { warmCoats } from './coat-warmup.mjs';
-import { cowBounce, createSparkles, setCowView, tickCow } from './cow-skins.mjs';
+import { cowBounce, createSparkles, setCowView, tickBison, tickCow } from './cow-skins.mjs';
 import { playBonk, playBrush, playCrunch, playMoo, playSnort, resumeAudio } from './audio.mjs';
 import { cleanName, escapeHtml } from './format.mjs';
 import { createInput } from './input.mjs';
@@ -177,6 +180,7 @@ async function boot() {
 
   buildFence(pastureGroup);
   buildBarn(art, pastureGroup);
+  dressPasture(pastureGroup, world.seed);
   const hayProps = buildHayProps(art, pastureGroup);
   const { bales } = hayProps;
   const { group: brushGroup, roll: brushRoll, state: brushState } = buildCowBrush(art, pastureGroup);
@@ -215,7 +219,7 @@ async function boot() {
   } = createAnimalSystem(art, world, pastureGroup, scene);
   const sparkles = createSparkles(scene, camera);
 
-  // Peers, calves and your muzzle draw the coat only after a brush; compile it now so that first draw doesn't hitch.
+  // Warm the shared sculpt and polished coat before a brush visit.
   const warmCow = makeCow('warmup');
   setCowCoat(warmCow, true);
   const sparkleSprites = [...scene.children, ...camera.children].filter(o => o.isSprite);
@@ -340,7 +344,7 @@ async function boot() {
     }
     for (const c of list) {
       if (calves.has(c.name)) continue;
-      const m = makeCow(c.name, { cute: true, calf: true });
+      const m = makeCow(c.name, { calf: true });
       m.scale.setScalar(0.55);
       m.userData.sprite.scale.multiplyScalar(1.6);
       const anchor = c.mom ?? c;
@@ -620,6 +624,8 @@ async function boot() {
   }
   updateAction();
   animalSelect.addEventListener('change', updateAction);
+  const portrait = createPortrait(scene, camera, makeCow, makeBison);
+  const chase = createBisonCamera(world);
   let avatar = null;
   let lastHit = 0;
   let charge = null;
@@ -724,6 +730,8 @@ async function boot() {
 
   // Simulation loop state & scratch vectors
   let lastFrameMs = performance.now();
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let motion = 0;
   let elapsedTime = 0;
   const fwd = new THREE.Vector3();
   const right = new THREE.Vector3();
@@ -813,7 +821,6 @@ async function boot() {
       if (charge.ready) {
         const stride = Math.min(charge.left, 7 * Math.min(rawDt, 0.15));
         walkTo(player.pos, frameX - Math.sin(charge.yaw) * stride, frameZ - Math.cos(charge.yaw) * stride, COW_RADIUS);
-        player.bob += stride * 2.2;
         charge.left -= stride;
         if (charge.left <= 0 || Math.hypot(player.pos.x - frameX, player.pos.z - frameZ) < stride * 0.8) {
           charge.left = 0;
@@ -822,7 +829,6 @@ async function boot() {
     } else if (slide) {
       walkTo(player.pos, frameX + slide.x, frameZ + slide.z, COW_RADIUS);
       if (Math.hypot(player.pos.x - frameX - slide.x, player.pos.z - frameZ - slide.z) > 1e-6) perks.b2.blocked();
-      player.bob += dt * slide.speed * 2.2;
     } else if (mag > 0.05) {
       const speed = (perks.b2.burst(now) ?? (input.isTrotting ? 7 : 3.6)) * mag * pace(world, storm, frameX, frameZ);
       fwd.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
@@ -834,7 +840,6 @@ async function boot() {
         .normalize()
         .multiplyScalar(speed * dt);
       walkTo(player.pos, frameX + stepVec.x, frameZ + stepVec.z, COW_RADIUS);
-      player.bob += dt * speed * 2.2;
     }
 
     const walkedX = player.pos.x;
@@ -924,8 +929,14 @@ async function boot() {
       }
     }
 
-    camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.012);
-    snout.position.y = -0.5 + Math.sin(player.bob) * 0.015;
+    const travelled = Math.hypot(walkedX - frameX, walkedZ - frameZ);
+    motion += (Math.min(1, travelled / Math.max(dt * 3.6, 0.001)) - motion) * -Math.expm1(-13 * dt);
+    player.bob += travelled * 2.45;
+    const sway = reduceMotion.matches ? 0 : motion;
+    const bob = Math.sin(player.bob) * sway;
+    if (reduceMotion.matches) dip *= 0.2;
+    camera.rotation.set(player.pitch - dip, player.yaw, Math.sin(player.bob * 0.5) * 0.007 * sway);
+    snout.position.y = -0.5 + bob * 0.011 + (reduceMotion.matches ? 0 : 0.003 * Math.sin(t * 2.5));
     perks.tick({ player, forage, now, t });
     // Only a grant seen while playing puffs; the first coat after a join or reload just shows.
     if (myCoat) {
@@ -994,7 +1005,6 @@ async function boot() {
           while (isBlockedSpot(tgt.x, tgt.z, 2.5));
         }
         u.target = tgt;
-        c.rotation.y = back;
         walkTo(c.position, c.position.x + Math.sin(back) * 0.3, c.position.z + Math.cos(back) * 0.3, 1.2);
         u.chk = { x: c.position.x, z: c.position.z, t };
         continue;
@@ -1024,10 +1034,11 @@ async function boot() {
           );
         }
         u.head.position.y = 1.55;
-        const warn = storm?.stage === 'warning';
-        c.position.y =
-          world.groundY(c.position.x, c.position.z) +
-          Math.abs(Math.sin(t * (warn ? 13 : 6) + u.phase)) * (warn ? 0.18 : 0.04);
+        c.position.y = world.groundY(c.position.x, c.position.z);
+        if (storm?.stage === 'warning' && t >= (u.alertAt ?? 0)) {
+          cowBounce(c);
+          u.alertAt = t + 1.4 + Math.random();
+        }
       }
     }
 
@@ -1057,15 +1068,12 @@ async function boot() {
         const dz = m.position.z - oz;
         const d = Math.hypot(dx, dz);
         const speed = d / Math.max(dt, 1e-3);
-        u.hop = (u.hop ?? 0) + dt * Math.min(speed, 6) * 2.2;
         if (d > 1e-3) {
           let diff = Math.atan2(dx, dz) - m.rotation.y;
           diff = Math.atan2(Math.sin(diff), Math.cos(diff));
           m.rotation.y += diff * Math.min(1, dt * 6);
         }
-        m.position.y =
-          world.groundY(m.position.x, m.position.z) +
-          (speed > 0.2 ? Math.abs(Math.sin(u.hop)) * 0.12 : 0);
+        m.position.y = world.groundY(m.position.x, m.position.z);
         u.head.position.y = speed > 0.2 ? 1.55 : 1.3 + Math.sin(t * 1.5 + (c.born % 7)) * 0.05;
         u.tail.rotation.z = Math.sin(t * 4 + (c.born % 5)) * 0.4;
         tickCow(m);
@@ -1105,19 +1113,14 @@ async function boot() {
       diff = Math.atan2(Math.sin(diff), Math.cos(diff));
       bm.rotation.y += diff * Math.min(1, dt * (bs.mode === 'snort' ? 8 : 3));
 
-      const moving = bs.speed > 0 && sn < bs.t1;
       const charging = bs.mode === 'charge';
-      bm.position.y =
-        world.groundY(p.x, p.z) +
-        (moving ? Math.abs(Math.sin(t * (charging ? 14 : 5))) * (charging ? 0.12 : 0.04) : 0);
-      u.tail.rotation.z = Math.sin(t * 3) * 0.35;
+      bm.position.y = world.groundY(p.x, p.z);
 
       lane.visible = bs.mode === 'snort' && !!bs.charge;
       if (lane.visible) updateChargeLane(bs.charge, t);
 
       if (bs.mode === 'snort') {
-        u.head.position.y = 1.0 + Math.abs(Math.sin(t * 10)) * 0.08;
-        u.head.rotation.y = Math.sin(t * 16) * 0.12;
+        tickBison(bm, 1.02, Math.sin(t * 16) * 0.12, 0.18);
         u.sprite.material.map = u.snortTex;
         if (bison.snorted !== bs.t0) {
           bison.snorted = bs.t0;
@@ -1131,8 +1134,7 @@ async function boot() {
           }
         }
       } else {
-        u.head.position.y = charging ? 0.95 : 1.15;
-        u.head.rotation.y = 0;
+        tickBison(bm, charging ? 0.95 : 1.15, 0, charging ? 0.26 : 0);
         u.sprite.material.map = u.nameTex;
       }
 
@@ -1190,14 +1192,13 @@ async function boot() {
       player.pos.z += knock.vz * dt;
     }
     if (stunned) {
-      camera.rotation.z += Math.sin(t * 9) * 0.04;
+      if (!reduceMotion.matches) camera.rotation.z += Math.sin(t * 9) * 0.04;
     }
 
     pastureGroup.visible = nearPasture;
-    setCowView(player.pos.x, player.pos.z, range);
+    setCowView(playing ? player.pos.x : -16, playing ? player.pos.z : 0, range);
     if (nearPasture) syncHerdInstances();
     net.tick(dt, t);
-    syncContacts(player.pos, calves, net.peers);
     sparkles.tick();
 
     // Resolve final player position against world collision
@@ -1278,22 +1279,22 @@ async function boot() {
     }
     camera.position.set(
       allowed.x,
-      lastGroundY + EYE_HEIGHT - dip * 0.6 + Math.sin(player.bob) * 0.05,
+      lastGroundY + EYE_HEIGHT - dip * 0.6 + bob * 0.032,
       allowed.z,
     );
 
-    if (avatar) {
-      avatar.position.set(allowed.x, lastGroundY + Math.abs(Math.sin(player.bob)) * 0.07, allowed.z);
+    const preview = portrait(playing ? null : animalSelect.value, t, reduceMotion.matches);
+    snout.visible = playing && !avatar;
+    if (avatar && !playing) avatar.visible = false;
+    if (avatar && playing) {
+      avatar.position.set(allowed.x, lastGroundY, allowed.z);
       avatar.rotation.y = (charge?.yaw ?? player.yaw) + Math.PI;
-      avatar.userData.head.rotation.x = dip + (charge ? 0.3 : 0);
-      avatar.userData.tail.rotation.z = Math.sin(t * 3) * 0.35;
+      tickBison(avatar, charge ? 0.95 : 1.15, 0, dip + (charge ? 0.3 : 0));
       avatar.updateMatrixWorld();
-      const back = 5.4, side = 1.1;
-      camera.position.x += Math.sin(player.yaw) * back + Math.cos(player.yaw) * side;
-      camera.position.z += Math.cos(player.yaw) * back - Math.sin(player.yaw) * side;
-      camera.position.y = Math.max(lastGroundY + 3.6, world.groundY(camera.position.x, camera.position.z) + 1);
-      camera.rotation.x = player.pitch - 0.15;
+      chase(camera, avatar, player.yaw, player.pitch, dt);
     }
+
+    syncContacts(preview?.position ?? player.pos, calves, net.peers, preview ?? avatar, bales);
 
     // Minimap & trail updates (5 Hz)
     if (now - lastMap >= 200) {
@@ -1369,16 +1370,16 @@ async function boot() {
       eating: player.eating,
     });
     const chunkCount = streamChunks(
-      allowed.x,
-      allowed.z,
+      camera.position.x,
+      camera.position.z,
       range,
       renderPipeline.detail,
       changes,
       closed,
       overlayVersion,
       frustum,
-      player.yaw,
-      player.pitch,
+      camera.rotation.y,
+      camera.rotation.x,
       activeBurn,
     );
     renderPipeline.setChunks(chunkCount);

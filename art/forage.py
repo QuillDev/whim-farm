@@ -1,12 +1,11 @@
 # Builds public/models/forage.glb (bush_base, bush_fruit, mush_stem, mush_cap, salt_lick)
-# and public/models/snout.glb (sculpted cozy first-person cow snout)
 # and public/models/brush.glb (Smart Cow Brush steel rig + spinning roller).
-# Run: blender -b -P art/forage.py -- public/models/forage.glb public/models/snout.glb public/models/brush.glb
+# Run: blender -b -P art/forage.py -- public/models/forage.glb public/models/brush.glb
 import bpy, bmesh, math, random, sys
 from mathutils import Vector
 
 args = sys.argv[sys.argv.index('--') + 1:]
-out_forage, out_snout, out_brush = args[0], args[1], args[2]
+out_forage, out_brush = args
 
 def srgb(h, k=1.0):
     return [min(1.0, max(0.0, ((int(h[i:i+2], 16) / 255.0) * k) ** 2.2)) for i in (1, 3, 5)]
@@ -105,71 +104,7 @@ bpy.ops.export_scene.gltf(filepath=out_forage, export_format='GLB', export_verte
                           use_selection=False, export_apply=True, export_yup=True)
 print('forage.glb exported')
 
-# ========== 2. SNOUT.GLB (First-person sculpted cow muzzle) ==========
-bpy.ops.wm.read_factory_settings(use_empty=True)
-# Positioned at camera local (0, -0.5, -0.62) in Three.js, facing away from camera (-Z in Three.js = +Y in Blender)
-bm = bmesh.new()
-# Sculpted soft rounded pillowy cow muzzle with gentle bridge behind it
-st = [
-    (-0.28, 0.26, 0.10, -0.02),
-    (-0.14, 0.34, 0.13,  0.00),
-    ( 0.02, 0.36, 0.135, 0.01),
-    ( 0.16, 0.31, 0.12, -0.01),
-    ( 0.25, 0.18, 0.08, -0.03),
-]
-rings = []
-SEG = 18
-for y_v, rx, rz, zc in st:
-    ring = []
-    for j in range(SEG):
-        a = j / SEG * math.tau
-        ca, sa = math.cos(a), math.sin(a)
-        sq = (abs(ca)**2.3 + abs(sa)**2.3) ** (-1/2.3) * 0.92 + 0.08
-        # Slight central dip between nostrils on top front
-        dip = -0.012 * math.exp(-((ca * 3.0)**2)) if (sa > 0.3 and y_v > 0.0) else 0.0
-        ring.append(bm.verts.new((ca * rx * sq, y_v, zc + sa * rz * sq + dip)))
-    rings.append(ring)
-for i in range(len(rings)-1):
-    for j in range(SEG):
-        k = (j+1)%SEG
-        bm.faces.new((rings[i][j], rings[i][k], rings[i+1][k], rings[i+1][j]))
-for er, flip in ((rings[0], True), (rings[-1], False)):
-    c = sum((v.co for v in er), Vector()) / len(er)
-    cv = bm.verts.new(c)
-    for j in range(SEG):
-        k = (j+1)%SEG
-        bm.faces.new((cv, er[k], er[j]) if flip else (cv, er[j], er[k]))
-bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-me = bpy.data.meshes.new('muzzle'); bm.to_mesh(me); bm.free()
-muzzle = bpy.data.objects.new('muzzle', me); bpy.context.collection.objects.link(muzzle)
-def snout_col(co, n):
-    # Soft cream fur bridge near camera (-Y), rosy warm velvet pink toward muzzle (+Y)
-    if co.y < -0.15:
-        return srgb('#faf4e8', 0.95)
-    t = max(0.0, min(1.0, (co.y + 0.15) / 0.18))
-    c1, c2 = srgb('#faf4e8'), srgb('#f2a5b4')
-    return [c1[i]*(1-t) + c2[i]*t for i in range(3)]
-paint_obj(muzzle, snout_col)
-snout_parts = [muzzle]
-
-# Soft sculpted nostrils tilted naturally outward
-for side in (-1, 1):
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=6, radius=1.0,
-                                         location=(side * 0.125, 0.12, 0.095),
-                                         rotation=(math.radians(-18), math.radians(side * 12), math.radians(-side * 22)))
-    n_o = bpy.context.object
-    n_o.scale = (0.044, 0.062, 0.022)
-    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    paint_obj(n_o, lambda co, n: srgb('#5a323b'))
-    snout_parts.append(n_o)
-
-join_parts(snout_parts, 'snout', smooth=True)
-bpy.ops.export_scene.gltf(filepath=out_snout, export_format='GLB', export_vertex_color='ACTIVE',
-                          export_normals=True, export_texcoords=True, export_materials='EXPORT',
-                          use_selection=False, export_apply=True, export_yup=True)
-print('snout.glb exported')
-
-# ========== 3. BRUSH.GLB (Smart Cow Brush industrial steel frame) ==========
+# ========== 2. BRUSH.GLB (Smart Cow Brush industrial steel frame) ==========
 # Local origin at (BRUSH.x, 0, BRUSH.z); post sits at x = -1.5, arm at z_blender = 3.2
 bpy.ops.wm.read_factory_settings(use_empty=True)
 steel_parts, motor_parts = [], []

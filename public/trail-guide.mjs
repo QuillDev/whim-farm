@@ -1,6 +1,4 @@
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { cloneModel } from './assets.mjs';
-import { lambertMaterial } from './gpu.mjs';
 import { cuteCowMaterial } from './sim/cow-material.mjs';
 import { CHUNK, COW_RADIUS } from './world.mjs';
 
@@ -91,7 +89,6 @@ export function trailWalk(world) {
 // Falls back to the sculpted Jersey guide, then to block geometry, if the GLBs haven't loaded.
 let fallbackGeometry;
 let fallbackMaterial;
-let guideMaterial;
 let cuteGuideGeometry;
 let cuteGuideMaterial;
 
@@ -163,13 +160,6 @@ export function guideMesh(THREE, art) {
       cuteGuideMaterial = cuteCowMaterial();
     }
     const g = new THREE.Mesh(cuteGuideGeometry, cuteGuideMaterial);
-    g.rotation.y = Math.PI;
-    return g;
-  }
-
-  if (art?.models?.guide) {
-    guideMaterial ||= lambertMaterial({ vertexColors: true, color: '#f3e6ce' });
-    const g = cloneModel(art.models.guide, () => guideMaterial);
     g.rotation.y = Math.PI;
     return g;
   }

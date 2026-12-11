@@ -9,166 +9,149 @@
 <meta property="og:url" content="https://whim.farm/">
 <meta property="og:title" content="be the cow · whim.farm">
 <meta property="og:description" content="walk the 3d pasture, graze with the herd and bring your hay home to the barn.">
-<meta property="og:image" content="https://whim.farm/pasture-dd04302.png">
-<meta property="og:image:alt" content="a cow in the 3d pasture at whim.farm">
+<meta property="og:image" content="https://whim.farm/pasture-cel.jpg">
+<meta property="og:image:alt" content="two cows outside the red barn at whim.farm">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐄</text></svg>">
 <link rel="stylesheet" href="farm.css">
-<style>
-  * { box-sizing: border-box; }
-  html, body { margin: 0; }
-  body { font-family: var(--body); font-weight: 500; color: var(--ink); background: var(--paper); min-height: 100vh; -webkit-font-smoothing: antialiased; }
-
-  /* cow1 on the left with her feet in the grass, her tag and the way in on the right */
-  .hero, .ground .in { display: grid; grid-template-columns: minmax(0, 560px) minmax(0, 340px); justify-content: space-between; gap: 0 40px; max-width: 1040px; margin: 0 auto; padding: 0 20px; }
-  .hero { position: relative; z-index: 1; align-items: start; margin-bottom: -84px; }
-  .pasture { position: relative; margin-top: 96px; }
-  #cow { display: block; width: 100%; height: auto; cursor: pointer; transform-origin: 50% 90%; overflow: visible; }
-  #cow.moo { animation: moo .6s ease; }
-  @keyframes moo {
-    0% { transform: rotate(0) scale(1); }
-    25% { transform: rotate(-4deg) scale(1.05, .96); }
-    50% { transform: rotate(3deg) scale(.97, 1.04); }
-    100% { transform: rotate(0) scale(1); }
-  }
-  #tail { transform-origin: 328px 140px; animation: swish 5s ease-in-out infinite; }
-  @keyframes swish { 0%, 70%, 100% { transform: rotate(0); } 78% { transform: rotate(9deg); } 86% { transform: rotate(-5deg); } 93% { transform: rotate(4deg); } }
-  .eye { transform-box: fill-box; transform-origin: center; animation: blink 6s infinite; }
-  @keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.1); } }
-  .bubble {
-    position: absolute; z-index: 1; top: 0; left: 30%; padding: 2px 14px 4px; background: #fff; border: 2.5px solid var(--ink); border-radius: 16px 16px 16px 4px;
-    font: 800 30px var(--display); opacity: 0; transform: translateY(8px) rotate(-4deg); transition: opacity .2s, transform .2s; pointer-events: none;
-  }
-  .bubble.show { opacity: 1; transform: translateY(0) rotate(-4deg); }
-  .who { display: grid; justify-items: center; padding-top: 18px; }
-  h1.tag { --neck-w: 86px; --neck-h: 40px; --hole: 24px; --tag-line: 3.5px; width: 100%; margin-bottom: 0; padding: 26px 20px 24px; border-radius: 70px 70px 24px 24px; transform: rotate(3deg); }
-  h1.tag b { display: block; font-size: clamp(110px, 14vw, 150px); line-height: .86; letter-spacing: -.01em; }
-  h1.tag span { display: block; margin-top: 10px; font: 500 16px/1.35 var(--body); }
-  header.top { position: sticky; top: 0; z-index: 3; background: var(--paper); padding-block: 12px; }
-  .play { padding: 12px 28px; font-size: 26px; }
-  .gate { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); align-items: center; gap: 32px; max-width: 1040px; margin: 0 auto; padding: 20px 20px 44px; }
-  .gate img { width: 100%; height: auto; display: block; }
-  .gate h2 { margin: .65em 0 .25em; font: 800 32px/1 var(--display); }
-  #online { margin: 0; font-weight: 700; }
-  #ranks { margin: 0 0 .7em; padding-left: 1.6em; }
-  #ranks li { padding: 4px 0; border-bottom: 1px solid var(--ink); }
-  #ranks b { float: right; font-variant-numeric: tabular-nums; }
-  .gate a { color: inherit; }
-  @media (max-width: 760px) { .gate { grid-template-columns: 1fr; gap: 16px; padding-top: 4px; } }
-
-
-  .ground { background: var(--grass); padding: 104px 0 30px; }
-  .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; padding-left: 60px; }
-  .acts p { margin: 0; font-size: 16px; line-height: 1.3; }
-  .acts p b { font: 800 26px/1 var(--display); margin-right: 4px; }
-  .hay-pile { flex-basis: 100%; min-height: 1.3em; font-size: 20px; letter-spacing: 1px; word-break: break-all; }
-
-  .foot { max-width: 760px; margin: 0 auto; padding: 24px 20px 60px; }
-  footer { margin-top: 40px; font-size: 14px; }
-  @media (max-width: 760px) {
-    .hero, .ground .in { grid-template-columns: minmax(0, 1fr); }
-    .who { order: -1; width: min(340px, 100%); margin: 0 auto; }
-    .pasture { width: min(420px, 100%); margin: 40px auto 0; }
-    .hero { margin-bottom: -62px; }
-    .ground { padding-top: 78px; }
-    .acts { justify-content: center; padding-left: 0; text-align: center; }
-  }
-  @media (prefers-reduced-motion: reduce) { #cow.moo, #tail, .eye { animation: none; } }
-</style>
+<link rel="stylesheet" href="home.css">
 </head>
 <body>
-<header class="top">
-  <a class="mark" href="./">whim.farm</a>
-  <a class="slab dark play" href="/sim.html">play</a>
-</header>
-
-<section class="gate" aria-label="the 3d pasture">
-  <picture>
-    <source srcset="pasture-dd04302.webp" type="image/webp">
-    <img src="pasture-dd04302.png" width="1200" height="630" alt="a cow in the 3d pasture">
-  </picture>
-  <div>
-    <p id="online">checking the herd…</p>
-    <h2>all-time top five</h2>
+<svg width="0" height="0" class="symbols" aria-hidden="true">
+  <symbol id="cup" viewBox="0 0 32 32">
+    <path d="M8 7H2Q3 17 12 17M24 7H30Q29 17 20 17M16 20V26M10 28H22" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="3"/>
+    <path d="M7 4H25Q25 21 16 21Q7 21 7 4Z" fill="#ffbe2c" stroke="currentColor" stroke-width="2.5"/>
+    <path d="M11 8Q11 14 14 15" stroke="#fff3a5" stroke-width="3" fill="none"/>
+  </symbol>
+  <symbol id="hay-bale" viewBox="0 0 36 32">
+    <rect x="2" y="6" width="32" height="22" fill="#ffbe32" rx="5" stroke="currentColor" stroke-width="2.5"/>
+    <path d="M4 12H32M6 20H28" stroke="#ffeb8a" stroke-width="3"/>
+    <path d="M11 6V28M25 6V28" stroke="#673c31" stroke-width="4"/>
+  </symbol>
+</svg>
+<main>
+  <section class="scene">
+    <div class="clouds" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <header>
+      <a class="logo" href="./">
+        <svg aria-hidden="true" viewBox="0 0 48 48" fill="#ffca40" stroke="currentColor" stroke-width="3" stroke-linejoin="round">
+          <circle cx="24" cy="39" r="6" fill="#dd8125"/><circle cx="24" cy="9" r="6"/>
+          <path d="M10 23C10 4 38 4 38 23L43 36Q24 41 5 36Z"/><path d="M6 32H42"/><path d="M16 23Q16 18 21 16" stroke="#fff6b8" stroke-linecap="round" fill="none"/>
+        </svg>whim.farm
+      </a>
+      <nav>
+        <button id="guide" aria-haspopup="dialog">How to play</button>
+        <a class="pill" id="board-nav" href="board.html"><svg aria-hidden="true"><use href="#cup"/></svg>Herd board</a>
+      </nav>
+    </header>
+    <div class="stage">
+      <div class="welcome">
+        <h1>Be the <span>cow.</span></h1>
+        <p>Graze with friends, bring hay home to the barn, or kick up dust as a bison.</p>
+        <a class="play" href="sim.html"><svg viewBox="0 0 30 32" aria-hidden="true"><path d="M5 5Q5 1 9 3L27 14Q30 16 27 18L9 29Q5 31 5 27Z" fill="#fff8df" stroke="currentColor" stroke-width="3"/></svg>Play now</a>
+        <div id="online">Checking the herd…</div>
+      </div>
+      <div class="pasture">
+        <div class="bubble" id="bubble" role="status"></div>
+        <svg id="cow" viewBox="0 0 520 400" role="button" tabindex="0" aria-label="Make Cow1 moo" stroke="#362637" stroke-width="6" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <g id="far-leg">
+      <path d="M0 0Q-3 30 4 75Q6 86 29 86Q52 86 54 75Q60 28 58 0Z" fill="#e4cdbb"/>
+      <path d="M4 55Q17 35 56 35L58 0H0Z" fill="#c8adab" stroke="none"/>
+      <path d="M3 65Q29 59 55 65L54 75Q52 86 29 86Q6 86 4 75Z" fill="#493648"/>
+    </g>
+    <g id="eye">
+      <ellipse rx="16" ry="23" fill="#302334" stroke="none"/>
+      <ellipse cx="-4" cy="-8" rx="6" ry="8" fill="white" stroke="none"/>
+      <circle cx="5" cy="8" r="3.5" fill="#fff6d4" stroke="none"/>
+    </g>
+  </defs>
+  <ellipse cx="281" cy="346" rx="187" ry="32" transform="rotate(-4 281 346)" fill="#478338" opacity=".48" stroke="none"/>
+  <g class="bounce">
+    <g id="tail">
+      <path d="M403 187Q480 184 477 254" stroke-width="13" fill="none"/>
+      <path d="M403 187Q480 184 477 254" stroke="#fff2d9" stroke-width="5" fill="none"/>
+      <path d="M477 237Q451 247 478 287Q506 255 477 237Z" fill="#594659"/>
+    </g>
+    <!-- Hoof positions projected from cute-cow.glb in a three-quarter stance.
+         Far legs land to the left of their near partners and higher in frame. -->
+    <use href="#far-leg" x="148" y="250"/>
+    <use href="#far-leg" x="302" y="240"/>
+    <path id="barrel" fill="#fff8e4" d="M140 210C161 108 310 85 392 126
+      Q460 164 438 241Q454 270 423 301
+      L421 335Q420 348 395 348Q370 348 366 336L355 303
+      Q308 304 272 304L265 348Q262 362 236 362Q212 362 209 349
+      L204 314Q189 308 185 294Q135 283 140 210Z"/>
+    <clipPath id="body-mask"><use href="#barrel"/></clipPath>
+    <g clip-path="url(#body-mask)" stroke="none">
+      <path d="M143 247Q245 295 361 268Q427 253 448 196L451 365H119Z" fill="#e4cfc4"/>
+      <path d="M201 300Q238 320 273 289L269 356H206M357 301Q396 288 412 268L409 348H368Z" fill="#fff8e4"/>
+      <path d="M255 98C245 154 282 187 324 173C343 167 365 150 372 100Z
+        M446 182C426 155 383 159 379 188C374 211 346 207 347 235Q348 261 392 260Q415 261 417 247L456 225Z" fill="#483646"/>
+    </g>
+    <path d="M185 294Q178 286 177 273M272 304L275 294M355 303Q367 301 376 295" fill="none"/>
+    <path d="M208 341Q236 335 266 341L265 348Q262 362 236 362Q212 362 209 349Z
+      M364 328Q395 322 421 328L421 335Q420 348 395 348Q370 348 366 336Z" fill="#584353"/>
+    <path d="M231 115Q290 215 219 259" stroke-width="22" stroke="#a62f47" fill="none"/>
+    <path d="M231 115Q290 215 219 259" stroke-width="13" stroke="#ff634d" fill="none"/>
+    <g transform="translate(216 262) rotate(9) scale(.78)">
+      <circle cy="26" r="9" fill="#b76b2c" stroke-width="4"/>
+      <path d="M-19 0Q-19-20 0-20Q19-20 19 0L26 21Q8 29-26 21Z" fill="#ffba25" stroke-width="6"/>
+      <path d="M-8-7L-11 6" stroke="#fff8b5"/>
+    </g>
+    <g transform="translate(-1 -3) scale(.92)"><g id="head">
+      <path d="M87 104Q52 99 48 46Q48 33 59 42Q77 65 110 65M231 68Q271 60 276 32Q280 22 286 35Q301 86 253 104" fill="#ffdc98"/>
+      <path d="M62 56L77 78M276 48L263 70" stroke="#fff5cf" stroke-width="7"/>
+      <g id="ear">
+        <path d="M99 104C71 64 16 85 12 102C15 128 65 151 96 123Z" fill="#423343"/>
+        <path d="M78 113Q60 85 25 104Q52 130 78 113Z" fill="#ff9e9b" stroke="none"/>
+      </g>
+      <path d="M241 89C266 61 325 56 346 79C344 109 287 139 258 114Z" fill="#473548"/>
+      <path d="M265 99Q295 66 330 83Q314 113 265 99Z" fill="#ff9e9b" stroke="none"/>
+      <g transform="translate(304 98) rotate(13)" stroke-width="4">
+        <path d="M-13 10Q-12-7 1-7Q16-7 15 10L32 20V47Q32 53 24 53H-24Q-32 53-32 47V20Z" fill="#ffca40"/>
+        <circle cy="6" r="4" stroke="none" fill="#694321"/>
+        <text y="42" font-size="21" font-family="Barlow Condensed, sans-serif" font-weight="800" text-anchor="middle" stroke="none" fill="#362637">COW1</text>
+      </g>
+      <path d="M66 161C60 76 108 53 166 53C237 50 271 85 273 157C301 220 258 272 186 269L132 269C68 263 32 216 66 161Z" fill="#fff9e7"/>
+      <path d="M69 149C61 85 111 50 157 57C141 70 151 87 123 95C94 102 117 142 69 149" fill="#453343" stroke="none"/>
+      <path d="M250 94Q274 134 261 173Q269 206 238 221L210 252L212 262Q303 237 270 157Q266 113 250 94" fill="#ebd6c8" stroke="none"/>
+      <path d="M134 67Q118 32 159 47Q177 15 195 48Q222 39 220 67Q206 78 180 63Q154 88 134 67Z" fill="#fff9e7" stroke-width="5"/>
+      <g class="eye"><use href="#eye" x="115" y="143"/></g>
+      <g class="eye"><use href="#eye" x="220" y="137"/></g>
+      <g fill="#ffa391" stroke="none"><ellipse cx="91" cy="176" rx="20" ry="10"/><ellipse cx="244" cy="168" rx="19" ry="10"/></g>
+      <path d="M62 219C63 178 114 175 154 174C208 169 246 182 248 220C254 264 220 282 151 283C91 284 55 258 62 219Z" fill="#ffafa8"/>
+      <path d="M65 231Q83 259 150 259Q226 256 245 217C252 260 217 280 150 280Q78 280 65 231" fill="#ea8290" stroke="none"/>
+      <path d="M82 208Q94 190 128 189" stroke="#ffdbcb" stroke-width="9" fill="none"/>
+      <g fill="#813f55" stroke="none"><ellipse cx="114" cy="221" rx="10" ry="15"/><ellipse cx="194" cy="217" rx="10" ry="15"/></g>
+      <path d="M133 250Q152 266 174 248" stroke-width="5" fill="none"/>
+    </g></g>
+  </g>
+</svg>
+        <div class="acts">
+          <button class="pill" id="moo"><svg viewBox="0 0 26 26" aria-hidden="true"><path d="M2 5Q2 2 6 2H20Q24 2 24 6V15Q24 19 21 19H13L6 24V19Q2 19 2 16Z" stroke="currentColor" stroke-width="2.4" fill="#ffaaa0"/><path d="M8 10H9M13 10H14M18 10H19" stroke="currentColor" stroke-width="3"/></svg>Moo</button>
+          <button class="pill" id="feed"><svg aria-hidden="true"><use href="#hay-bale"/></svg>Give hay <b id="hay">0</b></button>
+        </div>
+        <span class="sr-only" id="pile" aria-live="polite"></span>
+      </div>
+    </div>
+  </section>
+  <section class="results">
+    <header><h2><svg aria-hidden="true"><use href="#cup"/></svg>All-time top five</h2><a id="full-board" href="board.html">Full board <span aria-hidden="true">→</span></a></header>
     <ol id="ranks"></ol>
-    <a id="full-board" href="board.html">full herd board</a>
-  </div>
-</section>
-<div class="hero">
-  <div class="pasture">
-    <div class="bubble" id="bubble">moo</div>
-    <svg id="cow" viewBox="0 0 400 300" role="img" aria-label="cow1, a black and white cow">
-      <ellipse cx="205" cy="280" rx="150" ry="11" fill="#3b2a20" opacity=".16"/>
-      <!-- far legs -->
-      <g fill="#efe5cf" stroke="#3b2a20" stroke-width="5">
-        <rect x="150" y="205" width="26" height="70" rx="10"/>
-        <rect x="245" y="205" width="26" height="70" rx="10"/>
-      </g>
-      <g fill="#3b2a20"><rect x="150" y="262" width="26" height="14" rx="5"/><rect x="245" y="262" width="26" height="14" rx="5"/></g>
-      <!-- tail -->
-      <g id="tail">
-        <path d="M328 140 q40 20 30 80" fill="none" stroke="#3b2a20" stroke-width="5" stroke-linecap="round"/>
-        <path d="M357 214 q12 10 6 24 q-14 2 -16 -12 q2 -10 10 -12z" fill="#3b2a20"/>
-      </g>
-      <!-- near legs -->
-      <g fill="#fffaf0" stroke="#3b2a20" stroke-width="5">
-        <rect x="110" y="200" width="26" height="74" rx="10"/>
-        <rect x="285" y="200" width="26" height="74" rx="10"/>
-      </g>
-      <g fill="#3b2a20"><rect x="110" y="262" width="26" height="14" rx="5"/><rect x="285" y="262" width="26" height="14" rx="5"/></g>
-      <!-- udder -->
-      <ellipse cx="215" cy="232" rx="24" ry="14" fill="#f2a7b3" stroke="#3b2a20" stroke-width="4"/>
-      <!-- body -->
-      <rect x="90" y="110" width="250" height="120" rx="58" fill="#fffaf0" stroke="#3b2a20" stroke-width="5"/>
-      <path d="M118 214 q90 22 196 0 q-20 14 -98 14 q-78 0 -98 -14z" fill="#3b2a20" opacity=".08"/>
-      <path d="M150 112 q30 30 5 70 q-25 10 -40 -20 q-10 -40 35 -50z" fill="#3b2a20"/>
-      <path d="M250 150 q40 -20 60 10 q5 40 -35 45 q-40 -10 -25 -55z" fill="#3b2a20"/>
-      <path d="M196 113 q22 16 44 0z" fill="#3b2a20"/>
-      <!-- head -->
-      <g id="head">
-        <ellipse cx="60" cy="88" rx="22" ry="11" fill="#fffaf0" stroke="#3b2a20" stroke-width="5" transform="rotate(-20 60 88)"/>
-        <ellipse cx="150" cy="88" rx="22" ry="11" fill="#fffaf0" stroke="#3b2a20" stroke-width="5" transform="rotate(20 150 88)"/>
-        <ellipse cx="57" cy="89" rx="12" ry="5" fill="#f2a7b3" transform="rotate(-20 57 89)"/>
-        <path d="M80 70 q-6 -22 6 -30" fill="none" stroke="#3b2a20" stroke-width="14" stroke-linecap="round"/>
-        <path d="M130 70 q6 -22 -6 -30" fill="none" stroke="#3b2a20" stroke-width="14" stroke-linecap="round"/>
-        <path d="M80 70 q-6 -22 6 -30" fill="none" stroke="#ead9ad" stroke-width="7" stroke-linecap="round"/>
-        <path d="M130 70 q6 -22 -6 -30" fill="none" stroke="#ead9ad" stroke-width="7" stroke-linecap="round"/>
-        <rect x="68" y="62" width="74" height="96" rx="36" fill="#fffaf0" stroke="#3b2a20" stroke-width="5"/>
-        <path d="M70 90 q15 -30 40 -26 q-10 25 -40 26z" fill="#3b2a20"/>
-        <path d="M97 62 q4 -12 12 -4 q6 -8 10 5" fill="#fffaf0" stroke="#3b2a20" stroke-width="4" stroke-linejoin="round"/>
-        <ellipse class="eye" cx="90" cy="102" rx="7" ry="8" fill="#3b2a20"/>
-        <ellipse class="eye" cx="122" cy="102" rx="7" ry="8" fill="#3b2a20"/>
-        <circle cx="92.5" cy="98.5" r="2.6" fill="#fff"/>
-        <circle cx="124.5" cy="98.5" r="2.6" fill="#fff"/>
-        <rect x="70" y="122" width="70" height="42" rx="21" fill="#f2a7b3" stroke="#3b2a20" stroke-width="5"/>
-        <ellipse cx="92" cy="141" rx="4.5" ry="6.5" fill="#3b2a20"/>
-        <ellipse cx="118" cy="141" rx="4.5" ry="6.5" fill="#3b2a20"/>
-        <path d="M97 154 q8 5 16 0" fill="none" stroke="#3b2a20" stroke-width="3" stroke-linecap="round"/>
-        <!-- ear tag -->
-        <rect x="150" y="94" width="34" height="22" rx="4" fill="#ecbd4f" stroke="#3b2a20" stroke-width="3" transform="rotate(20 167 105)"/>
-        <text x="167" y="110" font-size="11" font-weight="800" text-anchor="middle" fill="#3b2a20" transform="rotate(20 167 105)" font-family="system-ui, sans-serif">COW1</text>
-      </g>
-    </svg>
-  </div>
-  <div class="who">
-    <h1 class="tag"><b>COW1</b><span>the only cow on whim.farm.<br>very good girl.</span></h1>
-  </div>
-</div>
-
-<div class="ground"><div class="in">
-  <div class="acts counter">
-    <button class="slab" id="moo" type="button">moo</button>
-    <button class="slab" id="feed" type="button">give hay</button>
-    <p><b id="hay">0</b>bales of hay fed to cow1 on this device</p>
-    <div class="hay-pile" id="pile" aria-hidden="true"></div>
-  </div>
-</div></div>
-
-<main class="foot">
-  <footer>whim.farm · est. 2026 · one cow and counting</footer>
+  </section>
 </main>
-
+<footer>whim.farm · est. 2026 · one cow and counting</footer>
+<dialog id="instructions" aria-labelledby="guide-title">
+  <form method="dialog"><button class="pill" aria-label="Close">×</button></form>
+  <img src="pasture-cel.jpg" width="1200" height="630" alt="two cows outside the barn">
+  <h2 id="guide-title">How to play</h2>
+  <p>Pick a name, choose a cow or bison, and join the herd. Follow the map to find hay and forage. Eat three hay bales to pick your first buff, then bring your cargo to the barn.</p>
+  <p class="desktop">Walk with <b>WASD</b>, look with the mouse, hold <b>Shift</b> to trot, and press <b>E</b> to eat. Press <b>Space</b> to moo or charge.</p>
+  <p class="mobile">Walk with the stick and drag the pasture to look around. Hold <b>Trot</b> to run. Tap <b>Eat</b> near food or <b>Moo</b> to call the herd. Bison can tap <b>Charge</b> instead.</p>
+  <a class="play" href="sim.html">Play now</a>
+</dialog>
 <script type="module" src="sim/home.mjs"></script>
 </body>
 </html>

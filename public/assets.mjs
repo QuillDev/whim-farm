@@ -12,28 +12,24 @@ function loadGlb(loader, path) {
 export async function loadArtAssets() {
   const gl = new GLTFLoader();
   const [
-    cow, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
-    cuteCow, cuteCowFar, oldCowFar, cuteSnout,
+    bison, barn, hayBale, hayStack, landmarks, forage, brush,
+    cuteCow, cuteCowFar, cuteSnout,
   ] = await Promise.all([
-    loadGlb(gl, './models/cow.glb'),
     loadGlb(gl, './models/bison.glb?v=2'),
     loadGlb(gl, './models/barn.glb'),
     loadGlb(gl, './models/hay-bale.glb'),
     loadGlb(gl, './models/hay-stack.glb'),
     loadGlb(gl, './models/landmarks.glb'),
     loadGlb(gl, './models/forage.glb'),
-    loadGlb(gl, './models/snout.glb'),
     loadGlb(gl, './models/brush.glb'),
     loadGlb(gl, './models/cute-cow.glb'),
     loadGlb(gl, './models/cute-cow-far.glb'),
-    loadGlb(gl, './models/old-cow-far.glb'),
     loadGlb(gl, './models/cute-snout.glb?v=2'),
   ]);
-  const guide = cuteCowFar ? null : await loadGlb(gl, './models/guide.glb');
   return {
     models: {
-      cow, guide, bison, barn, hayBale, hayStack, landmarks, forage, snout, brush,
-      cuteCow, cuteCowFar, oldCowFar, cuteSnout,
+      bison, barn, hayBale, hayStack, landmarks, forage, brush,
+      cuteCow, cuteCowFar, cuteSnout,
     },
   };
 }

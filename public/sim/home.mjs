@@ -13,7 +13,7 @@ let hideTimer = null;
 
 function renderHay() {
   hayEl.textContent = hay.toLocaleString();
-  pileEl.textContent = '🌾'.repeat(Math.min(hay, 40)) + (hay > 40 ? ' …' : '');
+  pileEl.textContent = hayEl.textContent + ' bales of hay fed to Cow1 on this device';
 }
 
 function moo(text) {
@@ -32,6 +32,14 @@ renderHay();
 
 document.getElementById('moo').addEventListener('click', () => moo());
 cow.addEventListener('click', () => moo());
+cow.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    if (!e.repeat) moo();
+  }
+});
+const guide = document.getElementById('instructions');
+document.getElementById('guide').addEventListener('click', () => guide.showModal());
 document.getElementById('feed').addEventListener('click', () => {
   hay += 1;
   localStorage.setItem(HAY_KEY, String(hay));
@@ -41,14 +49,16 @@ document.getElementById('feed').addEventListener('click', () => {
 
 const room = new URLSearchParams(location.search).get('room') || 'pasture';
 const query = room === 'pasture' ? '' : '?room=' + encodeURIComponent(room);
-const play = document.querySelector('.play');
-play.href = '/sim.html' + query;
-document.getElementById('full-board').href = 'board.html' + query;
+
+document.getElementById('board-nav').href = document.getElementById('full-board').href = 'board.html' + query;
 function count(event) {
   if (room === 'pasture') navigator.sendBeacon?.('/api/visit?event=' + event);
 }
 count('landing');
-play.addEventListener('click', () => count('play'));
+for (const play of document.querySelectorAll('.play')) {
+  play.href = '/sim.html' + query;
+  play.addEventListener('click', () => count('play'));
+}
 
 const online = document.getElementById('online');
 const ranks = document.getElementById('ranks');
@@ -57,17 +67,21 @@ async function refreshHerd() {
     const res = await fetch('/api/board' + query);
     if (!res.ok) throw new Error();
     const { live, board } = await res.json();
+    online.classList.add('live');
     online.textContent = `${live} ${live === 1 ? 'cow' : 'cows'} online now`;
     ranks.replaceChildren(...board.slice(0, 5).map(({ name, pts }) => {
       const li = document.createElement('li');
       const score = document.createElement('b');
       score.textContent = pts.toLocaleString();
-      li.append(name, ' ', score);
+      const label = document.createElement('span');
+      label.textContent = name;
+      li.append(label, score);
       return li;
     }));
-    if (!board.length) ranks.textContent = 'no scores yet';
+    if (!board.length) ranks.textContent = 'No scores yet. Eat a hay bale to claim the first spot!';
   } catch {
-    online.textContent = 'herd unavailable';
+    online.classList.remove('live');
+    online.textContent = 'Herd unavailable';
     ranks.replaceChildren();
   }
 }

@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cloneModel } from '../assets.mjs';
 import { combineParts } from '../biomes.mjs';
 import { lambertMaterial } from '../gpu.mjs';
-import { cuteCowMaterial } from './cow-material.mjs';
+import { brushedMaterial, cuteCowMaterial } from './cow-material.mjs';
 import { BARN, BRUSH_SPOT, fences } from '../world.mjs';
 
 const flatMat = color => lambertMaterial({ color });
@@ -16,8 +16,8 @@ function makeBox(w, h, d, material) {
 }
 
 export function buildFence(pastureGroup) {
-  const wood = flatMat('#987655');
-  const postWood = flatMat('#936d4f');
+  const wood = flatMat('#bd804c');
+  const postWood = flatMat('#985836');
 
   const postGeo = new THREE.BoxGeometry(0.26, 1.65, 0.26);
   postGeo.translate(0, 0.82, 0);
@@ -63,8 +63,8 @@ export function buildBarn(art, pastureGroup) {
 
   if (art?.models?.barn) {
     const flatMats = {
-      barn_wood: flatMat('#b65e4c'),
-      barn_roof: flatMat('#546264'),
+      barn_wood: flatMat('#e34836'),
+      barn_roof: flatMat('#354966'),
       barn_hay: flatMat('#d9af69'),
       barn_trim: flatMat('#fbf4e6'),
       barn_stone: flatMat('#8e877c'),
@@ -85,9 +85,9 @@ export function buildBarn(art, pastureGroup) {
     }
     for (const fm of Object.values(flatMats)) fm.dispose();
   } else {
-    const red = flatMat('#b65e4c');
+    const red = flatMat('#e34836');
     const white = flatMat('#fbf6ea');
-    const roofM = flatMat('#546264');
+    const roofM = flatMat('#354966');
 
     const walls = makeBox(BARN.w, BARN.h, BARN.d, red);
     walls.position.y = BARN.h / 2;
@@ -168,7 +168,7 @@ export function buildBarn(art, pastureGroup) {
 }
 
 export function buildHayProps(art, pastureGroup) {
-  const hayMat = flatMat('#ddb267');
+  const hayMat = flatMat('#ffbb3e');
   const twineMat = lambertMaterial({ color: '#6b4d2b' });
 
   const baleInsts = [];
@@ -440,48 +440,33 @@ export function buildCowBrush(art, pastureGroup) {
 
 export function buildSnout(art, camera) {
   const snout = new THREE.Group();
-  let old;
-  if (art?.models?.snout) {
-    const snoutMat = lambertMaterial({ vertexColors: true });
-    old = cloneModel(art.models.snout, () => snoutMat);
+  if (art?.models?.cuteSnout) {
+    const model = cloneModel(art.models.cuteSnout, cuteCowMaterial);
+    snout.add(...model.children);
   } else {
-    old = new THREE.Group();
     const pink = flatMat('#f4a9b8');
     const black = flatMat('#2b2a28');
     const s = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), pink);
     s.scale.set(0.34, 0.12, 0.2);
-    old.add(s);
+    snout.add(s);
     for (const x of [-0.12, 0.12]) {
       const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.035, 10, 6), black);
       nostril.scale.set(1, 0.5, 1.5);
       nostril.position.set(x, 0.1, -0.12);
-      old.add(nostril);
+      snout.add(nostril);
     }
   }
-  // Meshes sit directly under the camera-held root; setSnoutCoat picks which coat shows.
-  for (const m of [...old.children]) {
-    m.userData.brushedCoat = false;
-    snout.add(m);
-  }
-  if (art?.models?.cuteSnout) {
-    const material = cuteCowMaterial();
-    for (const m of [...cloneModel(art.models.cuteSnout, () => material).children]) {
-      m.userData.brushedCoat = true;
-      snout.add(m);
-    }
-  }
-  setSnoutCoat(snout, false);
+  // Keep perk attachments independent of the muzzle's finish.
+  snout.userData.muzzle = [...snout.children];
+  for (const part of snout.userData.muzzle) part.userData.baseMaterial = part.material;
   snout.position.set(0, -0.5, -0.6);
   camera.add(snout);
   return snout;
 }
 
-// Show the brushed (cute) or plain muzzle; falls back to whichever one loaded.
 export function setSnoutCoat(snout, brushed) {
-  const children = snout.children;
-  let has = false;
-  for (let i = 0; i < children.length; i++) if (children[i].userData.brushedCoat === brushed) has = true;
-  for (let i = 0; i < children.length; i++) {
-    children[i].visible = !has || children[i].userData.brushedCoat === brushed;
+  for (const part of snout.userData.muzzle) {
+    const base = part.userData.baseMaterial;
+    part.material = brushed ? brushedMaterial(base) : base;
   }
 }

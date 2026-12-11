@@ -134,26 +134,35 @@ export function paintSkyMarks(seed) {
     ctx.fill();
   }
 
-  // Long, torn cloud banks, built from overlapping flat brush strokes.
-  for (let i = 0; i < 55; i++) {
-    const x = random() * width, y = (0.16 + random() * 0.70) * canvas.height;
-    const length = 85 + random() ** 2 * 410;
-    const thick = 4 + random() * 15;
-    const slope = (random() - 0.55) * 0.08;
-    for (let j = 0; j < 4; j++) {
-      const left = x + (random() - 0.5) * length * 0.42;
-      const high = y + j * thick * 0.38;
-      const len = length * (1 - j * 0.15);
-      ctx.fillStyle = 'rgb(0 ' + (74 + j * 17) + ' 0)';
-      for (const shift of [-width, 0, width]) {
-        const at = left + shift;
+  // Stack scalloped banks on a level base. Coverage in green gives
+  // each cloud a cool shelf, a sunlit cap and a few detached wisps.
+  for (let i = 0; i < 32; i++) {
+    const x = (i % 16 + random() * 0.6) * width / 16;
+    const y = (i < 16 ? 0.27 + random() * 0.29 : 0.55 + random() * 0.19) * canvas.height;
+    const r = 23 + random() * 44;
+    const lean = random() - 0.5;
+    for (const shift of [-width, 0, width]) {
+      ctx.save();
+      ctx.translate(x + shift, y);
+      ctx.scale(r, r);
+      const puff = (x, y, w, h) => {
         ctx.beginPath();
-        ctx.moveTo(at, high);
-        ctx.bezierCurveTo(at + len * 0.36, high - thick * 1.2, at + len * 0.46, high + len * slope, at + len, high + len * slope);
-        ctx.lineTo(at + len * 0.65, high + len * slope + thick * 0.26);
-        ctx.quadraticCurveTo(at + len * 0.38, high + thick * 0.88, at, high);
+        ctx.ellipse(x, y, w, h, 0, 0, turn);
         ctx.fill();
-      }
+      };
+      ctx.fillStyle = '#009400';
+      puff(0, 0, 2.38, 0.18);
+      puff(-0.9, -0.15, 0.78, 0.40);
+      puff(lean, -0.31, 0.89, 0.71);
+      puff(1, -0.15, 0.73, 0.46);
+      ctx.fillStyle = '#00ff00';
+      puff(lean - 0.06, -0.52, 0.82, 0.6);
+      puff(-0.88, -0.31, 0.66, 0.37);
+      puff(0.93, -0.29, 0.68, 0.40);
+      puff(-0.14, -0.11, 1.96, 0.12);
+      puff(2 + lean, 0.35, 0.67, 0.05);
+      puff(-1.5, 0.28, 0.48, 0.04);
+      ctx.restore();
     }
   }
   // Broken shafts in the air between the two fir groves framing the barn.

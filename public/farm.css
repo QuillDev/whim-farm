@@ -54,3 +54,20 @@ kbd {
 .top .mark { font: 800 22px var(--display); color: var(--ink); text-decoration: none; }
 .top nav { display: flex; gap: 20px; }
 .top nav a { font: 700 15px var(--body); color: var(--ink); text-underline-offset: 4px; }
+
+/* Painted edges and a warm paper ground. */
+:root {
+  --ink: #33233a;
+  --tag: #ffca40;
+  --paper: #fff7df;
+  --grass: #a3ce65;
+  --hurt: #ff6559;
+}
+.tag { box-shadow: inset 0 -7px #e59628, inset 0 5px #ffe78a, 0 4px 0 var(--ink); }
+.tag::before { box-shadow: inset 0 4px #ffe78a; }
+.tag::after { box-shadow: 0 2px #fff09a; }
+.slab { border-radius: 15px; }
+.slab.dark, #join { background: #ff6452; color: #fff; text-shadow: 0 2px #a93239; box-shadow: inset 0 -6px #cb3844, inset 0 4px #ff9580, 0 4px var(--ink); }
+.slab.dark:hover, #join:hover { background: #ff7866; }
+.slab.dark:active, #join:active { box-shadow: inset 0 -3px #cb3844, 0 1px var(--ink); }
+.top .mark { font-size: 32px; transform: rotate(-3deg); }

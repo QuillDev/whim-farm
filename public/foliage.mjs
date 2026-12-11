@@ -104,3 +104,21 @@ export function fireweed() {
   }
   return shape.geometry();
 }
+
+// Small five-petal daisies, well below the taller forage items.
+export function daisies() {
+  const shape = facets();
+  for (const [x, z, h, color] of [[0, 0, .32, '#fff9e3'], [.29, .18, .24, '#ffad27'], [-.24, .28, .21, '#fffcee']]) {
+    const tilt = z ? -0.32 : 0.48;
+    const point = (r, a, lift) => [x + r * Math.cos(a), h + r * Math.sin(a) * tilt + lift, z + r * Math.sin(a)];
+    shape.triangle([x - .02, 0, z], [x + .02, 0, z + .015], [x, h, z], '#447738');
+    for (let i = 0; i < 5; i++) {
+      const a = i * Math.PI * .4;
+      const left = point(.103, a - .48, .02), right = point(.103, a + .48, .02);
+      shape.triangle(point(0, 0, 0), left, right, color);
+      shape.triangle(left, point(.124, a, .03), right, color);
+      shape.triangle(point(0, 0, .036), point(.05, a, .01), point(.05, a + .4 * Math.PI, .01), '#ff9221');
+    }
+  }
+  return shape.geometry();
+}

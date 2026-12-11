@@ -1,5 +1,5 @@
 /* the simulator's HUD, join screen, buff picker and touch controls. ink, type and the ear tag come from farm.css.
-   nothing in play sits on a panel: the score is cow1's ear tag and the rest is text on the world. */
+   The score tag and map frame the action. */
 :root { --map: 140px; --edge: 22px; --prompt: 19%; --dim: rgb(18 22 12 / .64); --on-world: 0 1px 2px rgb(0 0 0 / .85), 0 0 12px rgb(0 0 0 / .5); }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #9fd0ff; }
@@ -36,10 +36,11 @@ canvas { display: block; }
 #graze-buffs span { padding: 1px 7px 1px 5px; border: 2px solid var(--ink); border-radius: 7px; background: var(--tag); color: var(--ink); font-size: 15px; text-shadow: none; }
 
 /* map and herd, top right */
-.atlas { position: fixed; top: 20px; right: var(--edge); margin: 0; display: grid; justify-items: end; gap: 8px; pointer-events: none; }
+.sidebar { position: fixed; top: 20px; right: var(--edge); display: grid; justify-items: end; gap: 12px; pointer-events: none; }
+.atlas { margin: 0; display: grid; justify-items: end; gap: 8px; pointer-events: none; }
 .atlas canvas { width: var(--map); height: var(--map); border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 2px var(--ink); }
 .atlas figcaption { min-width: var(--map); max-width: 230px; text-align: center; font: 800 17px/1.15 var(--display); letter-spacing: .08em; text-transform: uppercase; }
-.board { position: fixed; top: calc(var(--map) + 84px); right: var(--edge); width: 180px; font-size: 14.5px; line-height: 1.55; pointer-events: none; font-variant-numeric: tabular-nums; }
+.board { width: 180px; font-size: 14.5px; line-height: 1.55; pointer-events: none; font-variant-numeric: tabular-nums; }
 .board h2 { margin: 0 0 2px; font: 600 13px var(--display); letter-spacing: .1em; text-transform: uppercase; }
 .board ol { margin: 0; padding: 0; list-style: none; counter-reset: rank; }
 .board li { counter-increment: rank; display: flex; gap: 7px; }
@@ -153,9 +154,10 @@ body:has(#graze-pick[open]) .toast { opacity: 0; }
   .hud .tag b.long { font-size: 24px; }
   .hud .tag i { font-size: 11px; }
   .hud .side { font-size: 13px; line-height: 1.4; }
-  .atlas { top: 12px; gap: 5px; }
+  .sidebar { top: 12px; gap: 7px; }
+  .atlas { gap: 5px; }
   .atlas figcaption { max-width: 150px; font-size: 13px; }
-  .board { top: calc(var(--map) + 62px); width: 140px; font-size: 13px; }
+  .board { width: 140px; font-size: 13px; }
   .board li:nth-child(n+4):not(.me) { display: none; }
   .board .net { font-size: 12px; }
   #graze-strip { gap: 6px; font-size: 16px; }
@@ -199,3 +201,92 @@ body:has(#graze-pick[open]) .toast { opacity: 0; }
   .card .keys { margin-top: 18px; }
 }
 @media (prefers-reduced-motion: reduce) { .toast, .slab, #graze-pick button.tag { transition: none; } }
+
+/* The animal stands to the left of the entry form, above it in portrait. */
+body:has(.overlay:not(.hidden)) > :is(.hud,.sidebar,.back,.cross,.touch,#graze-strip) { visibility: hidden; }
+.overlay { background: linear-gradient(100deg, transparent 47%, #251c3d30); touch-action: pan-y; }
+.farm-link {
+  position: absolute; left: 4vw; top: 3vh; font: 800 clamp(34px,4.2vw,70px)/1 var(--display); color: #fff;
+  text-decoration: none; -webkit-text-stroke: 5px var(--ink); paint-order: stroke fill;
+  transform: rotate(-4deg); text-shadow: 0 5px var(--ink);
+}
+.card {
+  width: min(416px, 44vw); margin: auto max(3vw, (100vw - 1260px) / 2) auto auto; padding: 0 24px 20px;
+  border: 3px solid var(--ink); border-radius: 32px; color: var(--ink); background: var(--paper);
+  text-shadow: none; box-shadow: inset 0 -7px #edd6aa, 0 6px var(--ink), 0 20px 36px #24183142;
+}
+.overlay { padding-top: 98px; }
+.nametag { margin-top: -44px; padding: 18px 22px 19px; }
+.nametag input { font-size: clamp(30px, 3.4vw, 43px); }
+.settings { width: 100%; display: flex; gap: 14px; margin-top: 24px; }
+.settings .view { position: relative; min-width: 0; margin: 0; flex: 1; display: grid; gap: 4px; font: 800 16px var(--display); letter-spacing: .04em; text-transform: uppercase; }
+/* Keep the native picker, with the same inset chevron on Safari and Chromium. */
+.settings .view select {
+  appearance: none; -webkit-appearance: none; cursor: pointer; text-transform: capitalize;
+  width: 100%; min-width: 0; height: 42px; padding: 4px 38px 4px 12px;
+  border-radius: 12px; font: 700 17px var(--body);
+}
+.settings .view::after {
+  content: ''; position: absolute; right: 17px; bottom: 18px; pointer-events: none;
+  width: 7px; height: 7px; border: solid currentColor; border-width: 0 2.5px 2.5px 0;
+  transform: rotate(45deg);
+}
+.settings .view select:focus-visible { outline: 3px solid #097d88; outline-offset: 2px; }
+#join { margin-top: 16px; width: 100%; }
+.card .keys { margin-top: 26px; gap: 12px 16px; font-weight: 700; }
+.notes { margin-top: 19px; }
+.notes summary { font-weight: 700; }
+.notes summary:focus-visible { outline-color: var(--ink); }
+.notes .cols { grid-template-columns: 1fr; }
+.notes h2, .notes dd { color: #9b3c32; }
+.notes dt, .notes dd { border-color: #e4c795; }
+@media (max-width: 759px) {
+  .overlay { padding: max(41svh, 110px) 14px 20px; background: none; }
+  .card { width: min(380px, 100%); margin: auto auto 0; padding: 0 17px 16px; }
+  .nametag { --neck-h: 23px; --neck-w: 50px; --hole: 13px; margin-top: -24px; padding: 9px 16px 13px; border-radius: 36px 36px 18px 18px; }
+  .nametag p { display: none; }
+  .nametag input { margin: 0; font-size: 31px; }
+  .settings { margin-top: 16px; }
+  #join { padding: 9px; }
+  .card .keys { gap: 8px; margin-top: 19px; }
+  .card .keys li { font-size: 14px; gap: 4px; }
+  .notes { margin-top: 12px; }
+}
+
+/* Readable on snow, grass and night skies. */
+.hud .side, .board, .atlas figcaption, .back, .prompt {
+  background: #281f38dc; border: 2px solid #33233a; border-radius: 14px;
+  text-shadow: none; padding: 6px 11px; color: #fff9ea;
+}
+.hud .side { margin-top: 24px; }
+.atlas { justify-items: center; }
+.atlas canvas { border: 5px solid var(--paper); box-shadow: 0 0 0 3px var(--ink), 0 5px var(--ink); }
+.atlas figcaption { max-width: var(--map); font-size: 14px; padding: 4px 7px; }
+.board { padding: 9px 13px; }
+.board h2 { color: #ffdc83; border-bottom: 1px solid #fff5; padding-bottom: 4px; margin-bottom: 5px; }
+.board .net { color: #e2dbe6; }
+.back { font-weight: 700; }
+.cross { width: 9px; height: 9px; margin: -4.5px; border: 2px solid var(--ink); box-shadow: 0 0 0 1px #fff9; }
+.prompt { padding: 9px 15px; }
+.tbtns button, .stick { border: 3px solid var(--ink); background: #281f38c9; box-shadow: 0 3px var(--ink); }
+.knob { background: var(--paper); border: 3px solid var(--ink); }
+.is-touch .hud .side { margin-top: 84px; }
+@media (max-width: 560px), (max-height: 520px) {
+  .board { padding: 6px 9px; }
+  .atlas { justify-items: end; }
+  .atlas figcaption { max-width: 134px; font-size: 12px; }
+  .back { padding: 4px 7px; }
+  .hud .side { padding: 4px 8px; }
+  .is-touch #graze-strip { left: 126px; max-width: calc(100vw - 232px); }
+  .is-touch .hud .side { margin-top: 0; }
+}
+@media (max-width: 560px) {
+  .hud .side { margin-top: 2px; max-width: 166px; }
+  .board { width: 134px; }
+  .board:has(li:nth-child(2)) li:not(.me):nth-child(n+3) { display: none; }
+  .is-touch #graze-xp .bar { width: 64px; }
+  .tbtns { gap: 7px; right: 12px; }
+  .tbtns button { width: 56px; height: 56px; font-size: 17px; }
+  .tbtns #ttrot { width: 70px; height: 70px; }
+  .stick { width: 106px; height: 106px; left: 14px; }
+}

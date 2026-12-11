@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { combineParts } from '../biomes.mjs';
 import { lambertMaterial } from '../gpu.mjs';
 import { FENCE } from '../world.mjs';
-import { buildRig, cowLayout, cuteCowBodyMaterial, cuteCowMaterial, firstGeometry, newAnim, rigOf, tickCow } from './cow-skins.mjs';
+import { buildRig, cowLayout, cuteCowBodyMaterial, cuteCowMaterial, firstGeometry, newAnim, prepareLegs, rigOf, tickCow } from './cow-skins.mjs';
+import { brushedMaterial } from './cow-material.mjs';
 import { createLabelTexture } from './labels.mjs';
 
 export const BISON_R = 1.6;
@@ -37,29 +38,12 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     ownedGeometries.push(geo);
   }
 
-  const oldLayout = cowLayout(art?.models?.cow);
-  const cuteLayout = cowLayout(art?.models?.cuteCow);
-  const oldFarGeo = firstGeometry(art?.models?.oldCowFar);
-  const cuteFarGeo = firstGeometry(art?.models?.cuteCowFar);
-  const cuteMat = cuteLayout ? cuteCowMaterial() : null;
-  // The cute head tops out near 2.5 (and hops 0.3 higher), so her tag sits above the plain cow's.
-  const LABEL_Y = 2.55;
-  const CUTE_LABEL_Y = 3.05;
+  const layout = cowLayout(art?.models?.cuteCow);
+  const farGeo = firstGeometry(art?.models?.cuteCowFar);
+  const LABEL_Y = 3.05;
 
-  function farMesh(geometry, material) {
-    if (!geometry) return null;
-    const m = new THREE.Mesh(geometry, material);
-    m.visible = false;
-    return m;
-  }
-
-  // The plain coat as before: the sculpted cow, or blocks when the GLB didn't load.
-  function oldSkin(ownedGeometries) {
-    if (oldLayout) {
-      const s = buildRig(oldLayout, l => new THREE.Mesh(l.geometry, cowPaint), { cute: false });
-      s.far = farMesh(oldFarGeo, cowPaint);
-      return s;
-    }
+  // Last-resort geometry for a failed model download.
+  function fallbackRig(ownedGeometries) {
     const cow = new THREE.Group();
     let head;
     let tail;
@@ -125,20 +109,21 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     return rigOf(cow, { head, tail });
   }
 
-  // Calves are always cute; other cows wear the plain coat until setCowCoat brushes them.
-  // u.head and u.tail are handles: callers set u.head.position.y and u.tail.rotation.z as before,
-  // and tickCow poses whichever coat shows from them.
-  function makeCow(name, { cute = false, calf = false } = {}) {
+  function makeCow(name, { calf = false } = {}) {
     const cow = new THREE.Group();
     const ownedGeometries = [];
-    const plain = oldSkin(ownedGeometries);
-    const fluffy = cuteLayout ? buildRig(cuteLayout, l => new THREE.Mesh(l.geometry, cuteCowBodyMaterial(l.map)), { calf }) : null;
-    if (fluffy) fluffy.far = farMesh(cuteFarGeo, cuteMat);
-    for (const s of [plain, fluffy]) {
-      if (!s) continue;
-      cow.add(s.rig);
-      if (s.far) cow.add(s.far);
+    const skin = layout
+      ? buildRig(layout, l => new THREE.Mesh(l.geometry, cuteCowBodyMaterial(l.map)), { calf })
+      : fallbackRig(ownedGeometries);
+    cow.add(skin.rig);
+    if (farGeo) {
+      skin.far = new THREE.Mesh(farGeo, cuteCowMaterial());
+      skin.far.visible = false;
+      cow.add(skin.far);
     }
+    const coat = skin.parts.filter(part => part.isMesh);
+    if (skin.far) coat.push(skin.far);
+    for (const part of coat) part.userData.baseMaterial = part.material;
     const head = new THREE.Object3D();
     head.position.y = 1.55;
     const tail = new THREE.Object3D();
@@ -146,41 +131,29 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     const nameTex = createLabelTexture(name);
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTex, depthWrite: false }));
     sprite.scale.set(1.4, 0.5, 1);
-    sprite.position.y = 2.55;
+    sprite.position.y = LABEL_Y;
     cow.add(sprite);
 
-    cow.userData = { head, tail, sprite, name, nameTex, ownedGeometries, anim: newAnim(), skins: { plain, fluffy }, skin: null, cute: false };
-    setCowCoat(cow, cute || calf);
-    cow.userData.cuteLocked = cow.userData.cute;
+    cow.userData = { head, tail, sprite, name, nameTex, ownedGeometries, anim: newAnim(), skin, coat };
     return cow;
   }
 
-  // Show the brushed (cute) or plain coat by visibility only; cows made cute stay cute.
   function setCowCoat(cow, brushed) {
-    const u = cow.userData;
-    if (!u.skins || u.cuteLocked) return;
-    const want = brushed && u.skins.fluffy ? u.skins.fluffy : u.skins.plain;
-    if (u.skin === want) return;
-    for (const s of [u.skins.plain, u.skins.fluffy]) {
-      if (!s) continue;
-      s.rig.visible = s === want;
-      if (s.far) s.far.visible = false;
+    const { coat } = cow.userData;
+    if (!coat) return;
+    for (const part of coat) {
+      const base = part.userData.baseMaterial;
+      part.material = brushed ? brushedMaterial(base) : base;
     }
-    u.skin = want;
-    u.cute = want === u.skins.fluffy;
-    u.sprite.position.y = u.cute ? CUTE_LABEL_Y : LABEL_Y;
-    u.anim.far = false;
   }
 
-  // Batched instanced NPC pasture herd (cow2 .. cow6), always in the cute coat as a preview of a brushed cow.
-  // One instanced batch per near part plus one for the one-mesh far cow; each cow fills one or the other.
+  // Give each near torso its own morph weights. Heads, ears, eyes, tails
+  // and the distant silhouettes stay batched, even on single-instance LODs.
   const herd = [];
   const herdNear = [];
   let herdFar = null;
   const herdMatrix = new THREE.Matrix4();
-  const herdLayout = cuteLayout || oldLayout;
-  const herdMat = cuteLayout ? cuteMat : cowPaint;
-  const herdFarGeo = cuteLayout ? cuteFarGeo : oldFarGeo;
+  const herdMat = cuteCowMaterial();
 
   function herdBatch(geometry, material = herdMat) {
     const inst = new THREE.InstancedMesh(geometry, material, 5);
@@ -209,18 +182,20 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     pastureGroup.add(c);
   }
 
-  if (herdLayout) {
-    for (const l of herdLayout) herdNear.push(herdBatch(l.geometry, cuteLayout ? cuteCowBodyMaterial(l.map) : herdMat));
-    if (herdFarGeo) herdFar = herdBatch(herdFarGeo);
+  if (layout) {
+    for (const l of layout) herdNear.push(l.name === 'body' ? null : herdBatch(l.geometry));
+    if (farGeo) herdFar = herdBatch(farGeo);
     for (let i = 2; i <= 6; i++) {
       const c = new THREE.Group();
-      const skin = buildRig(herdLayout, () => new THREE.Object3D(), { cute: !!cuteLayout });
+      const skin = buildRig(layout, l => l.name === 'body'
+        ? new THREE.Mesh(l.geometry, cuteCowBodyMaterial(l.map))
+        : new THREE.Object3D());
       c.add(skin.rig);
       const name = 'cow' + i;
       const nameTex = createLabelTexture(name);
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTex, depthWrite: false }));
       sprite.scale.set(1.4, 0.5, 1);
-      sprite.position.y = cuteLayout ? CUTE_LABEL_Y : LABEL_Y;
+      sprite.position.y = LABEL_Y;
       c.add(sprite);
       const head = new THREE.Object3D();
       head.position.y = 1.55;
@@ -233,12 +208,11 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
         skin,
         anim: newAnim(),
         instanced: !!herdFar,
-        cute: !!cuteLayout,
       };
       placeHerdCow(c);
     }
   } else {
-    for (let i = 2; i <= 6; i++) placeHerdCow(makeCow('cow' + i, { cute: true }));
+    for (let i = 2; i <= 6; i++) placeHerdCow(makeCow('cow' + i));
   }
 
   const partMatrix = new THREE.Matrix4();
@@ -253,7 +227,8 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
       const c = herd[i];
       c.updateMatrix();
       const { rig, parts, nodes } = c.userData.skin;
-      if (!tickCow(c) && herdFar) {
+      rig.visible = tickCow(c);
+      if (!rig.visible && herdFar) {
         herdFar.setMatrixAt(far++, c.matrix);
         continue;
       }
@@ -261,6 +236,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
       herdMatrix.multiplyMatrices(c.matrix, rig.matrix);
       nodes.head?.updateMatrix();
       for (let p = 0; p < parts.length; p++) {
+        if (!herdNear[p]) continue;
         const n = parts[p];
         n.updateMatrix();
         if (n.userData.onHead) partMatrix.multiplyMatrices(herdMatrix, nodes.head.matrix).multiply(n.matrix);
@@ -270,6 +246,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
       near++;
     }
     for (const inst of herdNear) {
+      if (!inst) continue;
       inst.count = near;
       inst.visible = near > 0;
       if (near > 0) {
@@ -296,10 +273,12 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     let head;
     let tail;
 
+    let torso;
     if (art?.models?.bison) {
       const parts = {};
       art.models.bison.traverse(o => {
         if (!o.isMesh) return;
+        if (o.name === 'body') prepareLegs(o.geometry);
         const mat = cuteCowBodyMaterial(o.name === 'body' ? o.material?.map || null : null);
         const m = new THREE.Mesh(o.geometry, mat);
         m.position.copy(o.position);
@@ -308,6 +287,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
         parts[o.name] = m;
         b.add(m);
       });
+      torso = parts.body;
       head = parts.head || new THREE.Group();
       tail = parts.tail || new THREE.Group();
     } else {
@@ -388,7 +368,7 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     sprite.scale.set(1.8, 0.64, 1);
     sprite.position.y = 3.3;
     b.add(sprite);
-    b.userData = { head, tail, sprite, nameTex, snortTex, ownedGeometries };
+    b.userData = { head, tail, body: torso, gait: newAnim(), sprite, nameTex, snortTex, ownedGeometries };
     b.traverse(o => {
       if (o.isMesh) o.castShadow = true;
     });
@@ -430,8 +410,8 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   const footprint = new THREE.CircleGeometry(1, 24);
   footprint.rotateX(-Math.PI / 2);
   const contacts = new THREE.InstancedMesh(footprint, new THREE.MeshBasicMaterial({
-    color: '#57644d', opacity: 0.25, transparent: true, depthWrite: false,
-  }), 40); // five pasture cows, up to twelve calves, fifteen peers and the bison
+    color: '#24323e', opacity: 0.39, transparent: true, depthWrite: false, toneMapped: false,
+  }), 52); // herd, calves, peers, bison, local avatar and twelve bales
   contacts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   contacts.count = 0;
   contacts.visible = false;
@@ -439,14 +419,14 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   scene.add(contacts);
   const contactMatrix = new THREE.Matrix4();
 
-  function syncContacts(playerPos, calves, peers) {
+  function syncContacts(playerPos, calves, peers, avatar, bales) {
     contacts.count = 0;
-    function add(cow, scale) {
+    function add(cow, scale, round = false) {
       const { x, z } = cow.position;
       if (!cow.visible || (x - playerPos.x) ** 2 + (z - playerPos.z) ** 2 > 40 ** 2
           || contacts.count >= contacts.instanceMatrix.count) return;
       const cos = Math.cos(cow.rotation.y), sin = Math.sin(cow.rotation.y);
-      const w = 0.95 * scale, d = 1.54 * scale;
+      const w = 0.99 * scale, d = (round ? 1.02 : 1.68) * scale;
       const flat = Math.max(Math.abs(x), Math.abs(z)) < FENCE - 2;
       const y = flat ? 0 : world.groundY(x, z);
       const riseX = flat ? 0 : (world.groundY(x + w * cos, z - w * sin) - world.groundY(x - w * cos, z + w * sin)) / 2;
@@ -461,8 +441,10 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     }
     if (pastureGroup.visible) for (const cow of herd) add(cow, 1);
     for (const cow of calves.values()) add(cow, cow.scale.x);
-    for (const peer of peers.values()) add(peer.cow, 1);
+    for (const peer of peers.values()) add(peer.cow, peer.animal === 'bison' ? 1.25 : 1);
     add(bison.model, 1.25);
+    if (avatar) add(avatar, avatar.userData.gait ? 1.25 : 1);
+    if (pastureGroup.visible) for (const bale of bales) add(bale, bale.scale.x, true);
     contacts.visible = contacts.count > 0;
     if (contacts.visible) {
       contacts.instanceMatrix.clearUpdateRanges();

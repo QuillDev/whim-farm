@@ -1,6 +1,41 @@
 import * as THREE from 'three';
+import { advanceGait, poseFeet } from './gait.mjs';
 
-// Brushed (cute) cow look and the small motions every pasture cow shares: blink, ear flick, tail swish,
+// The GLBs have continuous, welded legs. Bake two relative morphs per
+// hoof on the shared mesh, tapering to zero at the shoulder and belly.
+export function prepareLegs(geometry) {
+  if (geometry.morphAttributes.position) return;
+  const p = geometry.attributes.position;
+  const targets = Array.from({ length: 8 }, () => new THREE.BufferAttribute(new Float32Array(p.count * 3), 3));
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const flex = (1 - THREE.MathUtils.smoothstep(y, 0.12, 0.67))
+      * THREE.MathUtils.smoothstep(Math.abs(x), 0.05, 0.24)
+      * THREE.MathUtils.smoothstep(Math.abs(z), 0.15, 0.36);
+    const index = (z < 0 ? 4 : 0) + (x < 0 ? 2 : 0);
+    targets[index].setZ(i, flex);
+    targets[index + 1].setY(i, flex);
+  }
+  geometry.morphTargetsRelative = true;
+  geometry.morphAttributes.position = targets;
+  geometry.boundingSphere = null;
+}
+
+export function tickBison(bison, height, turn = 0, pitch = 0) {
+  const { gait, body, head, tail } = bison.userData;
+  const now = clock();
+  const dt = advanceGait(gait, bison.position.x, bison.position.z, now, 1.2);
+  poseFeet(gait, body?.morphTargetInfluences);
+  const step = Math.sin(gait.stride * 4 * Math.PI) * gait.weight;
+  const ease = -Math.expm1(-15 * dt);
+  head.position.y += (height + 0.045 * step - head.position.y) * ease;
+  head.rotation.y += (turn - head.rotation.y) * ease;
+  head.rotation.x += (pitch - 0.04 * step - head.rotation.x) * ease;
+  tail.rotation.z = Math.sin(now * 2.6 + gait.phase) * 0.28 + 0.09 * step;
+  if (body) body.scale.y = 1 + 0.018 * step + 0.007 * Math.sin(now * 2 + gait.phase);
+}
+
+// The rounded cow rig and small motions every pasture cow shares: blink, ear flick, tail swish,
 // a squash on each step, a happy bounce, and leaning into the brush. Works on real meshes (peers, calves)
 // and on bare Object3D rigs whose transforms feed the herd's instanced batches.
 
@@ -20,6 +55,7 @@ export function cowLayout(template) {
   });
   const head = parts.find(o => o.name === 'head');
   return parts.map(o => {
+    if (o.name === 'body') prepareLegs(o.geometry);
     const onHead = !!head && ON_HEAD.has(o.name);
     return {
       name: o.name,
@@ -64,8 +100,8 @@ function calfShape(nodes) {
 }
 
 // make(part) returns a Mesh for drawn cows or an Object3D for instanced ones.
-// cute: tickCow's head heights (the old cow's, 1.55 standing) are shifted onto this head's own pivot.
-export function buildRig(layout, make, { calf = false, cute = true } = {}) {
+// Map the 1.55 standing-height control onto the sculpted head pivot.
+export function buildRig(layout, make, { calf = false } = {}) {
   const rig = new THREE.Group();
   const nodes = {};
   const parts = [];
@@ -82,10 +118,10 @@ export function buildRig(layout, make, { calf = false, cute = true } = {}) {
   for (const n of parts) (n.userData.onHead ? nodes.head : rig).add(n);
   if (calf) calfShape(nodes);
   keepBase(nodes);
-  return { rig, nodes, parts, far: null, headShift: cute && nodes.head ? nodes.head.position.y - 1.55 : 0 };
+  return { rig, nodes, parts, far: null, headShift: nodes.head ? nodes.head.position.y - 1.55 : 0 };
 }
 
-// An already-built cow (the old coat): its head heights are used as given.
+// The procedural fallback uses the control height directly.
 export function rigOf(rig, nodes) {
   keepBase(nodes);
   return { rig, nodes, parts: Object.values(nodes), far: null, headShift: 0 };
@@ -93,18 +129,16 @@ export function rigOf(rig, nodes) {
 
 export function newAnim() {
   const now = clock();
-  return { blink: now + Math.random() * 4, flick: now + 2 + Math.random() * 6, side: 1, bounce: -9, visit: -9, vx: 0, vz: 0, far: false, speed: 0, stride: 0 };
+  return { blink: now + Math.random() * 4, flick: now + 2 + Math.random() * 6, side: 1, bounce: -9, visit: -9, vx: 0, vz: 0, far: false, speed: 0, stride: 0, phase: Math.random() * 6 };
 }
 
 // Where the camera is and from how far cows switch to their one-mesh look.
 // range is the render distance, so cows go one-mesh sooner when the detail level drops.
-// The cute near model costs about 3x the plain one, so cute cows switch much closer; plain cows keep their distance.
-const view = { x: 0, z: 0, far: 30, cuteFar: 17 };
+const view = { x: 0, z: 0, far: 30 };
 export function setCowView(x, z, range) {
   view.x = x;
   view.z = z;
-  view.far = Math.min(95, Math.max(40, range * 0.4));
-  view.cuteFar = Math.min(50, Math.max(24, range * 0.21));
+  view.far = Math.min(50, Math.max(24, range * 0.21));
 }
 
 export function cowBounce(cow) {
@@ -125,9 +159,7 @@ export function cowBrushVisit(cow, x, z) {
   a.vz = z;
 }
 
-// Pick the near or far look, then pose the coat that shows. Inputs are the cow's u.head.position.y (the old
-// cow's head heights: 1.55 standing, about 1.3 eating) and u.tail.rotation.z (swish); the walk squash
-// follows how far the cow moved since the last tick. Only the inner rig moves, never the cow itself.
+// Pose only the inner rig, leaving the simulated position untouched.
 // Returns true when the near rig is showing.
 export function tickCow(cow) {
   const u = cow.userData;
@@ -135,18 +167,15 @@ export function tickCow(cow) {
   const s = u.skin;
   if (!a || !s) return false;
   const now = clock();
-  const dt = Math.min(0.25, now - (a.t ?? now));
-  a.t = now;
-  const moved = Number.isFinite(a.px) ? Math.hypot(cow.position.x - a.px, cow.position.z - a.pz) : 0;
-  a.px = cow.position.x;
-  a.pz = cow.position.z;
-  if (moved < 2) {
-    a.speed = a.speed * 0.8 + (dt > 0 ? moved / dt : 0) * 0.2;
-    a.stride += moved * 3.4;
-  }
+  const dt = advanceGait(a, cow.position.x, cow.position.z, now, cow.scale.x);
+  const beat = a.stride * 2 * Math.PI;
+  const step = Math.sin(beat * 2) * a.weight;
+  const breath = Math.sin(now * 2.4 + a.phase);
+  const ease = -Math.expm1(-10 * dt);
+  a.nod = THREE.MathUtils.lerp(a.nod ?? 1.55, u.head.position.y, ease);
 
   const d = Math.hypot(cow.position.x - view.x, cow.position.z - view.z);
-  const at = u.cute ? view.cuteFar : view.far;
+  const at = view.far;
   const far = !!(s.far || u.instanced) && (a.far ? d > at * 0.95 : d > at * 1.05);
   a.far = far;
   if (s.far) {
@@ -155,13 +184,15 @@ export function tickCow(cow) {
   }
   if (far) return false;
 
-  const { head, eyes, earL, earR, tail } = s.nodes;
+  const { head, eyes, earL, earR, tail, body } = s.nodes;
+  poseFeet(a, body?.morphTargetInfluences);
   const visitK = (now - a.visit) / VISIT_S;
   const visiting = visitK >= 0 && visitK < 1;
-  const env = visiting ? Math.min(1, visitK * 5, (1 - visitK) * 4) : 0;
+  const env = visiting ? THREE.MathUtils.smoothstep(Math.min(visitK * 5, (1 - visitK) * 4), 0, 1) : 0;
 
   if (now >= a.blink + 0.15) a.blink = now + 2 + Math.random() * 4;
-  if (eyes) eyes.scale.y = eyes.userData.s0.y * (visiting || now >= a.blink ? 0.12 : 1);
+  const blink = THREE.MathUtils.smoothstep(0.075 - Math.abs(now - a.blink - 0.075), 0, 0.055);
+  if (eyes) eyes.scale.y = eyes.userData.s0.y * (1 - 0.91 * Math.max(env, blink));
 
   let flickK = (now - a.flick) / 0.32;
   if (flickK >= 1) {
@@ -169,23 +200,26 @@ export function tickCow(cow) {
     a.side = Math.random() < 0.5 ? -1 : 1;
     flickK = -1;
   }
-  const flick = flickK >= 0 ? Math.sin(flickK * Math.PI) * 0.75 : 0;
+  const flick = flickK >= 0 ? Math.sin(flickK * 2 * Math.PI) * (1 - flickK) * 0.68 : 0;
   if (earL) earL.rotation.z = earL.userData.r0.z + (a.side > 0 ? flick : 0) - env * 0.25;
   if (earR) earR.rotation.z = earR.userData.r0.z - (a.side < 0 ? flick : 0) + env * 0.25;
 
   if (head) {
-    head.position.y = (u.head?.position.y ?? 1.55) + s.headShift - env * 0.08;
+    head.position.y = a.nod + s.headShift - env * 0.08 + 0.018 * breath + 0.026 * step;
+    head.rotation.x = head.userData.r0.x + (1.55 - a.nod) * 1.24 - 0.035 * step;
+    head.rotation.y = head.userData.r0.y + 0.065 * Math.sin(now * 1.8 + a.phase) * (1 - a.weight);
     head.rotation.z = head.userData.r0.z + Math.sin(now * 9) * 0.06 * env;
   }
   if (tail) tail.rotation.z = tail.userData.r0.z + (u.tail?.rotation.z ?? 0) + Math.sin(now * 14) * 0.25 * env;
 
-  let sy = 1;
+  let sy = 1 + 0.009 * breath + 0.022 * step;
   let lift = 0;
-  if (a.speed > 0.3) sy += 0.07 * Math.min(1, a.speed / 2) * (Math.abs(Math.sin(a.stride)) - 0.4);
   const bounceK = (now - a.bounce) / BOUNCE_S;
   if (bounceK >= 0 && bounceK < 1) {
-    lift = Math.sin(bounceK * Math.PI) * 0.32;
-    sy += bounceK < 0.15 ? -0.12 * Math.sin((bounceK / 0.15) * Math.PI) : 0.08 * Math.sin(bounceK * Math.PI);
+    const flight = THREE.MathUtils.clamp((bounceK - 0.16) / 0.64, 0, 1);
+    lift = 1.28 * flight * (1 - flight);
+    sy += 0.20 * lift - 0.10 * Math.sin(Math.PI * Math.min(1, bounceK / 0.16))
+      - 0.075 * Math.sin(Math.PI * Math.max(0, (bounceK - 0.80) / 0.20));
   }
   const sxz = 1 / Math.sqrt(sy);
   s.rig.scale.set(sxz, sy, sxz);

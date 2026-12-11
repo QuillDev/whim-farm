@@ -1,5 +1,5 @@
 import { COW_RADIUS } from '../world.mjs';
-import { cowBounce, cowBrushVisit, isVisiting, tickCow } from './cow-skins.mjs';
+import { cowBounce, cowBrushVisit, isVisiting, tickBison, tickCow } from './cow-skins.mjs';
 import { cleanName } from './format.mjs';
 import { createLabelTexture, disposeCow } from './labels.mjs';
 
@@ -402,14 +402,11 @@ export function createMultiplayer({
         c.position.set(start.x, 0, start.z);
         c.visible = true;
       }
-      const moving = Math.hypot(p.x - c.position.x, p.z - c.position.z) > 0.05;
       const dxStep = p.x - c.position.x;
       const dzStep = p.z - c.position.z;
       const blend = Math.min(k, (12 * dt) / Math.max(0.001, Math.hypot(dxStep, dzStep)));
       walkTo(c.position, c.position.x + dxStep * blend, c.position.z + dzStep * blend, COW_RADIUS);
-      c.position.y =
-        world.groundY(c.position.x, c.position.z) +
-        (moving ? Math.abs(Math.sin(t * 8)) * 0.04 : 0);
+      c.position.y = world.groundY(c.position.x, c.position.z);
 
       // Player yaw faces -Z at 0; the cow model faces +Z.
       const want = p.yaw + Math.PI;
@@ -418,8 +415,7 @@ export function createMultiplayer({
       c.rotation.y += diff * k;
 
       if (bison) {
-        u.head.position.y = p.eating ? 0.95 + Math.sin(t * 18) * 0.04 : 1.15 + Math.sin(t * 1.5 + u.phase) * 0.03;
-        u.tail.rotation.z = Math.sin(t * 3 + u.phase) * 0.35;
+        tickBison(c, p.eating ? 0.95 : 1.15, 0, p.eating ? 0.25 : 0);
       } else {
         u.head.position.y = p.eating ? 1.3 + Math.sin(t * 18) * 0.04 : 1.55;
         u.tail.rotation.z = Math.sin(t * 2 + u.phase) * 0.3;

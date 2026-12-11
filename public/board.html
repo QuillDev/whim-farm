@@ -10,8 +10,9 @@
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; }
-  body { font-family: var(--body); font-weight: 500; color: var(--ink); background: var(--paper); min-height: 100vh; -webkit-font-smoothing: antialiased; }
-  main { max-width: 680px; margin: 0 auto; padding: 26px 20px 70px; }
+  body { font-family: var(--body); font-weight: 500; color: var(--ink); background: linear-gradient(#a6e2ff, #fff5cd 75%, #cbe586); min-height: 100vh; -webkit-font-smoothing: antialiased; }
+  main { width: min(720px, 94vw); margin: 0 auto 40px; padding: clamp(16px,4vw,36px); border: 3px solid var(--ink);
+    border-radius: 28px; background: var(--paper); box-shadow: 0 6px var(--ink); }
   h1 { margin: 0 0 10px; font: 800 clamp(44px, 9vw, 68px)/.95 var(--display); }
   .sub { margin: 0 0 6px; font-size: 17px; line-height: 1.45; }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0 0 26px; font-size: 16px; font-weight: 700; }

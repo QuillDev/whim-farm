@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { conifer, fireweed } from './foliage.mjs';
+import { conifer, daisies, fireweed } from './foliage.mjs';
 import { scorched } from './chunk-changes.mjs';
 import { guideMesh, guideName } from './trail-guide.mjs';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -109,7 +109,7 @@ export function combineParts(parts) {
 // Build a lush 3-blade crossed grass clump geometry with root-to-tip vertex colour gradient.
 function makeGrassTuftGeo() {
   const pos = [], norm = [], col = [], idx = [];
-  const rootC = new THREE.Color('#586a37'), midC = new THREE.Color('#839446'), tipC = new THREE.Color('#bec369');
+  const rootC = new THREE.Color('#397342'), midC = new THREE.Color('#76ba45'), tipC = new THREE.Color('#d7e861');
   const blades = [
     { a: 0.0,  h: 0.44, w: 0.09, lean: 0.14 },
     { a: 2.1,  h: 0.36, w: 0.08, lean: 0.12 },
@@ -162,10 +162,10 @@ function sampleNbY(nb, cx, cz, gx, gz) {
 
 // Linear RGB bytes, indexed by the material ids the ground atlas stores.
 const GROUND_BY_BIOME = [
-  [57, 88, 29],    // pasture, sage
-  [78, 101, 33],   // clover meadow
-  [45, 68, 29],    // forest floor
-  [63, 58, 57],    // plum-grey bog
+  [47, 111, 24],   // pasture
+  [81, 134, 29],   // clover meadow
+  [25, 73, 36],    // forest floor
+  [65, 52, 74],    // plum-grey bog
   [184, 163, 132], // salt flats
   [156, 181, 197], // alpine snow and granite
   [159, 128, 75],  // coastal sand
@@ -657,6 +657,7 @@ export function addBiomes(scene, label, world, art, renderer) {
   const grassCull = { value: new THREE.Vector3(0, 0, 400) };
   const tuft = makeGrassTuftGeo();
   const green = instancedLambert({ vertexColors: true, side: THREE.DoubleSide, keepFrontNormal: true, grassCull });
+  const daisyPool = makeInstancedPool(daisies(), green, 5, scene);
   const grassPool = makeInstancedPool(tuft, green, 5, scene, 512);
   const flowerPool = makeInstancedPool(fireweed(), green, 5, scene);
 
@@ -812,7 +813,7 @@ export function addBiomes(scene, label, world, art, renderer) {
       if (level === 0) {
         if (!grassBuilt) {
           grassBuilt = true;
-          const spots = [];
+          const spots = [], blooms = [];
           for (let i = 0; i < N * N; i++) {
             const bIdx = ch.biome[i];
             if (!ch.walk[i] || ch.road[i] || bIdx > 2) continue;
@@ -820,11 +821,18 @@ export function addBiomes(scene, label, world, art, renderer) {
             const x = x0 + (lx + .5) * CELL, z = z0 + (lz + .5) * CELL;
             const burned = scorched(changes, x, z);
             // Coarse gaps break up the flowers into drifts along the open trail.
-            const density = burned ? (hash(Math.floor(x / 6), Math.floor(z / 6)) < .28 ? .10 : .59) : .24;
+            const density = burned ? (hash(Math.floor(x / 6), Math.floor(z / 6)) < .28 ? .10 : .59) : .37;
             if (hash(x, z) >= density) continue;
-            (burned ? flowerSpots : spots).push([x, chunkGroundY(ch, x, z) - .02, z, .72 + hash(z, x) * .68, hash(x * 3, z * 7) * Math.PI * 2]);
+            const px = x + hash(x, z + 2) * 1.4 - .7, pz = z + hash(x + 2, z) * 1.4 - .7;
+            const size = hash(z, x);
+            const scale = burned ? .72 + size * .68 : .37 + size * .65;
+            if (!burned && bIdx < 2 && hash(z + 7, x) < .23) {
+              blooms.push([x, chunkGroundY(ch, x, z), z, .8 + size * .55, x + z]);
+            }
+            (burned ? flowerSpots : spots).push([px, chunkGroundY(ch, px, pz) - .02, pz, scale, hash(x * 3, z * 7) * Math.PI * 2]);
           }
           grassData = packSpots(spots);
+          entry.daisies = packSpots(blooms);
         }
         if (entry.grass !== grassData) { entry.grass = grassData; if (grassData) grassPool.dirty = true; }
         entry.syncFlowers();
@@ -999,7 +1007,10 @@ export function addBiomes(scene, label, world, art, renderer) {
     if (waterDirty) rebuildWater(visibleChunks);
     if (plankPool.dirty) plankPool.rebuild(visibleChunks, c => c.planks);
     if (flowerPool.dirty) flowerPool.rebuild(visibleChunks, c => c.flowers);
-    if (grassPool.dirty) grassPool.rebuild(visibleChunks, c => c.grass);
+    if (grassPool.dirty) {
+      grassPool.rebuild(visibleChunks, c => c.grass);
+      daisyPool.rebuild(visibleChunks, c => c.grass && c.daisies);
+    }
     for (const id of landmarkIds) {
       if (landmarkPools[id].dirty) landmarkPools[id].rebuild(visibleChunks, c => c.lod < 2 ? c.landmarks[id] : null);
       if (distantPools[id].dirty) distantPools[id].rebuild(visibleChunks, c => c.lod >= 2 ? c.landmarks[id] : null);

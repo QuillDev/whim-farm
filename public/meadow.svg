@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 760" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="turf" x2="0" y2="1">
+      <stop stop-color="#c6e767"/><stop offset="1" stop-color="#86c954"/>
+    </linearGradient>
+    <g id="tree">
+      <path d="M-6 0L-3-63H4L8 0" fill="#7e6150"/>
+      <path d="M0-23C-60-23-53-64-36-72C-39-111 21-118 27-86C54-81 62-27 16-29Z" fill="#399560"/>
+      <path d="M-44-50Q-50-65-36-72C-39-111 21-118 27-86Q51-78 45-55Q30-43 17-52Q-1-31-21-48Q-34-40-44-50Z" fill="#79c754"/>
+      <path d="M-32-73C-29-104 4-109 19-91Q20-81 10-82Q-1-67-14-74Q-27-65-32-73" fill="#b7e264"/>
+    </g>
+    <g id="pine" fill="#499a82"><path d="M0-83L-15-47H-9L-24-19H-14L-27 0H27L14-19H24L9-47H16Z"/></g>
+    <g id="daisy">
+      <path d="M0 22Q4 13 0 0M1 20Q-11 20-12 12Q-2 11 1 20M1 15Q7 4 14 7Q9 15 1 15" stroke="#41874b" stroke-width="2" fill="#589f4b"/>
+      <path d="M0-5C-6-17 8-17 5-5C16-11 18 2 6 2C18 12 3 15 1 6C-5 18-15 8-6 3C-20 1-12-13 0-5" fill="#fffde9"/>
+      <circle r="5" fill="#ffba35"/>
+    </g>
+    <g id="post" stroke="#925333" stroke-width="2.5" stroke-linejoin="round">
+      <path d="M0 0V-79L11-85L22-79V0" fill="#c88549"/><path d="M1-2V-78L11-84V-2" fill="#ffd185" stroke="none"/>
+      <path d="M8-67V-56M16-39V-17" stroke-linecap="round"/>
+    </g>
+    <g id="rail">
+      <path d="M7-56H135V-41H7ZM7-28H135V-13H7Z" fill="#d79555" stroke="#975939" stroke-width="2"/>
+      <path d="M7-54H135M7-26H135" stroke="#ffd497" stroke-width="4"/><use href="#post"/>
+    </g>
+    <pattern id="blades" width="259" height="101" patternUnits="userSpaceOnUse">
+      <path fill="#64b34f" d="M28 32l-8-12 11 6 4-12 2 14 11-5-7 10ZM161 81l-4-7 7 3 5-8-1 12Z"/>
+      <path fill="#d6ed70" d="M211 52l-9-13 12 7 4-14 3 13 10-4-8 11ZM70 86l-6-8 8 4 4-6 2 9Z"/>
+      <ellipse cx="126" cy="23" rx="13" ry="3" fill="#e3f88a"/><ellipse cx="161" cy="22" rx="5" ry="2" fill="#e3f88a"/>
+    </pattern>
+  </defs>
+  <!-- Far blue hills and little pine stands -->
+  <path fill="#90cbd0" d="M0 328Q74 313 238 396Q355 349 450 378L638 305Q678 286 711 305L832 369Q910 308 1047 346L1223 276Q1285 249 1339 289L1440 327V620H0Z"/>
+  <path fill="#68b8a9" d="M0 382Q96 332 212 393T466 393Q532 334 644 369T867 413Q1028 303 1182 365Q1310 320 1440 313V590H0Z"/>
+  <g opacity=".7"><use href="#pine" x="565" y="406"/><use href="#pine" x="598" y="414"/><use href="#pine" x="648" y="436"/><use href="#pine" x="1345" y="390"/><use href="#pine" x="1388" y="370"/><use href="#pine" x="1421" y="396"/></g>
+  <path fill="#85c864" d="M0 374Q182 366 564 464Q1183 384 1440 366V660H0Z"/>
+  <path fill="#b6db59" d="M0 418Q385 378 686 479Q1040 340 1440 420V633H0Z"/>
+  <path fill="#f6da78" d="M854 480Q1084 397 1440 426V444Q1150 397 931 477Z"/>
+  <use href="#tree" transform="translate(1084 410) scale(.83)"/><use href="#tree" transform="translate(1138 409) scale(.68)"/>
+  <use href="#tree" transform="translate(1363 422) scale(1.2)"/>
+  <!-- Hayloft, cupola, open shutters and cross-braced doors -->
+  <g transform="translate(1176 252)" stroke-linejoin="round">
+    <path fill="#be4746" d="M0 162V79L20 45L73 19L151 24L190 90V166Z"/>
+    <path fill="#f65b48" d="M0 162V79L20 45L73 19L122 51L140 89V166Z"/>
+    <path d="M82 26V-10H109V29" fill="#fff2c9"/><path d="M75-8L95-25L116-8Z" fill="#4b495a"/>
+    <path d="M96-24V-43L111-38L96-32" fill="#fb5c39" stroke="#825046" stroke-width="2"/>
+    <path d="M73 19L143 22L177 51L198 93L140 89L122 51Z" fill="#49465c"/>
+    <path d="M-5 88L17 43L73 16L124 49L145 92" stroke="#49465c" stroke-width="13" fill="none"/>
+    <path d="M-2 93L20 48L73 21L120 53L141 96M5 89V163M134 90V164" stroke="#fff5cb" stroke-width="6" fill="none"/>
+    <path d="M53 51H88V79H53Z" fill="#673747" stroke="#fff4dc" stroke-width="5"/>
+    <path d="M30 164V98H108V165M69 98V164M30 98L69 163L108 98M30 163L69 98L108 163" stroke="#fff4dc" stroke-width="5" fill="#c54240"/>
+    <path d="M154 111h20v27h-20z" fill="#713e42" stroke="#ffebd4" stroke-width="4"/>
+  </g>
+  <use href="#tree" transform="translate(1432 462) scale(2.1)"/>
+  <use href="#tree" transform="translate(1366 450) scale(.91)"/>
+  <use href="#tree" transform="translate(30 467) scale(1.57)"/>
+  <use href="#tree" transform="translate(104 460) scale(.76)"/>
+  <path fill="#75be59" d="M0 437Q218 475 449 469Q1082 387 1440 444V580H0Z"/>
+  <g transform="translate(1148 486) rotate(-4)"><use href="#rail"/><use href="#rail" x="126"/><use href="#rail" x="252"/></g>
+  <g transform="translate(-66 479) rotate(3)"><use href="#rail"/><use href="#rail" x="126"/><use href="#post" x="252"/></g>
+  <path d="M0 476Q234 446 548 474C906 511 1230 420 1440 466V760H0Z" fill="url(#turf)"/>
+  <path fill="#84c94e" d="M0 601Q256 514 590 579T1440 515V760H0Z"/>
+  <path fill="#a6d951" d="M0 645Q398 534 856 625Q1219 689 1440 547V760H0Z"/>
+  <path fill="url(#blades)" d="M0 495Q645 546 1440 471V760H0Z"/>
+  <g><use href="#daisy" x="38" y="539"/><use href="#daisy" x="82" y="553"/><use href="#daisy" x="66" y="517"/>
+    <use href="#daisy" x="1330" y="562"/><use href="#daisy" x="1371" y="544"/><use href="#daisy" x="1307" y="543"/>
+    <use href="#daisy" x="570" y="591"/><use href="#daisy" x="613" y="608"/><use href="#daisy" x="636" y="569"/>
+    <use href="#daisy" x="288" y="672"/><use href="#daisy" x="240" y="650"/><use href="#daisy" x="1150" y="670"/></g>
+</svg>

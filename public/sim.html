@@ -9,8 +9,8 @@
 <meta property="og:url" content="https://whim.farm/sim.html">
 <meta property="og:title" content="be the cow · whim.farm">
 <meta property="og:description" content="walk the 3d pasture, graze with the herd and bring your hay home to the barn.">
-<meta property="og:image" content="https://whim.farm/pasture-dd04302.png">
-<meta property="og:image:alt" content="a cow in the 3d pasture at whim.farm">
+<meta property="og:image" content="https://whim.farm/pasture-cel.jpg">
+<meta property="og:image:alt" content="two cows outside the red barn at whim.farm">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐄</text></svg>">
@@ -35,17 +35,18 @@
 </head>
 <body>
 <div class="hud" id="hud"></div>
+<aside class="sidebar">
 <figure class="atlas"><canvas id="minimap" width="200" height="200" aria-label="World map with your heading and forage locations"></canvas><figcaption id="zone-name" aria-live="polite"></figcaption></figure>
-<a class="back" href="./"><span>back to </span>the farm</a>
-<div class="cross" id="cross"></div>
-<div class="prompt" id="prompt"></div>
-<div class="toast" id="toast"></div>
 <div class="board" id="board" aria-live="polite">
   <h2>all-time herd</h2>
   <ol id="board-list"></ol>
   <div class="net" id="net-status">herd: connecting…</div>
 </div>
-
+</aside>
+<a class="back" href="./"><span>back to </span>the farm</a>
+<div class="cross" id="cross"></div>
+<div class="prompt" id="prompt"></div>
+<div class="toast" id="toast"></div>
 <div class="touch">
   <div class="stick" id="stick"><div class="knob" id="knob"></div></div>
   <div class="tbtns">
@@ -57,14 +58,22 @@
 
 <div class="overlay" id="overlay">
   <script>if (location.hash === '#play') document.getElementById('overlay').classList.add('hidden');</script>
+  <a class="farm-link" href="./">whim.farm</a>
   <div class="card">
     <div class="tag nametag">
       <label for="cow-name">your name</label>
       <input id="cow-name" name="cow-name" aria-label="your name" maxlength="16" autocomplete="off" spellcheck="false">
-      <p>this is the name on the herd board</p>
+      <p>shown on the herd board</p>
     </div>
-    <label class="view">play as <select id="animal"><option value="cow">cow</option><option value="bison">bison</option></select></label>
-    <button class="slab" id="join" type="button">join the herd</button>
+    <div class="settings">
+      <label class="view">play as
+        <select id="animal"><option value="cow">cow</option><option value="bison">bison</option></select>
+      </label>
+      <label class="view">view distance
+        <select id="view"><option value="auto">auto</option><option value="near">near</option><option value="normal">normal</option><option value="far">far</option></select>
+      </label>
+    </div>
+    <button class="slab" id="join" type="button">join the herd <span aria-hidden="true">➜</span></button>
     <ul class="keys desk" aria-label="controls">
       <li><kbd>WASD</kbd> walk</li>
       <li><kbd>mouse</kbd> look</li>
@@ -72,9 +81,6 @@
       <li><kbd>E</kbd> eat</li>
       <li><kbd>space</kbd> <span class="voice-action">moo</span></li>
     </ul>
-    <label class="view">view distance
-      <select id="view"><option value="auto">auto</option><option value="near">near</option><option value="normal">normal</option><option value="far">far</option></select>
-    </label>
     <ul class="keys touch" aria-label="controls">
       <li><kbd>stick</kbd> walk</li>
       <li><kbd>drag</kbd> look</li>
@@ -82,13 +88,13 @@
       <li><kbd>eat</kbd> <kbd class="voice-action">moo</kbd></li>
     </ul>
     <details class="notes howto">
-      <summary>how points, buffs and BISON1 work</summary>
+      <summary>field guide · points, buffs & BISON1</summary>
       <div class="cols">
         <div>
           <h2>points</h2>
           <dl>
             <dt>hay bale</dt><dd>+2</dd>
-            <dt>cow brush <small>walk into it for a 10-minute cute coat; points once per 20s</small></dt><dd>+5</dd>
+            <dt>cow brush <small>walk into it for a 10-minute golden coat; points once per 20s</small></dt><dd>+5</dd>
             <dt>moo chorus <small>moo within 2s of another cow's moo</small></dt><dd>+2 per cow</dd>
             <dt>whole herd at the brush <small>and now and then a calf</small></dt><dd>+10</dd>
           </dl>
