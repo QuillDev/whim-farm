@@ -1244,48 +1244,62 @@ async function lunge(b: Awaited<ReturnType<typeof cow>>, from: { x: number; z: n
   return b.act("charge", { x: to.x, z: to.z });
 }
 
-test("a bison player's lunge moves at most 3 board points from the cow she hits, once, never below zero", async () => {
-  const room = "test-pvp";
-  const prey = await cow("prey", room), bully = await cow("bully", room, "", { animal: "bison" });
-  await prey.eatNearest(); await prey.eatNearest();
-  const spot = [[30, 30], [30, -10], [-30, 30], [20, 0]].map(([x, z]) => ({ x, z }))
-    .find(p => [0, 1, 2, 3, 4, 5, 6].every(k => prey.world.free(p.x - k, p.z, .8, undefined, prey.bales)))!;
-  await prey.travelTo(spot.x, spot.z);
-  await bully.travelTo(spot.x - 5, spot.z);
-  await prey.report();
-  const start = { x: bully.x, z: bully.z }, end = { x: bully.x + 4.5, z: bully.z };
+const setPts = (room: string, name: string, pts: number) =>
+  (globalThis as { whimFarmDb?: import('node:sqlite').DatabaseSync }).whimFarmDb!
+    .prepare("update scores set pts = ? where room = ? and name = ?").run(pts, room, name);
 
-  // the cow sees the bison nearby; no one sees herself
-  const seen = await prey.report();
-  assert.deepEqual(seen.players, [{ name: "bully", animal: "bison", x: start.x, z: start.z }]);
+test("a bison player's lunge takes up to 8 board points from each of the 3 cows nearest her line within 4.8m, once, never below zero", async () => {
+  const room = "test-pvp";
+  const w = worldFor(room);
+  // the lunge runs 4.5m east from (x-5, z); cows stand 0.5m, 3m, 4m and 4.5m off it, one more 6m off
+  const spot = [[30, 30], [30, -10], [-30, 30], [20, 0], [25, 10]].map(([x, z]) => ({ x, z }))
+    .find(p => [-7, -6, -5, -4, -3, -2, -1, 0, 1].every(dx => [-4, -2, 0, 2, 4, 6].every(dz => w.free(p.x + dx, p.z + dz, .8))))!;
+  const at = { prey: [0, .5], third: [-3, -3], wide: [-2, 4], fourth: [-1, 4.5], beyond: [-2, 6] } as const;
+  const cows: Record<string, Awaited<ReturnType<typeof cow>>> = {};
+  for (const [name, [dx, dz]] of Object.entries(at)) {
+    cows[name] = await cow(name, room);
+    await cows[name].travelTo(spot.x + dx, spot.z + dz);
+  }
+  const bully = await cow("bully", room, "", { animal: "bison" });
+  await bully.travelTo(spot.x - 5, spot.z);
+  for (const [name, pts] of [["prey", 20], ["third", 10], ["wide", 3], ["fourth", 10], ["beyond", 10]] as const) setPts(room, name, pts);
+  for (const c of Object.values(cows)) await c.report();
+  const start = { x: bully.x, z: bully.z }, end = { x: bully.x + 4.5, z: bully.z };
 
   const hit = await lunge(bully, start, end);
   assert.equal(hit.status, 200);
-  assert.deepEqual([hit.body.awarded, hit.body.hit, hit.body.pts], [3, { name: "prey", pts: 3 }, 3]);
-  assert.deepEqual(await boardOf(room), [{ name: "bully", pts: 3 }, { name: "prey", pts: 1 }]);
-  // the cow hears about it once, with the lunge's heading for her knockback
-  const told = await prey.report();
-  assert.deepEqual([told.charged.by, told.charged.pts, told.charged.dx, told.charged.dz], ["bully", 3, 1, 0]);
-  assert.equal((await prey.report()).charged, undefined);
+  // 8 + 8 + all 3 the wide cow had; the fourth cow is a fourth hit, the far one out of reach
+  assert.deepEqual([hit.body.awarded, hit.body.hits, hit.body.hit, hit.body.pts],
+    [19, [{ name: "prey", pts: 8 }, { name: "third", pts: 8 }, { name: "wide", pts: 3 }], { name: "prey", pts: 8 }, 19]);
+  assert.deepEqual(await boardOf(room), [
+    { name: "bully", pts: 19 }, { name: "prey", pts: 12 }, { name: "beyond", pts: 10 }, { name: "fourth", pts: 10 },
+    { name: "third", pts: 2 }, { name: "wide", pts: 0 },
+  ]);
+  // each hit cow hears about it once, with the lunge's heading for her knockback
+  for (const [name, pts] of [["prey", 8], ["third", 8], ["wide", 3]] as const) {
+    const told = await cows[name].report();
+    assert.deepEqual([told.charged.by, told.charged.pts, told.charged.dx, told.charged.dz], ["bully", pts, 1, 0]);
+    assert.equal((await cows[name].report()).charged, undefined);
+  }
+  assert.equal((await cows.fourth.report()).charged, undefined);
 
-  // another bison can't hit her again within 15s either
+  // another bison can't hit the same cows again within 15s; only the one left out is fair game
   const pack = await cow("pack", room, "", { animal: "bison" });
   await pack.travelTo(start.x, start.z);
-  await prey.report();
-  assert.deepEqual((await lunge(pack, start, end)).body.hit, null);
+  for (const c of Object.values(cows)) await c.report();
+  assert.deepEqual((await lunge(pack, start, end)).body.hits, [{ name: "fourth", pts: 8 }]);
   // a resent charge and a second lunge before 15s pay nothing
   assert.equal((await post(points, { session: bully.session, seq: bully.seq, life: bully.life, kind: "charge", ...end })).status, 409);
   assert.equal((await lunge(bully, start, end)).status, 429);
-  assert.deepEqual(await boardOf(room), [{ name: "bully", pts: 3 }, { name: "prey", pts: 1 }, { name: "pack", pts: 0 }]);
+  assert.deepEqual((await boardOf(room)).find((r: { name: string }) => r.name === "bully").pts, 19);
 
-  // after the cooldown she can only take what the cow has left, and then nothing
-  for (const left of [1, 0]) {
-    tick(15_000);
-    await prey.report();
-    const again = await lunge(bully, start, end);
-    assert.deepEqual([again.status, again.body.awarded, again.body.hit?.name], [200, left, "prey"]);
-  }
-  assert.deepEqual(await boardOf(room), [{ name: "bully", pts: 4 }, { name: "pack", pts: 0 }, { name: "prey", pts: 0 }]);
+  // after the cooldown she only takes what each cow has left, never past zero
+  tick(15_000);
+  for (const c of Object.values(cows)) await c.report();
+  const again = await lunge(bully, start, end);
+  assert.deepEqual([again.body.awarded, again.body.hits], [10, [{ name: "prey", pts: 8 }, { name: "third", pts: 2 }, { name: "wide", pts: 0 }]]);
+  assert.deepEqual((await boardOf(room)).filter((r: { name: string }) => ["prey", "third", "wide"].includes(r.name)),
+    [{ name: "prey", pts: 4 }, { name: "third", pts: 0 }, { name: "wide", pts: 0 }]);
 
   // a cow that stopped reporting drops out of view
   tick(3_500);

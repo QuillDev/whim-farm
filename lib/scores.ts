@@ -11,6 +11,7 @@ import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
 import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
 import { initChunkChanges, localChanges, harvest, applyStormDamage, repairChange } from "./chunk-changes.ts";
 import { closedCells, scorched } from "../public/chunk-changes.mjs";
+import { CHARGE } from "./charge.mjs";
 import { BISON, type Seg, at as bisonAt, clearLength, inBarn, safeGround as bisonSafeGround, spawnBison, stepBison } from "./bison.ts";
 
 // The server decides what each action is worth and how often it can pay out,
@@ -23,7 +24,7 @@ const RULES = {
   brush: { pts: 5, cooldownMs: 19_000 }, // the sim pays once per 20s
   herd: { pts: 10, cooldownMs: 59_000 }, // the sim pays once a minute
   moo: { pts: 2, cooldownMs: 400 }, // per cow in the chorus; moos are 500ms apart
-  charge: { pts: 0, cooldownMs: 15_000 }, // a bison player's lunge; the price is taken from the cow she hits
+  charge: { pts: 0, cooldownMs: CHARGE.cooldownMs }, // a bison player's lunge; the price is taken from the cows she hits
 } as const;
 type Kind = keyof typeof RULES;
 const MAX_CHORUS = 8;
@@ -33,7 +34,7 @@ const ONLINE_MS = 10_000; // a cow in the pasture reports where she is every sec
 // Players drawn without p2p, and the only ones a lunge can hit: reported in the last 3s, nearby.
 const NEAR_MS = 3_000, NEAR_RANGE = 50, NEAR_MAX = 15;
 // A lunge is a short straight trot just after a report, so it can't start from an old position.
-const CHARGE_FRESH_MS = 2_000, CHARGE_MIN = 2, CHARGE_MAX = 8, CHARGE_REACH = 2.4, CHARGE_TAKE = 3;
+const CHARGE_FRESH_MS = 2_000;
 const BOARD_SIZE = 200;
 
 const BALES = 12;
@@ -730,7 +731,7 @@ function aimCharge(cow: Cow, x: unknown, z: unknown) {
   if (typeof x !== "number" || typeof z !== "number") throw new Refusal(400, "position required");
   const since = Date.now() - cow.reported, length = Math.hypot(x - cow.x, z - cow.z);
   if (since > CHARGE_FRESH_MS) throw new Refusal(409, "stale charge");
-  if (length < CHARGE_MIN || length > CHARGE_MAX || length > MAX_SPEED * since / 1000 + 1) throw new Refusal(409, "not a lunge");
+  if (length < CHARGE.min || length > CHARGE.max || length > MAX_SPEED * since / 1000 + 1) throw new Refusal(409, "not a lunge");
   // Straight only: a lunge never takes the detour a saved-up walk may, so it can't round a fence or a wall.
   const w = worldFor(cow.room), changes = localChanges(db(), cow.room, cow.x, cow.z, Date.now());
   const straight = w.travel(cow.x, cow.z, x, z, COW_RADIUS, 0, closedCells(changes), activeBales(w, changes));
@@ -748,22 +749,28 @@ function charge(checked: Checked, from: Spot) {
     left join charge_hits h on h.room = s.room and h.name = s.name
     where s.room = ? and s.name != ? and c.reported > ? and (h.at is null or h.at <= ?)`)
     .all(room, name, now - NEAR_MS, now - RULES.charge.cooldownMs) as { name: string; x: number; z: number }[];
-  let victim: { name: string; gap: number } | null = null;
+  const victims: { name: string; gap: number }[] = [];
   for (const v of rows) {
     const k = Math.min(length, Math.max(0, (v.x - from.x) * dx + (v.z - from.z) * dz));
     const touch = { x: from.x + dx * k, z: from.z + dz * k }, gap = Math.hypot(v.x - touch.x, v.z - touch.z);
-    if (gap > CHARGE_REACH || (victim && victim.gap <= gap) || protectedSpot(v)) continue;
+    if (gap > CHARGE.reach || protectedSpot(v)) continue;
     const reach = w.travel(touch.x, touch.z, v.x, v.z, .2, 0, avoid, extras); // no horns through a wall
-    if (Math.hypot(reach.x - v.x, reach.z - v.z) <= 1e-6) victim = { name: v.name, gap };
+    if (Math.hypot(reach.x - v.x, reach.z - v.z) <= 1e-6) victims.push({ name: v.name, gap });
   }
-  if (!victim) return miss();
-  const take = Math.min(CHARGE_TAKE, ptsOf(room, victim.name));
-  stmt(d, "update scores set pts = pts - ? where room = ? and name = ?").run(take, room, victim.name);
-  stmt(d, "update scores set pts = pts + ? where room = ? and name = ?").run(take, room, name);
-  stmt(d, `insert into charge_hits values (?, ?, ?, ?, ?, ?, ?, 0) on conflict do update set
-    by = excluded.by, pts = excluded.pts, dx = excluded.dx, dz = excluded.dz, at = excluded.at, sent = 0`).run(room, victim.name, name, take, dx, dz, now);
+  if (!victims.length) return miss();
+  // the cows closest to her line take the hit
+  const hits: { name: string; pts: number }[] = [];
+  for (const v of victims.sort((a, b) => a.gap - b.gap || a.name.localeCompare(b.name)).slice(0, CHARGE.hits)) {
+    const take = Math.min(CHARGE.take, ptsOf(room, v.name));
+    stmt(d, "update scores set pts = pts - ? where room = ? and name = ?").run(take, room, v.name);
+    stmt(d, `insert into charge_hits values (?, ?, ?, ?, ?, ?, ?, 0) on conflict do update set
+      by = excluded.by, pts = excluded.pts, dx = excluded.dx, dz = excluded.dz, at = excluded.at, sent = 0`).run(room, v.name, name, take, dx, dz, now);
+    hits.push({ name: v.name, pts: take });
+  }
+  const awarded = hits.reduce((sum, h) => sum + h.pts, 0);
+  stmt(d, "update scores set pts = pts + ? where room = ? and name = ?").run(awarded, room, name);
   stmt(d, "insert into cooldowns values (?, ?, 'charge', ?) on conflict do update set at = excluded.at").run(room, name, now);
-  return { ...view(checked), awarded: take, hit: { name: victim.name, pts: take } };
+  return { ...view(checked), awarded, hit: hits[0], hits };
 }
 
 export function board(roomIn: unknown, sessionId?: unknown) {
