@@ -95,7 +95,7 @@ export function createFarmClient({
     const rev = d.rev;
     // An older food snapshot cannot rewind the world, but its booked hay still counts locally.
     if (rev <= latestRev) {
-      return path === 'points' ? { awarded: d.awarded, hit: d.hit } : undefined;
+      return path === 'points' ? { awarded: d.awarded, hit: d.hit, hits: d.hits } : undefined;
     }
     latestRev = rev;
     const died = d.life !== undefined && life !== d.life;

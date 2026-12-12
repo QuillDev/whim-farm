@@ -1,6 +1,7 @@
 import { foodColor } from '../biomes.mjs';
 import { paintWeather } from '../weather.mjs';
 import { BARN, BIOMES, CELL, CHUNK, N, WATER, fences } from '../world.mjs';
+import { CHARGE } from '../charge.mjs';
 
 const parseRgb = hex => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
 const WATER_RGB = parseRgb(WATER.ground);
@@ -126,20 +127,23 @@ export function createMinimap({ canvas, world, phone, trail, onZoneChange }) {
   let lastOverlay = -1;
   let lastFull = -Infinity;
   let currentZone = null;
+  let lastAim = '';
 
-  return function draw({ player, forage, calves, storm, sand, changes, closed, overlayVersion, now }) {
+  return function draw({ player, forage, calves, storm, sand, changes, closed, overlayVersion, now, chargeAim }) {
     const px = player.pos.x;
     const pz = player.pos.z;
     const pyaw = player.yaw;
     const sKey = storm ? `${storm.slot}:${storm.stage}:${sand ? 1 : 0}` : '';
     const moved = Math.hypot(px - lastX, pz - lastZ) > 0.25;
     const turned = Math.abs(pyaw - lastYaw) > 0.02;
+    const aimKey = chargeAim ? chargeAim.targets.map(c => `${c.x.toFixed(1)},${c.z.toFixed(1)}`).join() || '-' : '';
 
     if (
       !moved &&
       !turned &&
       sKey === lastStorm &&
       overlayVersion === lastOverlay &&
+      aimKey === lastAim &&
       now - lastFull < 1000
     ) {
       return;
@@ -150,6 +154,7 @@ export function createMinimap({ canvas, world, phone, trail, onZoneChange }) {
     lastYaw = pyaw;
     lastStorm = sKey;
     lastOverlay = overlayVersion;
+    lastAim = aimKey;
     lastFull = now;
 
     const zone = world.biomeAt(px, pz);
@@ -241,6 +246,27 @@ export function createMinimap({ canvas, world, phone, trail, onZoneChange }) {
       ink.lineWidth = 2;
       ink.stroke();
       ink.restore();
+    }
+
+    // Charge aim: everything within reach of the lunge line, and a ring on each cow it would hit
+    if (chargeAim) {
+      ink.save();
+      ink.translate(size / 2, size / 2);
+      ink.rotate(-pyaw);
+      ink.beginPath();
+      ink.moveTo(CHARGE.reach * k, 0);
+      ink.arc(0, -CHARGE.length * k, CHARGE.reach * k, 0, Math.PI, true);
+      ink.arc(0, 0, CHARGE.reach * k, Math.PI, 0, true);
+      ink.fillStyle = '#ff3b1f55';
+      ink.fill();
+      ink.restore();
+      for (const c of chargeAim.targets) {
+        ink.beginPath();
+        ink.arc(X(c.x), Y(c.z), Math.max(5, k * 1.2), 0, Math.PI * 2);
+        ink.strokeStyle = '#ff3b1f';
+        ink.lineWidth = 2.5;
+        ink.stroke();
+      }
     }
 
     // Player heading arrow

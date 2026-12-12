@@ -15,6 +15,8 @@ import { dressPasture } from './scenery.mjs';
 import { BISON_R, createAnimalSystem } from './animals.mjs';
 import { createBisonSnout } from './bison-snout.mjs';
 import { createBisonCamera } from './bison-camera.mjs';
+import { chargeTargets, createChargeAim } from './charge-aim.mjs';
+import { CHARGE } from '../charge.mjs';
 import { createFarmClient } from './api.mjs';
 import { warmCoats } from './coat-warmup.mjs';
 import { cowBounce, createSparkles, setCowView, tickBison, tickCow } from './cow-skins.mjs';
@@ -224,6 +226,7 @@ async function boot() {
     setCowCoat,
   } = createAnimalSystem(art, world, pastureGroup, scene);
   const sparkles = createSparkles(scene, camera);
+  const updateChargeAim = createChargeAim(scene, world);
 
   // Warm the shared sculpt and polished coat before a brush visit.
   const warmCow = makeCow('warmup');
@@ -643,6 +646,7 @@ async function boot() {
   let lastHit = 0;
   let charge = null;
   let nextCharge = 0;
+  let chargeAim = null;
   async function startCharge() {
     if (!playing || performance.now() < knock.stunUntil || !farm.hasSession || player.eating || grazing.blocked || charge) return;
     const now = performance.now();
@@ -653,7 +657,7 @@ async function boot() {
       if (charge !== run || !start || start.home) return;
       playSnort(0.35);
       run.ready = true;
-      run.left = 5.25;
+      run.left = CHARGE.length;
     } catch {
       toast('could not start charge');
     } finally {
@@ -730,6 +734,10 @@ async function boot() {
     [SPAWN.x, SPAWN.z],
   ];
   const onSafeGround = (x, z) => SAFE_SPOTS.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 7);
+  // Ground a lunge can't reach into: the barn and its door, the brush, spawn and the sea cow memorial.
+  const chargeSafe = (x, z) =>
+    onSafeGround(x, z) || inBarn(x, z, 2) || Math.hypot(x - BARN.x, z - BARN.z - BARN.d / 2) <= 4 ||
+    Math.hypot(x - world.seaCow.x, z - world.seaCow.z) <= world.seaCow.r + 10;
   const randomPastureSpot = (margin = 6) =>
     new THREE.Vector3(
       (Math.random() * 2 - 1) * (FENCE - margin),
@@ -1240,14 +1248,22 @@ async function boot() {
     }
     player.pos.set(allowed.x, 0, allowed.z);
 
+    chargeAim = null;
+    if (playing && player.animal === 'bison' && !charge && now >= nextCharge && now >= knock.stunUntil && !player.eating) {
+      const others = [...net.peers.values(), ...net.players.values()];
+      chargeAim = { x: player.pos.x, z: player.pos.z, yaw: player.yaw };
+      chargeAim.targets = chargeTargets(chargeAim.x, chargeAim.z, chargeAim.yaw, others, chargeSafe);
+    }
+    updateChargeAim(chargeAim, chargeAim?.targets);
+
     if (charge?.ready && charge.left <= 0) {
       charge = null;
       lastReport = now;
       nextCharge = now + 1500;
       farm.award('charge').then(d => {
         if (!d?.hit) return toast('no points taken');
-        nextCharge = performance.now() + 15000;
-        toast(`bumped ${d.hit.name} +${d.awarded}`);
+        nextCharge = performance.now() + CHARGE.cooldownMs;
+        toast(`bumped ${(d.hits ?? [d.hit]).map(h => h.name).join(', ')} +${d.awarded}`);
         farm.loadBoard();
       });
     }
@@ -1331,6 +1347,7 @@ async function boot() {
         closed,
         overlayVersion,
         now,
+        chargeAim,
       });
       if (playing) {
         const text = trail.update(player.pos, closed, activeBales);
