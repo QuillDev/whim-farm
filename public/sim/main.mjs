@@ -584,6 +584,7 @@ async function boot() {
     getMyName: () => myName,
     isPlaying: () => playing,
     getRange: () => renderPipeline.range,
+    isLunging: () => !!charge?.ready,
     travel,
     walkTo,
     cowMoo,

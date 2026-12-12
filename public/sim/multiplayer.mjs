@@ -28,6 +28,7 @@ export function createMultiplayer({
   getMyName,
   isPlaying,
   getRange,
+  isLunging,
   travel,
   walkTo,
   cowMoo,
@@ -440,7 +441,8 @@ export function createMultiplayer({
       tickCow(c);
       if (u.mooT > 0 && (u.mooT -= dt) <= 0) u.sprite.material.map = u.nameTex;
 
-      // Prevent walking through other players.
+      // Prevent walking through other players; a bison's lunge goes on through and knocks them aside.
+      if (isLunging()) return;
       const dx = player.pos.x - c.position.x;
       const dz = player.pos.z - c.position.z;
       const d = Math.hypot(dx, dz);
