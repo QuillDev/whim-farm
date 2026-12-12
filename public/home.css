@@ -45,6 +45,7 @@ h1 span { color: var(--tag); }
 #online.live::before { background: #45e277; }
 .pasture { position: relative; margin-top: 38px; }
 #cow { display: block; width: 93%; margin: auto; overflow: visible; cursor: pointer; }
+#cow:focus:not(:focus-visible) { outline: none; }
 #cow:hover #ear { transform-origin: 93px 106px; transform: rotate(9deg); }
 .bounce { transform-origin: 260px 360px; }
 #cow.moo .bounce { animation: moo .64s ease; }
