@@ -247,7 +247,7 @@ test("BISON1 never picks a cow standing at the brush", async () => {
   }
 });
 
-test("a cow walks out a gate into the room's world, but water stops her like a wall", async () => {
+test("a cow walks out a gate into the room's world, swims slower than she trots and catches her breath on shore", async () => {
   const c = await cow("rambler", "world-edge");
   for (const invalid of [null, "Infinity", 1e300]) {
     const rejected = await post(move, { session:c.session, seq:++c.seq, x:invalid, z:c.z });
@@ -259,14 +259,59 @@ test("a cow walks out a gate into the room's world, but water stops her like a w
   await c.travelTo(FENCE + 12, 0);
   const there = (await post(move, { session: c.session, seq: ++c.seq, x: c.x, z: c.z })).body;
   assert.deepEqual([there.x, there.z, there.clamped], [FENCE + 12, 0, false]);
-  // a trot into the sea cow's pool stops on its shore, however much walking she has saved up
-  const sc = c.world.seaCow;
-  await c.travelTo(sc.plaque.x, sc.plaque.z);
+  const { x, z } = c.world.seaCow;
+  await c.travelTo(x + 17, z);
   tick(5000);
-  const swim = (await post(move, { session: c.session, seq: ++c.seq, x: sc.x, z: sc.z })).body;
-  assert.equal(swim.clamped, true);
-  assert.notEqual(c.world.biomeAt(swim.x, swim.z).id, "water");
-  assert.ok(Math.hypot(swim.x - sc.x, swim.z - sc.z) > sc.r);
+  const swim = await c.report(x, z);
+  assert.equal(swim.clamped, false);
+  assert.equal(c.world.biomeAt(swim.x, swim.z).id, "water");
+  // Spend the rest of her saved movement in the pool, then try a land-speed trot.
+  await c.report(x - 12, z);
+  const start = c.x;
+  tick(1000);
+  await c.report(start + 7, z);
+  assert.ok(c.x > start + 3 && c.x < start + 5);
+  await c.stepTo(x + 17, z);
+  tick(30000);
+  const dry = await c.report();
+  assert.deepEqual([dry.x, dry.health, dry.life], [x + 17, 3, 0]);
+});
+
+test("a bison can swim across a channel but cannot lunge from bank to bank", async () => {
+  const b = await cow("banks", "test-swimming", "", { animal: "bison" });
+  const from = { x: 57, z: -101 }, to = { x: 61, z: -101 };
+  await b.travelTo(from.x, from.z);
+  assert.equal((await lunge(b, from, to)).status, 409);
+  const stayed = await b.report();
+  assert.deepEqual([stayed.x, stayed.z], [from.x, from.z]);
+  tick(1000);
+  const across = await b.report(to.x, to.z);
+  assert.deepEqual([across.x, across.z, across.clamped], [to.x, to.z, false]);
+});
+
+test("a swimming bison cannot charge and drowns if she stays in, even across a reconnect", async () => {
+  const room = "test-swimming", opts = { animal: "bison" };
+  const b = await cow("paddler", room, "", opts);
+  const { x, z } = b.world.seaCow;
+  await b.travelTo(x + 17, z);
+  tick(5000);
+  const wet = await b.report(x, z);
+  assert.equal(wet.x, x);
+  assert.equal((await lunge(b, { x, z }, { x: x + 3, z })).status, 409);
+  tick(19999 - 750);
+  const still = await b.report();
+  assert.deepEqual([still.x, still.health], [x, 3]);
+  tick(1);
+  assert.equal((await b.report()).health, 2);
+  const back = await cow("paddler", room, b.key, opts);
+  tick(4000);
+  assert.equal((await back.report()).health, 1);
+  tick(4000);
+  const death = await back.report();
+  assert.deepEqual([death.deathCause, death.life, death.health], ["drowning", 1, 3]);
+  assert.ok(Math.hypot(death.x - BARN.x, death.z - BARN.z - BARN.d / 2) < 4);
+  tick(30000);
+  assert.equal((await back.report()).health, 3);
 });
 
 test("a cow can follow a far truffle trail, but two cows can't eat the same patch before it regrows", async () => {
@@ -516,7 +561,7 @@ test('three paid bales offer a buff, and only a return to the barn banks it', as
 });
 
 test('a charging bison takes two hearts, once, even before the first bite', async (t) => {
-  let n = 530; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  let n = 1; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
   const c = await cow('brave', 'test-charge');
   const report = async () => (await post(move, { session: c.session, seq: ++c.seq, life: c.life, x: c.x, z: c.z })).body;
   let d = await report();
@@ -760,7 +805,7 @@ async function chargeAt(c: Awaited<ReturnType<typeof cow>>, offset: number, refi
 }
 
 test('squeaky gate: a close dodge makes the next bite pay double base cargo, once; a hit rings nothing', async (t) => {
-  let n = 530; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
+  let n = 123; t.mock.method(Math, 'random', () => ((n = Math.imul(n, 1664525) + 1013904223 >>> 0) / 2**32));
   const room = 'test-gate', c = await cow('dodger', room);
   await c.eatNearest();
   setRun(room, 'dodger', "'$.run.buffs.gate',1");

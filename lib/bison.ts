@@ -3,6 +3,8 @@
 // She roams, notices a cow within 10m, snorts for 1.5s facing her, then charges in a straight line.
 // A trotting cow (7 m/s) outruns the charge; the brush and the spawn are safe ground.
 
+import { SWIM_PACE } from "./world.mjs";
+
 export type Seg = {
   mode: "roam" | "snort" | "charge" | "rest";
   x0: number;
@@ -17,7 +19,7 @@ export type Seg = {
   calmUntil: number; // no new snort before this
 };
 type Spot = { x: number; z: number };
-export type World = { limit: number; barn: { x: number; z: number; w: number; d: number }; brush: Spot; spawn: Spot; home?: Spot; clear?: (from: Spot, to: Spot) => boolean };
+export type World = { limit: number; barn: { x: number; z: number; w: number; d: number }; brush: Spot; spawn: Spot; home?: Spot; dry: (x: number, z: number) => boolean; clear?: (from: Spot, to: Spot, swimming: boolean) => boolean };
 
 export const BISON = {
   notice: 10,
@@ -43,18 +45,19 @@ export const safeGround = (w: Pick<World, "brush" | "spawn">, p: Spot, r: number
 
 // The page interpolates a straight segment, not the sliding path of a cow. End
 // the segment before its first obstacle so interpolation cannot cut a corner.
-export function clearLength(w: Pick<World, "barn" | "brush" | "spawn" | "clear">, from: Spot, dx: number, dz: number, length: number, safeRadius: number) {
+export function clearLength(w: Pick<World, "barn" | "brush" | "spawn" | "clear">, from: Spot, dx: number, dz: number, length: number, safeRadius: number, swimming = false) {
   let prev = from, done = 0;
   while (done < length) {
     const next = Math.min(length, done + .5);
     const p = { x: from.x + dx * next, z: from.z + dz * next };
-    if (inBarn(w, p.x, p.z, 2) || safeGround(w, p, safeRadius) || (w.clear && !w.clear(prev, p))) break;
+    if (inBarn(w, p.x, p.z, 2) || safeGround(w, p, safeRadius) || (w.clear && !w.clear(prev, p, swimming))) break;
     done = next; prev = p;
   }
   return done;
 }
 
 function roam(w: World, from: Spot, t: number, calmUntil: number): Seg {
+  const wet = !w.dry(from.x, from.z);
   const home = w.home ?? { x: 0, z: 0 };
   for (let i = 0; i < 24; i++) {
     const x = home.x + (Math.random() * 2 - 1) * (w.limit - 8);
@@ -62,9 +65,13 @@ function roam(w: World, from: Spot, t: number, calmUntil: number): Seg {
     const d = Math.hypot(x - from.x, z - from.z);
     if (d < 8 || inBarn(w, x, z, 5) || safeGround(w, { x, z }, BISON.keepOut)) continue;
     const dx = (x - from.x) / d, dz = (z - from.z) / d;
-    const len = clearLength(w, from, dx, dz, d, BISON.safe);
+    const len = clearLength(w, from, dx, dz, d, BISON.safe, true);
     if (len < 2) continue;
-    return { mode: "roam", x0: from.x, z0: from.z, dx, dz, speed: BISON.roamSpeed, t0: t, t1: t + (len / BISON.roamSpeed) * 1000, calmUntil };
+    // Each segment has a fixed speed. Plan a new one as she crosses a shore.
+    let distance = .5;
+    while (distance < len && w.dry(from.x + dx * distance, from.z + dz * distance) !== wet) distance += .5;
+    const speed = BISON.roamSpeed * (wet ? SWIM_PACE : 1);
+    return { mode: "roam", x0: from.x, z0: from.z, dx, dz, speed, t0: t, t1: t + (Math.min(distance, len) / speed) * 1000, calmUntil };
   }
   return { mode: "rest", x0: from.x, z0: from.z, dx: 0, dz: 1, speed: 0, t0: t, t1: t + 3000, calmUntil };
 }
@@ -85,16 +92,18 @@ export function stepBison(w: World, s: Seg, now: number, cows: { name: string; x
   for (let i = 0; i < 20; i++) {
     if (s.mode === "roam" && now >= s.calmUntil && now < s.t1) {
       const p = at(s, now);
-      if (!safeGround(w, p, BISON.safe)) {
+      if (!safeGround(w, p, BISON.safe) && w.dry(p.x, p.z)) {
         let best: (typeof cows)[number] | null = null, bd = BISON.notice;
         for (const c of cows) {
           const d = Math.hypot(c.x - p.x, c.z - p.z);
-          if (d < bd && d > 0.5 && !safeGround(w, c, BISON.safe)) [best, bd] = [c, d];
+          if (d < bd && d > 0.5 && !safeGround(w, c, BISON.safe) && w.dry(c.x, c.z)) [best, bd] = [c, d];
         }
         if (best) {
           const dx = (best.x - p.x) / bd, dz = (best.z - p.z) / bd;
           const t1 = now + BISON.snortMs;
-          s = { mode: "snort", x0: p.x, z0: p.z, dx, dz, speed: 0, t0: now, t1, target: best.name, calmUntil: 0, charge: chargeFrom(w, p, dx, dz, t1, best.name) };
+          const charge = chargeFrom(w, p, dx, dz, t1, best.name);
+          if (charge.t1 <= charge.t0) return s;
+          s = { mode: "snort", x0: p.x, z0: p.z, dx, dz, speed: 0, t0: now, t1, target: best.name, calmUntil: 0, charge };
         }
       }
     }

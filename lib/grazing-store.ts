@@ -11,6 +11,7 @@ type Identity = { room: string; name: string };
 type State = {
   awaitingFirstBite?: boolean; pendingDeathDay?: number; lastBiteDay?: number;
   hp: number; rev: number; life: number; deathCause: string | null; run: ReturnType<typeof begin> | null;
+  drownAt?: number;
   checked: number; lastCharge: number; storm: { slot: number; kind: string; next: number; until: number; pulses: number } | null;
 };
 export function initGrazing(db: DatabaseSync) {
@@ -33,7 +34,7 @@ export function grazeOnFood(s: State, foodPoints: number, now: number, taste?: s
 export const utcDay = (now: number) => Math.floor(now / 86_400_000);
 export function snapshot(s: State) {
   const r = s.run;
-  return { health: s.hp, maxHealth: MAX_HP, life: s.life, deathCause: s.deathCause,
+  return { drownAt: s.drownAt, health: s.hp, maxHealth: MAX_HP, life: s.life, deathCause: s.deathCause,
     grazing: r && { level: r.level, xp: r.xp, need: need(r.level), buffs: r.buffs, cargo: r.cargo,
       hitsTaken: r.hitsTaken, tasted: r.tasted?.length ?? 0, ate: r.ate ?? [], recipe: r.recipe ?? [], mixes: r.mixes ?? 0,
       owl: r.owl ?? null, gate: !!r.gate, gates: r.gates ?? 0,
@@ -68,14 +69,21 @@ function closest(charge: Seg, a: Spot, b: Spot, from: number, now: number) {
 }
 type Exposure = { slot: number; kind: string; starts: number; until: number };
 export function settleDamage(db: DatabaseSync, room: string, s: State, a: Spot, b: Spot, now: number,
-  safe: boolean, exposure: Exposure | null, bisonProof = false) {
+  safe: boolean, exposure: Exposure | null, bisonProof = false, swimming = false) {
   let cause: string | undefined;
   function hit(n: number, why: string) {
     const hp = applyHit(s.run ?? s, n);
     if (hp !== s.hp || !s.run) cause = why;
     s.hp = hp;
   }
-  if (!safe && !bisonProof) {
+  // Settle missed pulses before clearing the timer on shore, including on reconnect.
+  while (s.hp > 0 && s.drownAt !== undefined && s.drownAt <= now) {
+    hit(1, 'drowning');
+    s.drownAt += 4000;
+  }
+  if (swimming) s.drownAt ??= now + 20000;
+  else delete s.drownAt;
+  if (!safe && !bisonProof && !swimming && s.hp > 0) {
     const charges = stmt(db, 'select seg from bison_charges where room=? and t0>? and t0 between ? and ? order by t0')
       .all(room, s.lastCharge, Math.max(s.checked, now - 60_000) - 2500, now);
     for (const row of charges) {
@@ -105,6 +113,7 @@ export function settleDamage(db: DatabaseSync, room: string, s: State, a: Spot, 
   s.checked = now;
   if (s.hp > 0) return cause ? { cause } : {};
   const kept = s.run ? stashed(s.run) : 0;
+  delete s.drownAt;
   s.life++; s.deathCause = cause!; s.run = s.storm = null; s.hp = MAX_HP;
   return { cause, home: true, reason: 'death', kept };
 }

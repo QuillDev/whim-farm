@@ -23,6 +23,8 @@ canvas { display: block; }
 #graze-strip { position: fixed; z-index: 1; left: var(--edge); bottom: 20px; display: grid; gap: 8px; font: 800 19px var(--display); font-variant-numeric: tabular-nums; pointer-events: none; }
 #graze-strip[hidden], #graze-strip [hidden] { display: none; }
 #graze-strip > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+#breath { color: #9df4ff; }
+#breath.low { color: #ffce78; }
 #graze-hp { display: flex; gap: 3px; }
 #graze-hp svg { width: 24px; height: 24px; fill: var(--hurt); stroke: var(--ink); stroke-width: 1.8; stroke-linejoin: round; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .5)); }
 #graze-hp svg.gone { fill: rgb(255 255 255 / .28); }

@@ -8,7 +8,7 @@ import { craveFrom, ringDinner, stride } from './grazing-b2.mjs';
 import { bonus, pick, rangeBonus, reroll, TOLL_AWAY, TOLL_BACK, TOLL_BANK, TOLL_MIN } from './grazing.mjs';
 import { afterBite, brushBurrs, eggsNear, initB3, mooBurrs, spreadBlanket, takeEgg } from './grazing-b3-store.ts';
 import { inStorm, pace, stormAt, stormClock } from "./storms.mjs";
-import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, cleanRoom, rng, worldFor } from "./world.mjs";
+import { BARN, BRUSH_SPOT as BRUSH, CHUNK, COW_RADIUS, FENCE, SPAWN, SWIM_PACE, cleanRoom, rng, worldFor } from "./world.mjs";
 import { initChunkChanges, localChanges, harvest, applyStormDamage, repairChange } from "./chunk-changes.ts";
 import { closedCells, scorched } from "../public/chunk-changes.mjs";
 import { CHARGE } from "./charge.mjs";
@@ -358,8 +358,8 @@ function walk(cow: Cow, x: unknown, z: unknown, now: number, weather: Weather) {
   const start = { x: cow.x, z: cow.z }, dist = Math.hypot(x - start.x, z - start.z);
   const w = worldFor(cow.room), { e } = weather;
   const changes = localChanges(db(), cow.room, cow.x, cow.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
-  if (!w.free(cow.x, cow.z, COW_RADIUS, avoid, extras)) {
-    const p = w.travel(cow.x, cow.z, cow.x, cow.z, COW_RADIUS, 0, avoid, extras);
+  if (!w.swimmer.free(cow.x, cow.z, COW_RADIUS, avoid, extras)) {
+    const p = w.swimmer.travel(cow.x, cow.z, cow.x, cow.z, COW_RADIUS, 0, avoid, extras);
     cow.x = p.x; cow.z = p.z; cow.at = now;
     return { clamped: true, changes: undefined as Changes | undefined };
   }
@@ -370,16 +370,17 @@ function walk(cow: Cow, x: unknown, z: unknown, now: number, weather: Weather) {
     const dx = tx - cow.x, dz = tz - cow.z, length = Math.hypot(dx, dz);
     let remaining = length;
     while (left > 1e-8 && remaining > 1e-8) {
-      const p = active ? pace(w, e, cow.x, cow.z) : 1;
-      const step = Math.min(remaining, left * p, active ? 1 : Infinity);
-      const walked = w.travel(cow.x, cow.z, cow.x + dx / length * step, cow.z + dz / length * step, COW_RADIUS, 0, avoid, extras);
+      // Sample along the sweep: a report may cross water even with both ends dry.
+      const p = (active ? pace(w, e, cow.x, cow.z) : 1) * (w.dryAt(cow.x, cow.z) ? 1 : SWIM_PACE);
+      const step = Math.min(remaining, left * p, 1);
+      const walked = w.swimmer.travel(cow.x, cow.z, cow.x + dx / length * step, cow.z + dz / length * step, COW_RADIUS, 0, avoid, extras);
       cow.x = walked.x; cow.z = walked.z; spent += walked.distance / p;
       remaining -= step; left -= step / p;
     }
   };
   const arrived = () => Math.hypot(x - cow.x, z - cow.z) <= 1e-8;
   trot(x, z);
-  if (!arrived() && dist <= Math.min(reach, DETOUR_HOP) && w.free(x, z, COW_RADIUS, avoid, extras)) {
+  if (!arrived() && dist <= Math.min(reach, DETOUR_HOP) && w.swimmer.free(x, z, COW_RADIUS, avoid, extras)) {
     const blocked = { x: cow.x, z: cow.z, spent };
     // The page walks a frame at a time and slides at every one, so walk her the same way first.
     cow.x = start.x; cow.z = start.z; left = reach; spent = 0;
@@ -388,9 +389,9 @@ function walk(cow: Cow, x: unknown, z: unknown, now: number, weather: Weather) {
       trot(px + (x - px) / d * hop, pz + (z - pz) / d * hop);
       stuck = Math.hypot(cow.x - px, cow.z - pz) < 1e-6;
     }
-    const path = arrived() ? null : w.routeAvoiding(start.x, start.z, x, z, avoid, extras);
+    const path = arrived() ? null : w.swimmer.routeAvoiding(start.x, start.z, x, z, avoid, extras);
     if (path) {
-      const open = (a: Spot, b: Spot) => { const p = w.travel(a.x, a.z, b.x, b.z, COW_RADIUS, 0, avoid, extras); return Math.hypot(p.x - b.x, p.z - b.z) <= 1e-8; };
+      const open = (a: Spot, b: Spot) => { const p = w.swimmer.travel(a.x, a.z, b.x, b.z, COW_RADIUS, 0, avoid, extras); return Math.hypot(p.x - b.x, p.z - b.z) <= 1e-8; };
       cow.x = start.x; cow.z = start.z; left = reach; spent = 0;
       // The route follows cell centres; cut every corner a cow could cut.
       for (let i = 0; i < path.length - 1 && left > 1e-8;) {
@@ -401,6 +402,7 @@ function walk(cow: Cow, x: unknown, z: unknown, now: number, weather: Weather) {
     }
     if (!arrived()) { cow.x = blocked.x; cow.z = blocked.z; spent = blocked.spent; }
   }
+  if (arrived()) { cow.x = x; cow.z = z; }
   cow.at = from + Math.min(reach, spent) * 1000 / MAX_SPEED;
   return { clamped: !arrived(), changes: cow.x === start.x && cow.z === start.z ? changes : undefined };
 }
@@ -430,7 +432,8 @@ function checkCow(cow: Cow, seq: unknown, x: unknown, z: unknown, life: unknown,
   const online = cowsOnline(cow.room, now);
   // BISON1 leaves bison players alone: she neither picks them nor hurts them.
   const bison = bisonOf(cow.room, now, online.filter(c => c.animal !== "bison"));
-  const damage = settleDamage(d, cow.room, s, before, cow, now, safe, exposure, cow.animal === "bison");
+  const swimming = !worldFor(cow.room).dryAt(cow.x, cow.z);
+  const damage = settleDamage(d, cow.room, s, before, cow, now, safe, exposure, cow.animal === "bison", swimming);
   if (cow.room === 'pasture') {
     if (opening) {
       s.awaitingFirstBite = true;
@@ -734,6 +737,7 @@ function aimCharge(cow: Cow, x: unknown, z: unknown) {
   if (length < CHARGE.min || length > CHARGE.max || length > MAX_SPEED * since / 1000 + 1) throw new Refusal(409, "not a lunge");
   // Straight only: a lunge never takes the detour a saved-up walk may, so it can't round a fence or a wall.
   const w = worldFor(cow.room), changes = localChanges(db(), cow.room, cow.x, cow.z, Date.now());
+  if (!w.free(cow.x, cow.z, COW_RADIUS)) throw new Refusal(409, "charge blocked");
   const straight = w.travel(cow.x, cow.z, x, z, COW_RADIUS, 0, closedCells(changes), activeBales(w, changes));
   if (Math.hypot(straight.x - x, straight.z - z) > 1e-6) throw new Refusal(409, "charge blocked");
 }
@@ -800,8 +804,9 @@ function bisonWorld(room: string, now: number) {
   const changes = localChanges(db(), room, home.x, home.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
   return { limit: FENCE - COW_RADIUS, barn: BARN, brush: BRUSH, spawn: SPAWN, home,
     obstacles: [...avoid, ...extras.map(b => b.id)].sort().join("|"),
-    clear(from: Spot, to: Spot) {
-      const p = w.travel(from.x, from.z, to.x, to.z, 1.5, 0, avoid, extras);
+    dry: w.dryAt,
+    clear(from: Spot, to: Spot, swimming = false) {
+      const p = (swimming ? w.swimmer : w).travel(from.x, from.z, to.x, to.z, 1.5, 0, avoid, extras);
       return Math.hypot(p.x - to.x, p.z - to.z) < 1e-8;
     },
   };
@@ -814,7 +819,7 @@ function clearSegment(world: ReturnType<typeof bisonWorld>, s: Seg): boolean {
   let last = from;
   for (let i = 1; i <= steps; i++) {
     const p = { x: from.x + (end.x-from.x)*i/steps, z: from.z + (end.z-from.z)*i/steps };
-    if (!world.clear(last,p)) return false;
+    if (!world.clear(last, p, s.mode !== "charge")) return false;
     last = p;
   }
   return !s.charge || clearSegment(world, s.charge);
@@ -860,7 +865,7 @@ function calvesOf(room: string, now: number, online?: { name: string; x: number;
     .all(room, CALVES_SHOWN) as { n: number; dam: string; x: number; z: number; born: number }[];
   const list = rows.length ? (online ?? cowsOnline(room, now)) : [];
   return rows.map((c) => {
-    const mom = list.find((o) => o.name === c.dam);
+    const mom = list.find((o) => o.name === c.dam && worldFor(room).dryAt(o.x, o.z));
     return { name: "CALF" + c.n, dam: c.dam, x: c.x, z: c.z, born: c.born, mom: mom ? { x: mom.x, z: mom.z } : null };
   });
 }

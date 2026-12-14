@@ -9,7 +9,7 @@ import { grazingUI } from '../grazing-ui.mjs';
 import { pace, stormAt } from '../storms.mjs';
 import { trailWalk } from '../trail-guide.mjs';
 import { weatherScene } from '../weather.mjs';
-import { BARN, COW_RADIUS, FENCE, SPAWN, worldFor } from '../world.mjs';
+import { BARN, COW_RADIUS, FENCE, SPAWN, SWIM_PACE, worldFor } from '../world.mjs';
 import { createPortrait } from './portrait.mjs';
 import { dressPasture } from './scenery.mjs';
 import { BISON_R, createAnimalSystem } from './animals.mjs';
@@ -126,9 +126,9 @@ async function boot() {
   };
 
   const travel = (x, z, nx, nz, r = COW_RADIUS) =>
-    world.travel(x, z, nx, nz, r, 0, closed, activeBales);
-  function walkTo(pos, x, z, r) {
-    const p = travel(pos.x, pos.z, x, z, r);
+    world.swimmer.travel(x, z, nx, nz, r, 0, closed, activeBales);
+  function walkTo(pos, x, z, r, movement = world.swimmer) {
+    const p = movement.travel(pos.x, pos.z, x, z, r, 0, closed, activeBales);
     pos.x = p.x;
     pos.z = p.z;
   }
@@ -579,7 +579,6 @@ async function boot() {
   const net = createMultiplayer({
     roomName,
     scene,
-    world,
     player,
     netStatusEl,
     makeCow,
@@ -587,6 +586,7 @@ async function boot() {
     getMyName: () => myName,
     isPlaying: () => playing,
     getRange: () => renderPipeline.range,
+    animalY,
     isLunging: () => !!charge?.ready,
     travel,
     walkTo,
@@ -647,14 +647,22 @@ async function boot() {
   let charge = null;
   let nextCharge = 0;
   let chargeAim = null;
+  function dryLunge(yaw) {
+    const { x, z } = player.pos;
+    if (!world.free(x, z)) return false;
+    const tx = x - Math.sin(yaw) * CHARGE.length, tz = z - Math.cos(yaw) * CHARGE.length;
+    const end = world.travel(x, z, tx, tz, COW_RADIUS, 0, closed, activeBales);
+    return Math.hypot(end.x - tx, end.z - tz) < 1e-6;
+  }
   async function startCharge() {
     if (!playing || performance.now() < knock.stunUntil || !farm.hasSession || player.eating || grazing.blocked || charge) return;
     const now = performance.now();
     if (now < nextCharge) return toast(`charge in ${Math.ceil((nextCharge - now) / 1000)}s`);
+    if (!dryLunge(player.yaw)) return toast('charge needs a clear path on land');
     const run = charge = { yaw: player.yaw, left: 0, ready: false };
     try {
       const start = await farm.report('move', {});
-      if (charge !== run || !start || start.home) return;
+      if (charge !== run || !start || start.home || !dryLunge(run.yaw)) return;
       playSnort(0.35);
       run.ready = true;
       run.left = CHARGE.length;
@@ -736,7 +744,7 @@ async function boot() {
   const onSafeGround = (x, z) => SAFE_SPOTS.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 7);
   // Ground a lunge can't reach into: the barn and its door, the brush, spawn and the sea cow memorial.
   const chargeSafe = (x, z) =>
-    onSafeGround(x, z) || inBarn(x, z, 2) || Math.hypot(x - BARN.x, z - BARN.z - BARN.d / 2) <= 4 ||
+    !world.dryAt(x, z) || onSafeGround(x, z) || inBarn(x, z, 2) || Math.hypot(x - BARN.x, z - BARN.z - BARN.d / 2) <= 4 ||
     Math.hypot(x - world.seaCow.x, z - world.seaCow.z) <= world.seaCow.r + 10;
   const randomPastureSpot = (margin = 6) =>
     new THREE.Vector3(
@@ -763,6 +771,7 @@ async function boot() {
   let lastMap = -Infinity;
   let lastHerdUp = -1e9;
   let lastReport = 0;
+  let wasSwimming = false;
   let lastStormCheck = -Infinity;
   let lastStormAnchor = null;
   let lastBioX = Infinity;
@@ -772,6 +781,11 @@ async function boot() {
   let lastGroundX = Infinity;
   let lastGroundZ = Infinity;
   let lastGroundY = 0;
+  let immersion = 0;
+  const swimY = t => -1.06 + (reduceMotion.matches ? 0 : .045 * Math.sin(t * 3.8));
+  function animalY(x, z, t) {
+    return world.dryAt(x, z) ? world.groundY(x, z) : swimY(t);
+  }
   let lastPromptCheck = -Infinity;
   let lastPromptX = Infinity;
   let lastPromptZ = Infinity;
@@ -835,15 +849,16 @@ async function boot() {
     const mag = Math.min(1, Math.hypot(mx, mz));
     fwd.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
     right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+    const swimming = !world.dryAt(frameX, frameZ);
     const slide = perks.b2.glide({
       player, world, dt, trotting: input.isTrotting, pace: pace(world, storm, frameX, frameZ),
-      free: playing && !player.eating && !stunned && !grazing.blocked,
+      free: playing && !swimming && !player.eating && !stunned && !grazing.blocked,
       wantX: fwd.x * mz + right.x * mx, wantZ: fwd.z * mz + right.z * mx,
     });
     if (charge) {
       if (charge.ready) {
         const stride = Math.min(charge.left, 7 * Math.min(rawDt, 0.15));
-        walkTo(player.pos, frameX - Math.sin(charge.yaw) * stride, frameZ - Math.cos(charge.yaw) * stride, COW_RADIUS);
+        walkTo(player.pos, frameX - Math.sin(charge.yaw) * stride, frameZ - Math.cos(charge.yaw) * stride, COW_RADIUS, world);
         charge.left -= stride;
         if (charge.left <= 0 || Math.hypot(player.pos.x - frameX, player.pos.z - frameZ) < stride * 0.8) {
           charge.left = 0;
@@ -853,7 +868,7 @@ async function boot() {
       walkTo(player.pos, frameX + slide.x, frameZ + slide.z, COW_RADIUS);
       if (Math.hypot(player.pos.x - frameX - slide.x, player.pos.z - frameZ - slide.z) > 1e-6) perks.b2.blocked();
     } else if (mag > 0.05) {
-      const speed = (perks.b2.burst(now) ?? (input.isTrotting ? 7 : 3.6)) * mag * pace(world, storm, frameX, frameZ);
+      const speed = (perks.b2.burst(now) ?? (input.isTrotting ? 7 : 3.6)) * mag * pace(world, storm, frameX, frameZ) * (swimming ? SWIM_PACE : 1);
       fwd.set(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
       right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
       stepVec
@@ -1087,7 +1102,7 @@ async function boot() {
         const ox = m.position.x;
         const oz = m.position.z;
         const k = Math.min(1, dt * 4);
-        walkTo(m.position, ox + (target.x - ox) * k, oz + (target.z - oz) * k, CALF_RADIUS);
+        walkTo(m.position, ox + (target.x - ox) * k, oz + (target.z - oz) * k, CALF_RADIUS, world);
         const dx = m.position.x - ox;
         const dz = m.position.z - oz;
         const d = Math.hypot(dx, dz);
@@ -1116,7 +1131,7 @@ async function boot() {
         bison.z = p.z;
       } else {
         const k = Math.min(1, dt * 8);
-        const slide = world.travel(
+        const slide = world.swimmer.travel(
           bison.x,
           bison.z,
           bison.x + (p.x - bison.x) * k,
@@ -1138,7 +1153,7 @@ async function boot() {
       bm.rotation.y += diff * Math.min(1, dt * (bs.mode === 'snort' ? 8 : 3));
 
       const charging = bs.mode === 'charge';
-      bm.position.y = world.groundY(p.x, p.z);
+      bm.position.y = animalY(p.x, p.z, t);
 
       lane.visible = bs.mode === 'snort' && !!bs.charge;
       if (lane.visible) updateChargeLane(bs.charge, t);
@@ -1158,7 +1173,7 @@ async function boot() {
           }
         }
       } else {
-        tickBison(bm, charging ? 0.95 : 1.15, 0, charging ? 0.26 : 0);
+        tickBison(bm, charging ? 0.95 : bm.position.y < 0 ? 1.55 : 1.15, 0, charging ? 0.26 : 0);
         u.sprite.material.map = u.nameTex;
       }
 
@@ -1169,7 +1184,7 @@ async function boot() {
         sn < bs.t1 &&
         bison.hitCharge !== bs.t0 &&
         !stunned &&
-        !onSafeGround(player.pos.x, player.pos.z)
+        world.dryAt(player.pos.x, player.pos.z) && !onSafeGround(player.pos.x, player.pos.z)
       ) {
         const dx = player.pos.x - p.x;
         const dz = player.pos.z - p.z;
@@ -1248,8 +1263,11 @@ async function boot() {
     }
     player.pos.set(allowed.x, 0, allowed.z);
 
+    const inWater = !world.dryAt(allowed.x, allowed.z);
+    if (inWater) charge = null;
+    grazing.breath(serverNow(), inWater);
     chargeAim = null;
-    if (playing && player.animal === 'bison' && !charge && now >= nextCharge && now >= knock.stunUntil && !player.eating) {
+    if (playing && player.animal === 'bison' && !charge && now >= nextCharge && now >= knock.stunUntil && !player.eating && dryLunge(player.yaw)) {
       const others = [...net.peers.values(), ...net.players.values()];
       chargeAim = { x: player.pos.x, z: player.pos.z, yaw: player.yaw };
       chargeAim.targets = chargeTargets(chargeAim.x, chargeAim.z, chargeAim.yaw, others, chargeSafe);
@@ -1309,9 +1327,11 @@ async function boot() {
       lastGroundY = world.groundY(allowed.x, allowed.z);
       grazing.position(allowed.x, allowed.z);
     }
+    immersion += ((inWater ? 1 : 0) - immersion) * (1 - Math.exp(-dt * 12));
+    const surface = lastGroundY + immersion * swimY(t);
     camera.position.set(
       allowed.x,
-      lastGroundY + EYE_HEIGHT - dip * 0.6 + bob * 0.032,
+      surface + EYE_HEIGHT + immersion * .22 - dip * .6 + bob * .032,
       allowed.z,
     );
 
@@ -1319,12 +1339,12 @@ async function boot() {
     snout.visible = playing && !player.thirdPerson;
     if (avatar) avatar.visible = playing && player.thirdPerson;
     if (avatar?.visible) {
-      avatar.position.set(allowed.x, lastGroundY, allowed.z);
+      avatar.position.set(allowed.x, surface, allowed.z);
       avatar.rotation.y = (charge?.yaw ?? player.yaw) + Math.PI;
       if (player.animal === 'bison') {
-        tickBison(avatar, charge ? 0.95 : 1.15, 0, dip + (charge ? 0.3 : 0));
+        tickBison(avatar, inWater ? 1.55 : charge ? 0.95 : 1.15, 0, inWater ? 0 : dip + (charge ? 0.3 : 0));
       } else {
-        avatar.userData.head.position.y = 1.55 - dip * 1.6;
+        avatar.userData.head.position.y = inWater ? 1.72 : 1.55 - dip * 1.6;
         avatar.userData.tail.rotation.z = Math.sin(t * 2.1) * 0.35;
         tickCow(avatar);
       }
@@ -1332,7 +1352,7 @@ async function boot() {
       chase(camera, avatar, player.yaw, player.pitch, dt);
     }
 
-    syncContacts(preview?.position ?? player.pos, calves, net.peers, preview ?? avatar, bales, perks.goose);
+    syncContacts(preview?.position ?? player.pos, calves, net.peers, preview ?? avatar, bales, perks.goose, net.players, t);
 
     // Minimap & trail updates (5 Hz)
     if (now - lastMap >= 200) {
@@ -1365,7 +1385,8 @@ async function boot() {
     }
 
     const bisonNear = bison.seg && Math.hypot(bison.x - player.pos.x, bison.z - player.pos.z) < 25;
-    if (playing && !charge && farm.hasSession && now - lastReport > (bisonNear ? 500 : 1000)) {
+    if (playing && !charge && farm.hasSession && (inWater !== wasSwimming || now - lastReport > (bisonNear ? 500 : 1000))) {
+      wasSwimming = inWater;
       lastReport = now;
       farm.report('move').catch(e => {
         if (e.status === 404) {

@@ -419,7 +419,18 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
   scene.add(contacts);
   const contactMatrix = new THREE.Matrix4();
 
-  function syncContacts(playerPos, calves, peers, avatar, bales, goose) {
+  // Leave expanding ripples at the last few paddle strokes, not attached to the animal.
+  const ring = new THREE.RingGeometry(.955, 1, 40);
+  ring.rotateX(-Math.PI / 2);
+  const wake = new THREE.InstancedMesh(ring, new THREE.MeshBasicMaterial({
+    color: '#d3ffff', transparent: true, opacity: .72, depthWrite: false, toneMapped: false,
+  }), 96);
+  wake.visible = false;
+  wake.renderOrder = 1;
+  scene.add(wake);
+  const strokes = new WeakMap();
+  const ripples = [];
+  function syncContacts(playerPos, calves, peers, avatar, bales, goose, players, t) {
     contacts.count = 0;
     function add(cow, scale, round = false) {
       const { x, z } = cow.position;
@@ -428,6 +439,15 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
       const cos = Math.cos(cow.rotation.y), sin = Math.sin(cow.rotation.y);
       const w = 0.99 * scale, d = (round ? 1.02 : 1.68) * scale;
       const flat = Math.max(Math.abs(x), Math.abs(z)) < FENCE - 2;
+      if (!flat && !world.dryAt(x, z)) {
+        const last = strokes.get(cow);
+        if (!last || Math.hypot(x - last.x, z - last.z) > .95 || t - last.t > 1.1) {
+          const stroke = { x, z, t, scale };
+          strokes.set(cow, stroke);
+          ripples.push(stroke);
+        }
+        return;
+      }
       const y = flat ? 0 : world.groundY(x, z);
       const riseX = flat ? 0 : (world.groundY(x + w * cos, z - w * sin) - world.groundY(x - w * cos, z + w * sin)) / 2;
       const riseZ = flat ? 0 : (world.groundY(x + d * sin, z + d * cos) - world.groundY(x - d * sin, z - d * cos)) / 2;
@@ -442,10 +462,23 @@ export function createAnimalSystem(art, world, pastureGroup, scene) {
     if (pastureGroup.visible) for (const cow of herd) add(cow, 1);
     for (const cow of calves.values()) add(cow, cow.scale.x);
     for (const peer of peers.values()) add(peer.cow, peer.animal === 'bison' ? 1.25 : 1);
+    for (const p of players.values()) if (p.cow.position.y < 0) add(p.cow, p.animal === 'bison' ? 1.25 : 1);
     add(bison.model, 1.25);
     add(goose, 0.4);
     if (avatar) add(avatar, avatar.userData.gait ? 1.25 : 1);
     if (pastureGroup.visible) for (const bale of bales) add(bale, bale.scale.x, true);
+    while (ripples.length && (t - ripples[0].t > 1.4 || ripples.length > wake.instanceMatrix.count)) ripples.shift();
+    wake.count = 0;
+    for (const r of ripples) {
+      const size = (.8 + (t - r.t) * .78) * r.scale;
+      contactMatrix.makeScale(size, 1, size).setPosition(r.x, -.025, r.z);
+      wake.setMatrixAt(wake.count++, contactMatrix);
+    }
+    wake.visible = wake.count > 0;
+    if (wake.visible) {
+      wake.instanceMatrix.needsUpdate = true;
+      wake.computeBoundingSphere();
+    }
     contacts.visible = contacts.count > 0;
     if (contacts.visible) {
       contacts.instanceMatrix.clearUpdateRanges();

@@ -15,6 +15,12 @@ export function grazingUI(send, notify) {
     '<div><span id="graze-xp" hidden><span></span><span class="bar"><b></b></span><i></i></span><span id="graze-buffs"></span></div>';
   const [health, cargo, xp, buffs] = strip.querySelectorAll('[id]');
 
+  const air = document.createElement('span');
+  air.id = 'breath';
+  air.hidden = true;
+  strip.prepend(air);
+  let drownAt;
+
   function renderHearts(value, max) {
     health.setAttribute('aria-label', `health ${value} of ${max}`);
     health.innerHTML = Array.from(
@@ -118,7 +124,18 @@ export function grazingUI(send, notify) {
     bankKey() {
       bank.click();
     },
+    breath(now, swimming) {
+      air.hidden = !swimming || !drownAt;
+      if (air.hidden) return;
+      const seconds = Math.max(0, Math.ceil((drownAt - now) / 1000));
+      const text = `${seconds <= 5 ? 'reach shore!' : 'breath'} · ${seconds}s`;
+      if (air.textContent !== text) {
+        air.textContent = text;
+        air.classList.toggle('low', seconds <= 5);
+      }
+    },
     update(d, died = false) {
+      drownAt = d.drownAt;
       strip.hidden = !Number.isFinite(d.health);
       if (!strip.hidden) renderHearts(d.health, d.maxHealth);
       if (!died && healthBefore !== null && d.health < healthBefore) {
@@ -194,7 +211,8 @@ export function grazingUI(send, notify) {
       }
 
       if (died) {
-        death.textContent = `rounded up by ${d.deathCause || d.cause || 'the farm'} · back at the barn`;
+        const cause = d.deathCause || d.cause || 'the farm';
+        death.textContent = `${cause === 'drowning' ? 'you drowned' : `rounded up by ${cause}`} · back at the barn`;
         if (d.kept) notify(`cud stash kept +${d.kept} points`);
         death.hidden = false;
         clearTimeout(deathTimer);

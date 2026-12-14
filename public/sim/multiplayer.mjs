@@ -20,7 +20,6 @@ const BLOCKED_MSG =
 export function createMultiplayer({
   roomName,
   scene,
-  world,
   player,
   netStatusEl,
   makeCow,
@@ -28,6 +27,7 @@ export function createMultiplayer({
   getMyName,
   isPlaying,
   getRange,
+  animalY,
   isLunging,
   travel,
   walkTo,
@@ -407,7 +407,8 @@ export function createMultiplayer({
       const dzStep = p.z - c.position.z;
       const blend = Math.min(k, (12 * dt) / Math.max(0.001, Math.hypot(dxStep, dzStep)));
       walkTo(c.position, c.position.x + dxStep * blend, c.position.z + dzStep * blend, COW_RADIUS);
-      c.position.y = world.groundY(c.position.x, c.position.z);
+      c.position.y = animalY(c.position.x, c.position.z, t);
+      const swimming = c.position.y < 0;
 
       // Player yaw faces -Z at 0; the cow model faces +Z.
       const want = p.yaw + Math.PI;
@@ -416,9 +417,9 @@ export function createMultiplayer({
       c.rotation.y += diff * k;
 
       if (bison) {
-        tickBison(c, p.eating ? 0.95 : 1.15, 0, p.eating ? 0.25 : 0);
+        tickBison(c, swimming ? 1.55 : p.eating ? 0.95 : 1.15, 0, !swimming && p.eating ? 0.25 : 0);
       } else {
-        u.head.position.y = p.eating ? 1.3 + Math.sin(t * 18) * 0.04 : 1.55;
+        u.head.position.y = swimming ? 1.72 : p.eating ? 1.3 + Math.sin(t * 18) * 0.04 : 1.55;
         u.tail.rotation.z = Math.sin(t * 2 + u.phase) * 0.3;
       }
 
