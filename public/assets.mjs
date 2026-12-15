@@ -12,11 +12,12 @@ function loadGlb(loader, path) {
 export async function loadArtAssets() {
   const gl = new GLTFLoader();
   const [
-    bison, barn, hayBale, hayStack, landmarks, forage, brush,
+    bison, barn, mission, hayBale, hayStack, landmarks, forage, brush,
     cuteCow, cuteCowFar, cuteSnout,
   ] = await Promise.all([
     loadGlb(gl, './models/bison.glb?v=2'),
     loadGlb(gl, './models/barn.glb'),
+    loadGlb(gl, './models/mission.glb'),
     loadGlb(gl, './models/hay-bale.glb'),
     loadGlb(gl, './models/hay-stack.glb'),
     loadGlb(gl, './models/landmarks.glb'),
@@ -28,7 +29,7 @@ export async function loadArtAssets() {
   ]);
   return {
     models: {
-      bison, barn, hayBale, hayStack, landmarks, forage, brush,
+      bison, barn, mission, hayBale, hayStack, landmarks, forage, brush,
       cuteCow, cuteCowFar, cuteSnout,
     },
   };
