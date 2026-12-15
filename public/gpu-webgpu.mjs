@@ -4,9 +4,9 @@ import { fieldPaint } from './field-paint.mjs';
 import { breeze, light, sunlight, solarStrength } from './daylight.mjs';
 
 const {
-  Fn, If, attribute, frameGroup, cameraProjectionMatrix, cameraViewMatrix, context,
+  Fn, If, attribute, frameGroup, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, context,
   mat3, mix, modelViewMatrix, modelWorldMatrix, normalGeometry, normalLocal,
-  positionGeometry, positionView, reference, renderOutput, smoothstep, texture,
+  positionGeometry, positionView, positionWorld, reference, renderOutput, smoothstep, texture,
   uniform, uv, varying, vec2, vec3, vec4,
   float, fwidth, int, ivec2, select, textureLoad, textureSize, uniformArray,
 } = THREE.TSL;
@@ -90,15 +90,9 @@ export function skyGradient(bottomColor, seed) {
       let encoded = 0.662002687 * s + 0.684122060 * t - 0.323583601 * sqrt(t) - 0.022541147 * c;
       return select(encoded, c * 12.92, c <= vec3<f32>(0.0031308));
     }`);
-  function createSkyMaterial(compact) {
-    const sky = material({ side: THREE.BackSide, depthWrite: false, depthFunc: THREE.LessEqualDepth });
-    // Rotation-only projection, with Z=W at the far depth in WebGPU clip space.
-    const clip = cameraProjectionMatrix.mul(vec4(mat3(cameraViewMatrix).mul(positionGeometry), 1));
-    sky.vertexNode = vec4(clip.xy, clip.w, clip.w);
-    const dir = varying(positionGeometry).normalize();
-    const y = dir.y, h = y.saturate(), longitude = uv().x.add(0.75);
+  function sampleSky(dir, longitude, lighting, compact) {
+    const y = dir.y, h = y.saturate();
     const facing = dir.dot(body), day = strength.x;
-    const lighting = skyLight(compact ? dir : positionGeometry.normalize());
     const interpolate = node => compact ? node : varying(node);
     const glow = interpolate(lighting.glow), cloud = interpolate(lighting.cloud);
     const marksLight = interpolate(lighting.marks);
@@ -115,10 +109,36 @@ export function skyGradient(bottomColor, seed) {
     const inStrip = THREE.TSL.step(HORIZON_HEIGHT, y).oneMinus();
     const painted = mix(skyColor, slopes, ridge.a.mul(inStrip)).add(shafts.mul(inStrip));
     const cap = smoothstep(0.008, 0.055, y).oneMinus().max(storm);
-    sky.fragmentNode = vec4(encode(mix(painted, haze, cap)), 1);
+    return mix(painted, haze, cap);
+  }
+  function createSkyMaterial(compact) {
+    const sky = material({ side: THREE.BackSide, depthWrite: false, depthFunc: THREE.LessEqualDepth });
+    // Rotation-only projection, with Z=W at the far depth in WebGPU clip space.
+    const clip = cameraProjectionMatrix.mul(vec4(mat3(cameraViewMatrix).mul(positionGeometry), 1));
+    sky.vertexNode = vec4(clip.xy, clip.w, clip.w);
+    const dir = varying(positionGeometry).normalize();
+    const longitude = uv().x.add(0.75);
+    const lighting = skyLight(compact ? dir : positionGeometry.normalize());
+    sky.fragmentNode = vec4(encode(sampleSky(dir, longitude, lighting, compact)), 1);
     return sky;
   }
-  return { material: createSkyMaterial(false), compactMaterial: createSkyMaterial(true),
+  function glassMaterial() {
+    const glass = material();
+    const ray = positionWorld.sub(cameraPosition).normalize();
+    const n = varying(mat3(modelWorldMatrix).mul(normalGeometry)).normalize();
+    const dir = ray.reflect(n);
+    const longitude = THREE.TSL.atan(dir.x, dir.z).div(2 * Math.PI);
+    const reflection = sampleSky(dir, longitude, skyLight(dir), true);
+    const grazing = ray.negate().dot(n).saturate().oneMinus();
+    const shine = grazing.mul(grazing).mul(0.48).add(0.39).mul(n.y.abs().oneMinus());
+    const color = attribute('color', 'vec3');
+    const pane = varying(color.b.mul(1.35).clamp(0.2, 1));
+    const tint = varying(color.mul(vec3(1.35, 1.38, 2.10)).mul(lambert(normalGeometry)));
+    const silver = reflection.mul(vec3(0.44, 0.67, 0.94)).mul(pane);
+    glass.fragmentNode = fogged(mix(tint, silver, shine), smoothstep(near, far, positionView.length()));
+    return glass;
+  }
+  return { glassMaterial, material: createSkyMaterial(false), compactMaterial: createSkyMaterial(true),
     top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 

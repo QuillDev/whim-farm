@@ -78,6 +78,35 @@ export function skyGradient(bottomColor, seed) {
   ridges.minFilter = THREE.LinearMipmapNearestFilter;
   const haze = { value: new THREE.Color() };
   const storm = { value: 0 };
+  const skyColor = `
+    uniform vec3 uFar, uMiddle, uNear;
+    uniform sampler2D uMarks;
+    uniform vec2 uBreeze;
+    uniform sampler2D uRidges;
+    uniform vec3 uHaze;
+    uniform float uStorm;
+    vec3 skyColor(vec3 dir, float longitude, vec3 glow, vec3 cloud, vec2 marksLight) {
+      float h = clamp(dir.y, 0.0, 1.0);
+      float facing = dot(dir, uSun);
+      float sun = uStrength.x;
+      vec3 marks = texture2D(uMarks, vec2(longitude, h)).rgb;
+      float bank = texture2D(uMarks, vec2(longitude - uBreeze.y, h)).g;
+      vec3 color = mix(glow + vec3(0.83, 0.86, 1.0) * marks.r * marksLight.x, cloud, bank);
+      float disc = smoothstep(0.99967, 0.99976, facing) * sun;
+      float moon = smoothstep(0.99980, 0.99987, -facing) * (1.0 - sun);
+      color += vec3(1.0, 0.69, 0.26) * sun * smoothstep(0.988, 1.0, facing) * 0.38;
+      color = mix(color, vec3(1.0, 0.93, 0.70), disc);
+      color = mix(color, vec3(0.76, 0.85, 1.0), moon);
+      vec4 ridge = texture2D(uRidges, vec2(longitude, clamp(dir.y / ${HORIZON_HEIGHT}, 0.0, 1.0)));
+      if (dir.y < ${HORIZON_HEIGHT}) {
+        vec3 slopes = uFar * ridge.r + uMiddle * ridge.g + uNear * ridge.b;
+        color = mix(color, slopes, ridge.a);
+        color += vec3(0.65, 0.35, 0.12) * marks.b * marksLight.y * (1.0 - ridge.b);
+      }
+      float cap = max(1.0 - smoothstep(0.008, 0.055, dir.y), uStorm);
+      return mix(color, uHaze, cap);
+    }
+  `;
   const options = {
     side: THREE.BackSide,
     fog: false,
@@ -106,46 +135,69 @@ export function skyGradient(bottomColor, seed) {
       varying vec2 vMarksLight;
       ${SKY_LIGHT_GLSL}
       ${FAST_SRGB_GLSL}
-      uniform vec3 uFar, uMiddle, uNear;
-      uniform sampler2D uMarks;
-      uniform vec2 uBreeze;
-      uniform sampler2D uRidges;
-      uniform vec3 uHaze;
-      uniform float uStorm;
+      ${skyColor}
       varying vec3 vLocalPos;
       varying float vLongitude;
       void main() {
         vec3 dir = normalize(vLocalPos);
-        float h = clamp(dir.y, 0.0, 1.0);
-        float facing = dot(dir, uSun);
-        float sun = uStrength.x;
-        vec3 marks = texture2D(uMarks, vec2(vLongitude, h)).rgb;
-        float bank = texture2D(uMarks, vec2(vLongitude - uBreeze.y, h)).g;
         vec3 glow = vGlow, cloud = vCloud;
         vec2 marksLight = vMarksLight;
         #ifdef SKY_PER_PIXEL
           skyLight(dir, glow, cloud, marksLight);
         #endif
-        vec3 color = mix(glow + vec3(0.83, 0.86, 1.0) * marks.r * marksLight.x, cloud, bank);
-        float disc = smoothstep(0.99967, 0.99976, facing) * sun;
-        float moon = smoothstep(0.99980, 0.99987, -facing) * (1.0 - sun);
-        color += vec3(1.0, 0.69, 0.26) * sun * smoothstep(0.988, 1.0, facing) * 0.38;
-        color = mix(color, vec3(1.0, 0.93, 0.70), disc);
-        color = mix(color, vec3(0.76, 0.85, 1.0), moon);
-        vec4 ridge = texture2D(uRidges, vec2(vLongitude, clamp(dir.y / ${HORIZON_HEIGHT}, 0.0, 1.0)));
-        if (dir.y < ${HORIZON_HEIGHT}) {
-          vec3 slopes = uFar * ridge.r + uMiddle * ridge.g + uNear * ridge.b;
-          color = mix(color, slopes, ridge.a);
-          color += vec3(0.65, 0.35, 0.12) * marks.b * marksLight.y * (1.0 - ridge.b);
-        }
-        float cap = max(1.0 - smoothstep(0.008, 0.055, dir.y), uStorm);
-        gl_FragColor = vec4(fastLinearToSRGB(mix(color, uHaze, cap)), 1.0);
+        gl_FragColor = vec4(fastLinearToSRGB(skyColor(dir, vLongitude, glow, cloud, marksLight)), 1.0);
       }
     `,
   };
   const material = new THREE.ShaderMaterial(options);
   const compactMaterial = new THREE.ShaderMaterial({ ...options, defines: { SKY_PER_PIXEL: 1 } });
-  return { material, compactMaterial, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
+
+  // Sample the same sky in the reflected direction, without a second scene pass.
+  function glassMaterial() {
+    return new THREE.ShaderMaterial({
+      vertexColors: true,
+      fog: true,
+      uniforms: { ...options.uniforms, ...LIGHT_UNIFORMS, ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog) },
+      vertexShader: `
+        ${VERTEX_LAMBERT_GLSL}
+        varying vec3 vRay, vNormal, vTint;
+        varying float vPane;
+        void main() {
+          vec4 world = modelMatrix * vec4(position, 1.0);
+          vRay = world.xyz - cameraPosition;
+          vNormal = mat3(modelMatrix) * normal;
+          vPane = clamp(color.b * 1.35, 0.2, 1.0);
+          vTint = color.rgb * vec3(1.35, 1.38, 2.10) * evalLambert(vNormal);
+          gl_Position = projectionMatrix * viewMatrix * world;
+        }
+      `,
+      fragmentShader: `
+        ${SKY_LIGHT_GLSL}
+        ${skyColor}
+        ${FAST_SRGB_GLSL}
+        varying vec3 vRay, vNormal, vTint;
+        varying float vPane;
+        uniform vec3 fogColor;
+        uniform float fogNear, fogFar;
+        void main() {
+          vec3 ray = normalize(vRay), n = normalize(vNormal);
+          vec3 dir = reflect(ray, n);
+          float longitude = atan(dir.x, dir.z) / 6.283185307;
+          vec3 glow, cloud;
+          vec2 marksLight;
+          skyLight(dir, glow, cloud, marksLight);
+          vec3 sky = skyColor(dir, longitude, glow, cloud, marksLight);
+          float grazing = 1.0 - clamp(dot(-ray, n), 0.0, 1.0);
+          float shine = (0.39 + 0.48 * grazing * grazing) * (1.0 - abs(n.y));
+          vec3 silver = sky * vec3(0.44, 0.67, 0.94) * vPane;
+          gl_FragColor = vec4(mix(vTint, silver, shine), 1.0);
+          #include <tonemapping_fragment>
+          gl_FragColor.rgb = mix(fastLinearToSRGB(gl_FragColor.rgb), fogColor, smoothstep(fogNear, fogFar, length(vRay)));
+        }
+      `,
+    });
+  }
+  return { material, compactMaterial, glassMaterial, top, bottom, farRidge, middleRidge, nearRidge, stars, haze, storm };
 }
 
 // Biome borders are baked per chunk (see fillChunkSlot in biomes.mjs): the nearest texel

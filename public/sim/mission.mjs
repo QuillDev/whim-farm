@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { LOBBY, MISSION } from '../world.mjs';
 
-export function buildMission(art, pasture) {
+export function buildMission(art, pasture, sky) {
   const { x, z, h } = MISSION;
   const group = new THREE.Group();
   group.name = '535 Mission';
@@ -9,8 +9,7 @@ export function buildMission(art, pasture) {
   const model = art.models.mission;
   if (model) {
     for (const part of model.children) {
-      const material = new THREE.MeshLambertMaterial({ vertexColors: true });
-      if (part.name === 'Glass') material.color.setRGB(1.4, 1.45, 2.18);
+      const material = part.name === 'Glass' ? sky.glassMaterial() : new THREE.MeshLambertMaterial({ vertexColors: true });
       if (part.name === 'Lights') material.emissive.set('#a07841');
       group.add(new THREE.Mesh(part.geometry, material));
     }

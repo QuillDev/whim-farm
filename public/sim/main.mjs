@@ -185,7 +185,7 @@ async function boot() {
 
   buildFence(pastureGroup);
   buildBarn(art, pastureGroup);
-  buildMission(art, pastureGroup);
+  buildMission(art, pastureGroup, gradient);
   dressPasture(pastureGroup, world.seed);
   const hayProps = buildHayProps(art, pastureGroup);
   const { bales } = hayProps;
