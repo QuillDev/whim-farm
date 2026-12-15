@@ -185,7 +185,7 @@ async function boot() {
 
   buildFence(pastureGroup);
   buildBarn(art, pastureGroup);
-  buildMission(art, pastureGroup, gradient);
+  const mission = buildMission(art, pastureGroup, gradient, phone, camera);
   dressPasture(pastureGroup, world.seed);
   const hayProps = buildHayProps(art, pastureGroup);
   const { bales } = hayProps;
@@ -1335,7 +1335,7 @@ async function boot() {
     const preview = portrait(playing ? null : animalSelect.value, t, reduceMotion.matches);
     snout.visible = playing && !player.thirdPerson;
     if (avatar) avatar.visible = playing && player.thirdPerson;
-    if (avatar?.visible) {
+    if (avatar && playing && (player.thirdPerson || mission.nearby())) {
       avatar.position.set(allowed.x, surface, allowed.z);
       avatar.rotation.y = (charge?.yaw ?? player.yaw) + Math.PI;
       if (player.animal === 'bison') {
@@ -1346,7 +1346,7 @@ async function boot() {
         tickCow(avatar);
       }
       avatar.updateMatrixWorld();
-      chase(camera, avatar, player.yaw, player.pitch, dt);
+      if (player.thirdPerson) chase(camera, avatar, player.yaw, player.pitch, dt);
     }
 
     syncContacts(preview?.position ?? player.pos, calves, net.peers, preview ?? avatar, bales, perks.goose, net.players, t);
@@ -1440,6 +1440,7 @@ async function boot() {
       activeBurn,
     );
     renderPipeline.setChunks(chunkCount);
+    mission.reflect(renderer, scene, frustum, playing ? avatar : null, now);
     renderPipeline.drawBudgeted();
 
     scheduleNext();

@@ -161,7 +161,13 @@ for z in range(-9,6,3):
     light.box(-16,z,8.45,.13,2.6,.08,cream)
 
 # Each wall is drawn in local coordinates, from left to right as seen outside.
-def storefront(x, z, dx, dz, width, entry=False):
+def storefront(side, x, z, dx, dz, width, entry=False):
+    panes = Mesh('Windows' + side)
+
+    def pane(u, v, w, low, high, color):
+        panes.face([(x+dx*a-dz*v, z+dz*a+dx*v, y) for a,y in
+                    [(u-w/2,low),(u+w/2,low),(u+w/2,high),(u-w/2,high)]], color)
+
     def box(mesh, u, v, y, w, d, h, color):
         mesh.box(x+dx*u-dz*v, z+dz*u+dx*v, y, w if dx else d, d if dx else w, h, color)
     count = round(width/1.5)
@@ -171,7 +177,7 @@ def storefront(x, z, dx, dz, width, entry=False):
         u = (i+.5)*pitch - width/2
         tone = rng.uniform(.86,1.11)
         for lo,hi,color in [(0,3.15,'53778a'),(3.15,5.85,'7998a2'),(5.85,8.5,'456475')]:
-            box(lobby,u,0,(lo+hi)/2,pitch-.045,.06,hi-lo-.06,linear(color)*tone)
+            pane(u,.03,pitch-.045,lo+.03,hi-.03,linear(color)*tone)
         box(lobby,u-pitch/2,.05,4.25,.06,.11,8.5,silver)
     for y in (.18,3.15,5.85):
         box(lobby,0,.06,y,width,.1,.07,silver)
@@ -182,14 +188,15 @@ def storefront(x, z, dx, dz, width, entry=False):
         for i in range(4):
             u = (i-1.5)*1.34
             box(lobby,u,.14,1.6,1.33,.16,3.16,silver)
-            box(lobby,u,.24,1.6,1.21,.05,2.97,linear('27485a'))
+            pane(u,.265,1.21,.115,3.085,linear('27485a'))
             box(lobby,u+(.52 if i%2==0 else -.52),.32,1.45,.045,.075,.85,cream)
+    panes.build()
 
 
-storefront(3.75,8.25,1,0,31.5,True)
-storefront(-12,-2.625,0,1,21.75,True)
-storefront(19.5,-2.625,0,-1,21.75)
-storefront(3.75,-13.5,-1,0,31.5)
+storefront('South',3.75,8.25,1,0,31.5,True)
+storefront('West',-12,-2.625,0,1,21.75,True)
+storefront('East',19.5,-2.625,0,-1,21.75)
+storefront('North',3.75,-13.5,-1,0,31.5)
 for obj in (glass,lobby,light):
     obj.build(obj is light)
 
