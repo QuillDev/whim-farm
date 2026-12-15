@@ -16,29 +16,30 @@ function curtainWall() {
   glow.scale(2, 2);
   glow.fillStyle = '#ffe3a0';
   const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
-  sky.addColorStop(0, '#4882ae');
-  sky.addColorStop(.48, '#9fcde0');
-  sky.addColorStop(.76, '#e7e5cf');
-  sky.addColorStop(1, '#52768a');
+  sky.addColorStop(0, '#3979bf');
+  sky.addColorStop(.48, '#68ade5');
+  sky.addColorStop(.76, '#aed3ef');
+  sky.addColorStop(1, '#446781');
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   for (let floor = 0; floor < 25; floor++) {
     const y = floor * 80;
-    const lit = random() < .45 ? Math.floor(random() * 21) : -5;
+    // Keep lights in the wings, clear of the slit and the two glass fins.
+    const lit = floor >= 2 && random() < .4 ? (random() < .5 ? 3 : 15) + Math.floor(random() * 4) : -5;
     for (let i = 0; i < 24; i++) {
       const x = i * 32;
-      ctx.fillStyle = `rgba(12,56,91,${random() * .22 + (i < 12 ? .04 : .18)})`;
+      ctx.fillStyle = `rgba(12,56,91,${random() * .12 + (i < 12 ? .02 : .09)})`;
       ctx.fillRect(x, y, 32, 80);
       if (i >= lit && i < lit + 3) {
         ctx.fillStyle = '#ffe4a5';
         ctx.fillRect(x, y + 18, 32, 60);
         glow.fillRect(x + 2, y + 18, 30, 60);
       }
-      ctx.fillStyle = '#22466780';
-      ctx.fillRect(x, y, 32, 16);
+      ctx.fillStyle = '#1546844a';
+      ctx.fillRect(x, y, 32, 12);
       ctx.fillRect(x, y, 2, 80);
     }
-    ctx.fillStyle = '#d1eaf1';
+    ctx.fillStyle = '#d1eaf193';
     ctx.fillRect(0, y, 768, 2);
   }
   // Double-height lobby, paired doors and the address above the doors.
@@ -67,7 +68,48 @@ function curtainWall() {
   map.anisotropy = 4;
   const emissiveMap = new THREE.CanvasTexture(lights);
   emissiveMap.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshLambertMaterial({ map, emissiveMap, emissive: '#fff0dc', emissiveIntensity: .8 });
+  return new THREE.MeshLambertMaterial({ map, vertexColors: true, emissiveMap, emissive: '#fff0dc', emissiveIntensity: .8 });
+}
+
+// The two outer glass walls sweep up past the inset middle floors.
+function towerGeometry(w, d, h) {
+  const parts = [];
+  function section(first, last, wing = 0) {
+    const g = new THREE.BoxGeometry(2, 2, 2, 1, last - first, 1);
+    const { position, normal, uv } = g.attributes;
+    const colors = [];
+    const lobby = first === 0;
+    for (let i = 0; i < position.count; i++) {
+      const floor = first + Math.round((position.getY(i) + 1) * (last - first) / 2);
+      const x = position.getX(i), z = position.getZ(i);
+      const taper = Math.max(0, (floor - 14) / 13);
+      const tip = Math.max(0, (floor - 25) / 2);
+      const inner = 3 + 3 * taper;
+      const outer = w / 2 - 5 * taper - 6 * tip;
+      let edge = x * inner;
+      if (lobby) edge = x * w / 2;
+      else if (wing) edge = wing * (x === wing ? outer : inner);
+      const depth = d / 2 - 2 * taper - (lobby || wing ? 0 : 3.2);
+      position.setXYZ(i, edge, h * floor / 27, z * depth);
+
+      // The darker inset and its returns use the unlit middle four bays.
+      const reveal = !lobby && (!wing || normal.getX(i) === -wing);
+      const u = normal.getZ(i) ? .5 + normal.getZ(i) * edge / w : uv.getX(i);
+      uv.setXY(i, reveal ? (10 + 4 * uv.getX(i)) / 24 : u, floor / 27);
+      if (reveal) colors.push(.13, .23, .38);
+      else colors.push(1, 1, 1);
+    }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    g.computeVertexNormals();
+    parts.push(g);
+  }
+  section(0, 2);
+  section(2, 25);
+  section(2, 27, -1);
+  section(2, 27, 1);
+  const shell = mergeGeometries(parts);
+  for (const g of parts) g.dispose();
+  return shell;
 }
 
 export function buildMission(pasture) {
@@ -75,17 +117,7 @@ export function buildMission(pasture) {
   const group = new THREE.Group();
   group.name = '535 Mission';
   group.position.set(x, 0, z);
-  const shell = new THREE.BoxGeometry(w, h, d, 2, 27, 2).translate(0, h / 2, 0);
-  // The lobby stays square. Above it the glass folds into shallow facets and narrows at the crown.
-  const p = shell.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const t = Math.max(0, (p.getY(i) / h * 27 - 2) / 25);
-    const fold = 4 * t * (1 - t);
-    p.setX(i, p.getX(i) * (1 - .14 * t + (p.getZ(i) === 0 ? .08 * fold : 0)));
-    p.setZ(i, p.getZ(i) * (1 - .07 * t + (p.getX(i) === 0 ? .08 * fold : 0)));
-  }
-  shell.computeVertexNormals();
-  group.add(new THREE.Mesh(shell, curtainWall()));
+  group.add(new THREE.Mesh(towerGeometry(w, d, h), curtainWall()));
 
   const trim = [];
   for (let side = 0; side < 4; side++) {
