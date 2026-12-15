@@ -33,9 +33,15 @@ export function createRenderPipeline({ renderer, backend, scene, camera, sky, co
     slowSamples = 0;
     range = Math.round(cap.distance * [0.8, 0.9, 1][detail]);
     renderer.setPixelRatio(Math.min(devicePixelRatio, phone ? 1 : 1.5) * [0.64, 0.82, 1][detail]);
-    camera.far = range;
+    updateProjection();
+  }
+
+  // Leave headroom for the tower on short views without streaming more terrain.
+  function updateProjection() {
+    camera.far = Math.max(160, range);
     camera.updateProjectionMatrix();
   }
+  updateProjection();
 
   function setView(next, selectEl) {
     view = next;

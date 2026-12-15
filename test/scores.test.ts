@@ -764,8 +764,11 @@ test('picky eater: picking it shows a craving; eating it pays +12 cargo and roll
   const crave = picked.grazing.crave;
   assert.ok(c.forage.some(f => f.zone === crave.zone));
   const other = c.forage.find(f => f.zone !== crave.zone)!.zone;
+  const start = { x: c.x, z: c.z };
   const normal = await eatZone(c, other);
   assert.deepEqual([normal.grazing.cargo - picked.grazing.cargo, normal.grazing.crave, normal.grazing.craved], [normal.awarded, crave, 0]);
+  // The other bite can take her outside the original patch list.
+  await c.travelTo(start.x, start.z);
   const craved = await eatZone(c, crave.zone);
   assert.deepEqual([craved.grazing.cargo - normal.grazing.cargo, craved.grazing.craved], [craved.awarded + 12, 1]);
   assert.notEqual(craved.grazing.crave.zone, crave.zone);

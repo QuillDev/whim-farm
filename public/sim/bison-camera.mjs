@@ -1,15 +1,17 @@
 import { orchard } from './orchard.mjs';
-import { BARN, BRUSH_SPOT, CHUNK } from '../world.mjs';
+import { BARN, MISSION, BRUSH_SPOT, CHUNK } from '../world.mjs';
 
 // Limit the camera boom against tall scenery only. The player collision
 // sweep would also zoom the view in at every shoreline and low fence.
 function clearance(world, x, z, dx, dz, length) {
-  const w = BARN.w / 2 + 0.42, d = BARN.d / 2 + 0.42;
-  const ax = BARN.x - x, az = BARN.z - z;
   const rx = 1 / (dx || 1e-9), rz = 1 / (dz || 1e-9);
-  const enter = Math.max(ax * rx - w * Math.abs(rx), az * rz - d * Math.abs(rz));
-  const exit = Math.min(ax * rx + w * Math.abs(rx), az * rz + d * Math.abs(rz));
-  if (enter < exit && exit > 0) length = Math.min(length, Math.max(0, enter));
+  for (const building of [BARN, MISSION]) {
+    const w = building.w / 2 + 0.42, d = building.d / 2 + 0.42;
+    const ax = building.x - x, az = building.z - z;
+    const enter = Math.max(ax * rx - w * Math.abs(rx), az * rz - d * Math.abs(rz));
+    const exit = Math.min(ax * rx + w * Math.abs(rx), az * rz + d * Math.abs(rz));
+    if (enter < exit && exit > 0) length = Math.min(length, Math.max(0, enter));
+  }
 
   function obstacle(cx, cz, radius) {
     const u = cx - x, v = cz - z;

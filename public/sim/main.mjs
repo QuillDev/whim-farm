@@ -11,6 +11,7 @@ import { trailWalk } from '../trail-guide.mjs';
 import { weatherScene } from '../weather.mjs';
 import { BARN, COW_RADIUS, FENCE, SPAWN, SWIM_PACE, worldFor } from '../world.mjs';
 import { createPortrait } from './portrait.mjs';
+import { buildMission } from './mission.mjs';
 import { dressPasture } from './scenery.mjs';
 import { BISON_R, createAnimalSystem } from './animals.mjs';
 import { createBisonSnout } from './bison-snout.mjs';
@@ -184,6 +185,7 @@ async function boot() {
 
   buildFence(pastureGroup);
   buildBarn(art, pastureGroup);
+  buildMission(pastureGroup);
   dressPasture(pastureGroup, world.seed);
   const hayProps = buildHayProps(art, pastureGroup);
   const { bales } = hayProps;
@@ -207,8 +209,6 @@ async function boot() {
     snout,
     phone,
   });
-  camera.far = renderPipeline.range;
-  camera.updateProjectionMatrix();
 
   const {
     makeCow,
@@ -754,10 +754,7 @@ async function boot() {
     );
   const inBarn = (x, z, pad) =>
     Math.abs(x - BARN.x) < BARN.w / 2 + pad && Math.abs(z - BARN.z) < BARN.d / 2 + pad;
-  const nearBrush = (x, z, pad) =>
-    Math.hypot(x - brushState.x, z - brushState.z) < brushState.r + pad ||
-    Math.hypot(x - brushState.postX, z - brushState.z) < brushState.postR + pad;
-  const isBlockedSpot = (x, z, pad) => inBarn(x, z, pad) || nearBrush(x, z, pad);
+  const isBlockedSpot = (x, z, pad) => !world.free(x, z, pad);
 
   // Simulation loop state & scratch vectors
   let lastFrameMs = performance.now();

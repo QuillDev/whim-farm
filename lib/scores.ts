@@ -799,7 +799,7 @@ function bisonWorld(room: string, now: number) {
       }
       if (home) break;
     }
-    home ??= { x: 28, z: -22 }; bisonHomes.set(w, home);
+    home ??= { x: 28, z: 22 }; bisonHomes.set(w, home);
   }
   const changes = localChanges(db(), room, home.x, home.z, now), avoid = closedCells(changes), extras = activeBales(w, changes);
   return { limit: FENCE - COW_RADIUS, barn: BARN, brush: BRUSH, spawn: SPAWN, home,

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BARN, rng } from '../world.mjs';
+import { BARN, MISSION, rng } from '../world.mjs';
 import { lambertMaterial } from '../gpu.mjs';
 import { orchard } from './orchard.mjs';
 
@@ -38,6 +38,8 @@ export function dressPasture(group, seed) {
         z + Math.sin(a) * spread, r, r * 0.91, r, a);
     }
   }
+  shade.push(new THREE.PlaneGeometry(MISSION.w + 4, MISSION.d + 3).rotateX(-Math.PI / 2)
+    .translate(MISSION.x + 1, 0.016, MISSION.z));
   const { x, z, w, d } = BARN;
   shade.push(new THREE.PlaneGeometry(w + 3.8, d + 2.4).rotateX(-Math.PI / 2).translate(x + 1, 0.016, z));
   for (const side of [-1, 1]) {

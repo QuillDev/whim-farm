@@ -1,6 +1,6 @@
 import { foodColor } from '../biomes.mjs';
 import { paintWeather } from '../weather.mjs';
-import { BARN, BIOMES, CELL, CHUNK, N, WATER, fences } from '../world.mjs';
+import { BARN, MISSION, BIOMES, CELL, CHUNK, N, WATER, fences } from '../world.mjs';
 import { CHARGE } from '../charge.mjs';
 
 const parseRgb = hex => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
@@ -184,6 +184,12 @@ export function createMinimap({ canvas, world, phone, trail, onZoneChange }) {
         BARN.w * k,
         BARN.d * k,
       );
+      bgInk.fillStyle = '#244861';
+      bgInk.fillRect(toBgX(MISSION.x - MISSION.w / 2), toBgY(MISSION.z - MISSION.d / 2), MISSION.w * k, MISSION.d * k);
+      bgInk.fillStyle = '#fff';
+      bgInk.font = 'bold 12px sans-serif';
+      bgInk.textAlign = 'center';
+      bgInk.fillText('535', toBgX(MISSION.x), toBgY(MISSION.z) + 4);
     }
 
     ink.fillStyle = '#3f86a8';

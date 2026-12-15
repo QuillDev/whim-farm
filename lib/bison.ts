@@ -83,7 +83,7 @@ function chargeFrom(w: World, from: Spot, dx: number, dz: number, t: number, tar
 }
 
 export function spawnBison(w: World, now: number): Seg {
-  return roam(w, w.home ?? { x: 28, z: -22 }, now, now + 5000);
+  return roam(w, w.home ?? { x: 28, z: 22 }, now, now + 5000);
 }
 
 // move her plan forward to now, using where the online cows are
